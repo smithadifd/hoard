@@ -350,7 +350,7 @@ export class SteamClient {
             id: number;
             name: string;
             tiny_image?: string;
-            price?: { initial: number; final: number; discount_percent: number };
+            price?: { initial: number; final: number; discount_percent?: number };
           }>;
         };
 
@@ -363,7 +363,12 @@ export class SteamClient {
             ? {
                 initial: item.price.initial,
                 final: item.price.final,
-                discountPercent: item.price.discount_percent,
+                // Steam stopped returning discount_percent here; derive it from the prices.
+                discountPercent:
+                  item.price.discount_percent ??
+                  (item.price.initial > 0
+                    ? Math.max(0, Math.round((1 - item.price.final / item.price.initial) * 100))
+                    : 0),
               }
             : null,
         }));
