@@ -51,6 +51,42 @@ describe('ITADClient', () => {
       expect(result).toEqual([]);
     });
 
+    it('rethrows an auth failure from an overview batch instead of swallowing it', async () => {
+      vi.spyOn(global, 'fetch').mockResolvedValue(
+        new Response(null, { status: 403, statusText: 'Forbidden' })
+      );
+
+      await expect(client.getOverview(['itad-1'])).rejects.toThrow('ITAD API error: 403');
+    });
+
+    it('rethrows an auth failure from a prices batch', async () => {
+      vi.spyOn(global, 'fetch').mockResolvedValue(
+        new Response(null, { status: 401, statusText: 'Unauthorized' })
+      );
+
+      await expect(client.getPricesV3(['itad-1'])).rejects.toThrow('ITAD API error: 401');
+    });
+
+    it('rethrows an auth failure from a batch lookup but still skips other per-item errors', async () => {
+      vi.spyOn(global, 'fetch').mockResolvedValue(
+        new Response(null, { status: 401, statusText: 'Unauthorized' })
+      );
+      await expect(client.lookupBySteamAppIds([440])).rejects.toThrow('ITAD API error: 401');
+
+      vi.spyOn(global, 'fetch').mockResolvedValue(
+        new Response(null, { status: 500, statusText: 'Server Error' })
+      );
+      await expect(client.lookupBySteamAppIds([440])).resolves.toEqual(new Map());
+    });
+
+    it('rethrows an auth failure from a single lookup', async () => {
+      vi.spyOn(global, 'fetch').mockResolvedValue(
+        new Response(null, { status: 403, statusText: 'Forbidden' })
+      );
+
+      await expect(client.lookupBySteamAppId(440)).rejects.toThrow('ITAD API error: 403');
+    });
+
     it('unwraps the prices array from a successful overview response', async () => {
       vi.spyOn(global, 'fetch').mockResolvedValue(
         new Response(

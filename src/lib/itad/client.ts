@@ -33,6 +33,27 @@ export function getAndResetItadApiCalls(): number {
   return c;
 }
 
+/** A non-ok ITAD response. Keeps the status so callers can tell auth and server errors apart. */
+export class ITADApiError extends Error {
+  constructor(
+    public readonly status: number,
+    statusText: string,
+  ) {
+    super(`ITAD API error: ${status} ${statusText}`);
+    this.name = 'ITADApiError';
+  }
+}
+
+/** 401/403: the API key is missing, wrong or revoked. Retrying other items cannot help. */
+export function isITADAuthError(error: unknown): error is ITADApiError {
+  return error instanceof ITADApiError && (error.status === 401 || error.status === 403);
+}
+
+/** 5xx (including Cloudflare's 52x): ITAD's side is down, which says nothing about the item asked for. */
+export function isITADServerError(error: unknown): error is ITADApiError {
+  return error instanceof ITADApiError && error.status >= 500;
+}
+
 export class ITADClient {
   private async fetchWithTimeout(url: string, init?: RequestInit, timeoutMs = 30_000): Promise<Response> {
     apiCallCount++;
@@ -63,7 +84,7 @@ export class ITADClient {
 
     const response = await this.fetchWithTimeout(url.toString());
     if (!response.ok) {
-      throw new Error(`ITAD API error: ${response.status} ${response.statusText}`);
+      throw new ITADApiError(response.status, response.statusText);
     }
 
     return response.json();
@@ -86,7 +107,7 @@ export class ITADClient {
       body: JSON.stringify(body),
     });
     if (!response.ok) {
-      throw new Error(`ITAD API error: ${response.status} ${response.statusText}`);
+      throw new ITADApiError(response.status, response.statusText);
     }
 
     return response.json();
@@ -101,7 +122,8 @@ export class ITADClient {
         appid: appId.toString(),
       });
       return data?.found ? data : null;
-    } catch {
+    } catch (error) {
+      if (isITADAuthError(error)) throw error;
       return null;
     }
   }
@@ -129,8 +151,10 @@ export class ITADClient {
         if (data?.found && data.game?.id) {
           results.set(appId, data.game.id);
         }
-      } catch {
-        // Individual lookup failed — skip this game
+      } catch (error) {
+        // A bad or revoked key fails every lookup; surface it instead of
+        // reporting a run of "not found". Other errors skip just this game.
+        if (isITADAuthError(error)) throw error;
       }
 
       onProgress?.(i + 1, appIds.length);
@@ -180,6 +204,7 @@ export class ITADClient {
           allResults.push(...data.prices);
         }
       } catch (error) {
+        if (isITADAuthError(error)) throw error;
         console.error(`ITAD overview batch failed at ${i}:`, error);
       }
 
@@ -232,6 +257,7 @@ export class ITADClient {
           allResults.push(...data);
         }
       } catch (error) {
+        if (isITADAuthError(error)) throw error;
         console.error(`ITAD prices batch failed at ${i}:`, error);
       }
 
