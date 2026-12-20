@@ -29,13 +29,15 @@ const TASK_TO_SOURCE: Record<string, string> = {
   'wishlist-sync':            'steam_wishlist',
   'hltb-sync':                'hltb',
   'review-enrichment':        'reviews',
+  'steam-playtime':           'steam_playtime',
   'price-history-backfill':   'price-history-backfill',
   'metadata-refresh':         'metadata_refresh',
   'database-backup':          'backup',
   'health-summary':           'health_summary',
 };
 
-function taskToSource(name: string): string {
+/** The `sync_log` source a scheduled task writes, which keys its health threshold. */
+export function taskToSource(name: string): string {
   return TASK_TO_SOURCE[name] ?? name;
 }
 

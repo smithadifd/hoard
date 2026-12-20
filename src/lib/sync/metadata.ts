@@ -121,8 +121,16 @@ export async function refreshMetadata(
           });
         }
 
-        succeeded++;
-        onProgress?.(attempted, gamesToRefresh.length, { gameName: game.title, status: 'refreshed' });
+        // Two Steam calls per game: a missing review summary is a failed call
+        // too (a game with no reviews yet returns a zero-count summary, not
+        // null), so a broken reviews endpoint shows up in the success rate.
+        if (reviews) {
+          succeeded++;
+          onProgress?.(attempted, gamesToRefresh.length, { gameName: game.title, status: 'refreshed' });
+        } else {
+          failed++;
+          onProgress?.(attempted, gamesToRefresh.length, { gameName: game.title, status: 'failed' });
+        }
       } catch (err) {
         console.error(`[MetadataRefresh] ${game.title}:`, err);
         failed++;

@@ -84,19 +84,16 @@ export interface SteamSearchResult {
   price: { initial: number; final: number; discountPercent: number } | null;
 }
 
-export interface SteamReviewSummary {
-  success: number;
-  query_summary: {
-    num_reviews: number;
-    review_score: number;
-    review_score_desc: string;
-    total_positive: number;
-    total_negative: number;
-    total_reviews: number;
-  };
+export interface SteamReviewQuerySummary {
+  num_reviews: number;
+  review_score: number;
+  review_score_desc: string;
+  total_positive: number;
+  total_negative: number;
+  total_reviews: number;
 }
 
-// A single review from the paginated /appreviews endpoint. Only the playtime
+// A single review from IUserReviewsService/GetAppReviews. Only the playtime
 // fields we sample are typed; the full payload has many more.
 export interface SteamReview {
   recommendationid: string;
@@ -107,10 +104,15 @@ export interface SteamReview {
   };
 }
 
-// Paginated /appreviews response (num_per_page > 0). `cursor` is the token for
-// the next page; it must be URL-encoded when passed back.
-export interface SteamReviewPage {
-  success: number;
-  cursor?: string;
-  reviews?: SteamReview[];
+// IUserReviewsService/GetAppReviews response. Unlike the retired store
+// /appreviews endpoint it has no `success` field (the HTTP status says whether
+// the call worked) and wraps everything in `response`. `cursor` is the token for
+// the next page; it must be URL-encoded when passed back. `query_summary` holds
+// the all-time totals, whatever the page size.
+export interface SteamAppReviewsResponse {
+  response?: {
+    query_summary?: SteamReviewQuerySummary;
+    cursor?: string;
+    reviews?: SteamReview[];
+  };
 }

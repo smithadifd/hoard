@@ -35,7 +35,7 @@ This means the frontend is always fast and external API downtime doesn't break t
 - **Library**: `IPlayerService/GetOwnedGames/v1` — returns appid, name, playtime
 - **Wishlist**: `store.steampowered.com/wishlist/profiles/{id}/wishlistdata` — paginated JSON
 - **App Details**: `store.steampowered.com/api/appdetails?appids={id}` — prices, metadata, categories
-- **Reviews**: `store.steampowered.com/api/appreviews/{id}` — review summary
+- **Reviews**: `IUserReviewsService/GetAppReviews/v1?appid={id}` (no key) — review summary and reviewer playtimes. The old `store.steampowered.com/appreviews/{id}` endpoint is retired and redirects to the store homepage; a non-JSON reply is a failed call, never "no reviews"
 
 ### ITAD API v2
 - **Game Lookup**: `/games/lookup/v1?appid=app/{steamAppId}` — get ITAD game ID from Steam App ID

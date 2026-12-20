@@ -2662,9 +2662,12 @@ export function updateGameReviewData(
     publisher?: string;
     isCoop?: boolean;
     isMultiplayer?: boolean;
-  }
+  },
+  // Pass `retrySoon` when the review summary itself could not be fetched but
+  // other fields were written: the game must not read as freshly reviewed.
+  options: { retrySoon?: boolean } = {}
 ): void {
-  const hasData = Object.keys(data).length > 0;
+  const hasData = Object.keys(data).length > 0 && !options.retrySoon;
   const db = getDb();
   db.update(games)
     .set({
