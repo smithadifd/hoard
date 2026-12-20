@@ -168,6 +168,8 @@ describe('price-history-backfill orchestrator', () => {
     expect(mockBackfill).toHaveBeenCalledTimes(3);
     expect(mockIncrementMiss).not.toHaveBeenCalled();
     expect(result.stats).toMatchObject({ attempted: 3, succeeded: 0, failed: 3 });
+    // Drop the unused queued batches so they cannot leak into the next test.
+    mockGetGames.mockReset();
   });
 
   it('an aborted signal stops mid-batch and still completes the sync_log as success', async () => {
