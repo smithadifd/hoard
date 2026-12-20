@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 vi.mock('../hltb/client', () => ({
   getHLTBClient: vi.fn(),
   getAndResetHltbApiCalls: vi.fn().mockReturnValue(0),
+  HLTBProviderError: class HLTBProviderError extends Error {},
 }));
 
 vi.mock('../db/queries', () => ({
@@ -13,7 +14,7 @@ vi.mock('../db/queries', () => ({
 }));
 
 import { syncHltb } from './hltb';
-import { getHLTBClient } from '../hltb/client';
+import { getHLTBClient, HLTBProviderError } from '../hltb/client';
 import {
   getGamesForHltbSync,
   updateGameHltbData,
@@ -150,6 +151,54 @@ describe('syncHltb', () => {
     expect(result.stats.succeeded).toBe(1);
     expect(result.stats.attempted).toBe(2);
     expect(mockCompleteSyncLog).toHaveBeenCalledWith(42, 'success', 1, undefined, 2, 1, 0);
+  });
+
+  it('does not record a miss or touch the last-updated stamp when HLTB fails to answer', async () => {
+    mockGetGames.mockReturnValue([makeGame(1, 'Portal 2'), makeGame(2, 'Hades')]);
+    mockGetHLTBClient.mockReturnValue(makeMockHLTBClient({
+      search: vi.fn().mockRejectedValue(new HLTBProviderError('HTTP 403')),
+    }));
+
+    const promise = syncHltb();
+    await vi.runAllTimersAsync();
+    const result = await promise;
+
+    expect(mockUpdateHltb).not.toHaveBeenCalled();
+    expect(result.stats).toEqual({ attempted: 2, succeeded: 0, failed: 2, skipped: 0 });
+  });
+
+  it('stops the batch after three consecutive provider failures', async () => {
+    mockGetGames.mockReturnValue(Array.from({ length: 20 }, (_, i) => makeGame(i + 1, `Game ${i + 1}`)));
+    const search = vi.fn().mockRejectedValue(new HLTBProviderError('non-JSON'));
+    mockGetHLTBClient.mockReturnValue(makeMockHLTBClient({ search }));
+
+    const promise = syncHltb();
+    await vi.runAllTimersAsync();
+    const result = await promise;
+
+    expect(search).toHaveBeenCalledTimes(3);
+    expect(result.stats).toEqual({ attempted: 3, succeeded: 0, failed: 3, skipped: 0 });
+    expect(mockCompleteSyncLog).toHaveBeenCalledWith(42, 'partial', 0, expect.stringContaining('did not answer'), 3, 3, 0);
+  });
+
+  it('keeps going when provider failures are not consecutive', async () => {
+    mockGetGames.mockReturnValue(Array.from({ length: 6 }, (_, i) => makeGame(i + 1, `Game ${i + 1}`)));
+    const fail = () => Promise.reject(new HLTBProviderError('HTTP 503'));
+    const search = vi.fn()
+      .mockImplementationOnce(fail)
+      .mockImplementationOnce(fail)
+      .mockResolvedValueOnce(null)
+      .mockImplementationOnce(fail)
+      .mockImplementationOnce(fail)
+      .mockResolvedValueOnce(null);
+    mockGetHLTBClient.mockReturnValue(makeMockHLTBClient({ search }));
+
+    const promise = syncHltb();
+    await vi.runAllTimersAsync();
+    const result = await promise;
+
+    expect(search).toHaveBeenCalledTimes(6);
+    expect(result.stats).toMatchObject({ attempted: 6, failed: 4, skipped: 2 });
   });
 
   it('limits batch to 100 games', async () => {

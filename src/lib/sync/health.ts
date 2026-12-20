@@ -71,8 +71,11 @@ export async function evaluateSyncHealth(source: string, stats: SyncStats): Prom
   const threshold = SUCCESS_RATE_THRESHOLDS[source];
   if (threshold === undefined || stats.attempted === 0) return;
 
+  // The floor keeps a drained queue's unmatched tail (skipped items) quiet.
+  // Failed items are a real signal at any batch size, e.g. a run that stops
+  // early because the provider is down.
   const minAttempts = MIN_ATTEMPTS_FOR_ALERT[source] ?? 0;
-  if (stats.attempted < minAttempts) return;
+  if (stats.attempted < minAttempts && stats.failed === 0) return;
 
   const rate = syncSuccessRate(source, stats);
   if (rate >= threshold) return;

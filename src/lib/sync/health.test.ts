@@ -86,6 +86,18 @@ describe('evaluateSyncHealth', () => {
     expect(mockDiscord.sendOperationalAlert).not.toHaveBeenCalled();
   });
 
+  it('alerts for hltb below the attempt floor when the items failed, e.g. a run stopped early because HLTB is down', async () => {
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+    mockGetRecentSyncStats.mockReturnValue([]);
+
+    await evaluateSyncHealth('hltb', { attempted: 3, succeeded: 0, failed: 3, skipped: 0 });
+
+    expect(mockDiscord.sendOperationalAlert).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Low Success Rate: hltb' })
+    );
+  });
+
   it('does not alert for steam_playtime when games are only skipped for too few reviews', async () => {
     const mockDiscord = makeMockDiscord();
     mockGetDiscordClient.mockReturnValue(mockDiscord);

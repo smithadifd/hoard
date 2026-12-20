@@ -6,7 +6,7 @@
  * Persists results to the games table for use in value scoring.
  */
 
-import { getHLTBClient, getAndResetHltbApiCalls } from '../hltb/client';
+import { getHLTBClient, getAndResetHltbApiCalls, HLTBProviderError } from '../hltb/client';
 import {
   getGamesForHltbSync,
   updateGameHltbData,
@@ -18,6 +18,8 @@ import { SUCCESS_RATE_THRESHOLDS } from './health';
 
 const SIMILARITY_THRESHOLD = 0.4;
 const BATCH_SIZE = 100; // Process up to 100 games per sync run
+// When HLTB keeps failing to answer, stop the batch instead of hammering it.
+const MAX_CONSECUTIVE_PROVIDER_FAILURES = 3;
 
 export async function syncHltb(onProgress?: ProgressCallback, signal?: AbortSignal): Promise<SyncResult> {
   const syncLogId = createSyncLog('hltb');
@@ -42,6 +44,8 @@ export async function syncHltb(onProgress?: ProgressCallback, signal?: AbortSign
     let succeeded = 0;
     let failed = 0;
     let skipped = 0;
+    let consecutiveProviderFailures = 0;
+    let providerDown = false;
 
     for (const game of gamesToSync) {
       if (signal?.aborted) {
@@ -54,6 +58,7 @@ export async function syncHltb(onProgress?: ProgressCallback, signal?: AbortSign
 
       try {
         const result = await client.search(game.title);
+        consecutiveProviderFailures = 0;
 
         if (result && result.similarity >= SIMILARITY_THRESHOLD) {
           updateGameHltbData(game.id, {
@@ -71,9 +76,21 @@ export async function syncHltb(onProgress?: ProgressCallback, signal?: AbortSign
           onProgress?.(attempted, gamesToSync.length, { gameName: game.title, status: 'skipped' });
         }
       } catch (error) {
+        // A provider failure is not a miss: leave the game's miss count and
+        // last-updated stamp alone so it is retried at the normal cadence.
         console.error(`[HLTBSync] Error searching for "${game.title}":`, error);
         failed++;
         onProgress?.(attempted, gamesToSync.length, { gameName: game.title, status: 'error' });
+        if (error instanceof HLTBProviderError) {
+          consecutiveProviderFailures++;
+          if (consecutiveProviderFailures >= MAX_CONSECUTIVE_PROVIDER_FAILURES) {
+            providerDown = true;
+            console.warn(`[HLTBSync] Stopping early: HLTB failed to answer ${consecutiveProviderFailures} searches in a row`);
+            break;
+          }
+        } else {
+          consecutiveProviderFailures = 0;
+        }
       }
 
       // Rate limiting: 1s between requests (be polite to HLTB)
@@ -86,7 +103,10 @@ export async function syncHltb(onProgress?: ProgressCallback, signal?: AbortSign
     const successRate = attempted > 0 ? succeeded / attempted : 1;
     const threshold = SUCCESS_RATE_THRESHOLDS['hltb'] ?? 0.2;
     const logStatus = successRate < threshold ? 'partial' : 'success';
-    completeSyncLog(syncLogId, logStatus, succeeded, undefined, attempted, failed, getAndResetHltbApiCalls());
+    const note = providerDown
+      ? `HLTB did not answer: stopped after ${consecutiveProviderFailures} consecutive failures`
+      : undefined;
+    completeSyncLog(syncLogId, logStatus, succeeded, note, attempted, failed, getAndResetHltbApiCalls());
     return { stats: { attempted, succeeded, failed, skipped }, syncLogId };
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown error';
