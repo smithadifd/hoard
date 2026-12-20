@@ -10,7 +10,8 @@ function stubFetch(search: () => Response) {
     if (url.includes('init')) {
       return new Response(JSON.stringify({ token: 't', hpKey: 'k', hpVal: 'v' }), { status: 200 });
     }
-    if (url.endsWith('howlongtobeat.com/')) {
+    const parsed = new URL(url);
+    if (parsed.hostname === 'howlongtobeat.com' && parsed.pathname === '/') {
       return new Response('<html></html>', { status: 200 });
     }
     return search();
