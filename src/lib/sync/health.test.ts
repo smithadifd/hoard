@@ -3,6 +3,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('../db/queries', () => ({
   getRecentSyncStats: vi.fn(),
   getSyncLogsSince: vi.fn(),
+  getSetting: vi.fn(),
+  setSetting: vi.fn(),
 }));
 
 vi.mock('../discord/client', () => ({
@@ -10,16 +12,18 @@ vi.mock('../discord/client', () => ({
 }));
 
 import { evaluateSyncHealth, sendWeeklyHealthSummary } from './health';
-import { getRecentSyncStats, getSyncLogsSince } from '../db/queries';
+import { getRecentSyncStats, getSyncLogsSince, getSetting, setSetting } from '../db/queries';
 import { getDiscordClient } from '../discord/client';
 
 const mockGetRecentSyncStats = vi.mocked(getRecentSyncStats);
 const mockGetSyncLogsSince = vi.mocked(getSyncLogsSince);
+const mockGetSetting = vi.mocked(getSetting);
+const mockSetSetting = vi.mocked(setSetting);
 const mockGetDiscordClient = vi.mocked(getDiscordClient);
 
 function makeMockDiscord() {
   return {
-    sendOperationalAlert: vi.fn().mockResolvedValue(undefined),
+    sendOperationalAlert: vi.fn().mockResolvedValue(true),
   } as unknown as ReturnType<typeof getDiscordClient>;
 }
 
@@ -82,6 +86,18 @@ describe('evaluateSyncHealth', () => {
     expect(mockDiscord.sendOperationalAlert).not.toHaveBeenCalled();
   });
 
+  it('alerts for hltb below the attempt floor when the items failed, e.g. a run stopped early because HLTB is down', async () => {
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+    mockGetRecentSyncStats.mockReturnValue([]);
+
+    await evaluateSyncHealth('hltb', { attempted: 3, succeeded: 0, failed: 3, skipped: 0 });
+
+    expect(mockDiscord.sendOperationalAlert).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Low Success Rate: hltb' })
+    );
+  });
+
   it('does not alert for steam_playtime when games are only skipped for too few reviews', async () => {
     const mockDiscord = makeMockDiscord();
     mockGetDiscordClient.mockReturnValue(mockDiscord);
@@ -134,6 +150,56 @@ describe('evaluateSyncHealth', () => {
         ]),
       })
     );
+  });
+});
+
+describe('evaluateSyncHealth cooldown', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetSetting.mockReturnValue(null);
+    mockGetRecentSyncStats.mockReturnValue([]);
+  });
+
+  const bad = { attempted: 20, succeeded: 0, failed: 20, skipped: 0 };
+
+  it('alerts once and stamps the source', async () => {
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+
+    await evaluateSyncHealth('reviews', bad);
+
+    expect(mockDiscord.sendOperationalAlert).toHaveBeenCalledTimes(1);
+    expect(mockSetSetting).toHaveBeenCalledWith('sync_health_alerted_at:reviews', expect.any(String));
+  });
+
+  it('does not start the cooldown when no channel delivered the alert', async () => {
+    const mockDiscord = makeMockDiscord();
+    vi.mocked(mockDiscord.sendOperationalAlert).mockResolvedValue(false);
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+
+    await evaluateSyncHealth('reviews', bad);
+
+    expect(mockSetSetting).not.toHaveBeenCalled();
+  });
+
+  it('stays quiet while a recent alert for the same source is inside the cooldown', async () => {
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+    mockGetSetting.mockReturnValue(new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString());
+
+    await evaluateSyncHealth('reviews', bad);
+
+    expect(mockDiscord.sendOperationalAlert).not.toHaveBeenCalled();
+  });
+
+  it('alerts again once the cooldown has passed', async () => {
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+    mockGetSetting.mockReturnValue(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString());
+
+    await evaluateSyncHealth('reviews', bad);
+
+    expect(mockDiscord.sendOperationalAlert).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -197,6 +263,72 @@ describe('sendWeeklyHealthSummary', () => {
           expect.objectContaining({ name: 'steam_library', value: 'No runs (expected weekly)' }),
         ]),
       })
+    );
+  });
+
+  const log = (over: Record<string, unknown>) =>
+    ({ status: 'success', itemsProcessed: 10, itemsAttempted: 10, itemsFailed: 0, completedAt: new Date().toISOString(), ...over });
+
+  it('stays green when partial runs come from a handful of permanent failures', async () => {
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+    mockGetSyncLogsSince.mockImplementation(((source: string) =>
+      source === 'metadata_refresh'
+        ? [log({ status: 'partial', itemsProcessed: 96, itemsAttempted: 100, itemsFailed: 4 })]
+        : [log({})]) as unknown as typeof getSyncLogsSince);
+
+    await sendWeeklyHealthSummary();
+
+    expect(mockDiscord.sendOperationalAlert).toHaveBeenCalledWith(
+      expect.objectContaining({ color: 0x22c55e })
+    );
+  });
+
+  it('goes amber when a thresholded source is below its rate', async () => {
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+    mockGetSyncLogsSince.mockImplementation(((source: string) =>
+      source === 'hltb'
+        ? [log({ status: 'partial', itemsProcessed: 0, itemsAttempted: 100, itemsFailed: 0 })]
+        : [log({})]) as unknown as typeof getSyncLogsSince);
+
+    await sendWeeklyHealthSummary();
+
+    expect(mockDiscord.sendOperationalAlert).toHaveBeenCalledWith(
+      expect.objectContaining({ color: 0xf59e0b })
+    );
+  });
+
+  it('includes steam_playtime and itad_history, and judges itad_history by its share of successful runs', async () => {
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+    mockGetSyncLogsSince.mockImplementation(((source: string) =>
+      source === 'itad_history'
+        ? [log({ status: 'error' }), log({ status: 'error' }), log({ status: 'error' }), log({})]
+        : [log({})]) as unknown as typeof getSyncLogsSince);
+
+    await sendWeeklyHealthSummary();
+
+    const call = mockDiscord.sendOperationalAlert as unknown as ReturnType<typeof vi.fn>;
+    const arg = call.mock.calls[0][0];
+    const names = arg.fields.map((f: { name: string }) => f.name);
+    expect(names).toContain('steam_playtime');
+    expect(names).toContain('itad_history');
+    expect(arg.color).toBe(0xf59e0b);
+  });
+
+  it('counts skipped steam_playtime games as healthy', async () => {
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+    mockGetSyncLogsSince.mockImplementation(((source: string) =>
+      source === 'steam_playtime'
+        ? [log({ status: 'success', itemsProcessed: 0, itemsAttempted: 3, itemsFailed: 0 })]
+        : [log({})]) as unknown as typeof getSyncLogsSince);
+
+    await sendWeeklyHealthSummary();
+
+    expect(mockDiscord.sendOperationalAlert).toHaveBeenCalledWith(
+      expect.objectContaining({ color: 0x22c55e })
     );
   });
 });

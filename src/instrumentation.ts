@@ -5,6 +5,9 @@
  * scheduled background tasks (price checks, library sync).
  */
 
+import type { SyncResult } from '@/lib/sync/types';
+import { skipWhileDraining as skipWhileDrainingWrapper } from '@/lib/scheduler/skip-while-draining';
+
 export async function register() {
   // Only run on the server (not during build or on edge)
   if (process.env.NEXT_RUNTIME === 'nodejs') {
@@ -23,16 +26,8 @@ export async function register() {
     const { emitNotification } = await import('@/lib/notifications/dispatch');
     const { isDraining } = await import('@/lib/sync/drain');
 
-    // Wraps a cron callback so it short-circuits while the onboarding drain
-    // is running — keeps the drain from racing with scheduled enrichment
-    // for the same upstream APIs.
-    const skipWhileDraining = (name: string, task: () => Promise<unknown>) => async () => {
-      if (isDraining()) {
-        console.log(`[Scheduler] ${name} skipped — onboarding drain in progress`);
-        return;
-      }
-      await task();
-    };
+    const skipWhileDraining = (name: string, task: () => Promise<SyncResult | void>) =>
+      skipWhileDrainingWrapper(isDraining, name, task);
 
     const config = getEffectiveConfig();
 

@@ -6,7 +6,7 @@
  */
 
 import type { SyncStats } from './types';
-import { getRecentSyncStats, getSyncLogsSince } from '../db/queries';
+import { getRecentSyncStats, getSyncLogsSince, getSetting, setSetting } from '../db/queries';
 import { getDiscordClient } from '../discord/client';
 import { emitNotification } from '../notifications/dispatch';
 
@@ -35,6 +35,27 @@ export const MIN_ATTEMPTS_FOR_ALERT: Record<string, number> = {
 // these sources' rate.
 const SKIPPED_IS_NOT_A_FAILURE = new Set(['steam_playtime']);
 
+// A source that stays broken fails its threshold on every run (daily for most),
+// which would repeat the same alert every day. One alert per source per window
+// is enough: the weekly summary keeps showing the standing state.
+export const ALERT_COOLDOWN_MS = 6 * 24 * 60 * 60 * 1000;
+const alertStampKey = (source: string) => `sync_health_alerted_at:${source}`;
+
+function inAlertCooldown(source: string, now: number): boolean {
+  try {
+    const stamp = getSetting(alertStampKey(source));
+    const last = stamp ? Date.parse(stamp) : NaN;
+    return Number.isFinite(last) && now - last < ALERT_COOLDOWN_MS;
+  } catch {
+    return false;
+  }
+}
+
+// Summary-only sources that borrow another source's threshold.
+const SUMMARY_THRESHOLD_ALIASES: Record<string, number> = {
+  itad_history: SUCCESS_RATE_THRESHOLDS['price-history-backfill'],
+};
+
 /** Share of attempted items that went as expected, for threshold checks. */
 export function syncSuccessRate(source: string, stats: Pick<SyncStats, 'attempted' | 'succeeded' | 'skipped'>): number {
   if (stats.attempted === 0) return 1;
@@ -50,11 +71,16 @@ export async function evaluateSyncHealth(source: string, stats: SyncStats): Prom
   const threshold = SUCCESS_RATE_THRESHOLDS[source];
   if (threshold === undefined || stats.attempted === 0) return;
 
+  // The floor keeps a drained queue's unmatched tail (skipped items) quiet.
+  // Failed items are a real signal at any batch size, e.g. a run that stops
+  // early because the provider is down.
   const minAttempts = MIN_ATTEMPTS_FOR_ALERT[source] ?? 0;
-  if (stats.attempted < minAttempts) return;
+  if (stats.attempted < minAttempts && stats.failed === 0) return;
 
   const rate = syncSuccessRate(source, stats);
   if (rate >= threshold) return;
+  const now = Date.now();
+  if (inAlertCooldown(source, now)) return;
   const okCount = Math.round(rate * stats.attempted);
 
   // Fetch recent runs for context
@@ -68,7 +94,7 @@ export async function evaluateSyncHealth(source: string, stats: SyncStats): Prom
   // Unified dispatch: Discord ops embed + in-app mirror, gated by the user's
   // `system` category routing. The recipient resolves to the primary user
   // inside the dispatcher (Hoard is single-user in practice).
-  await emitNotification({
+  const delivery = await emitNotification({
     category: 'system',
     inApp: {
       title: `${source} sync below threshold`,
@@ -88,6 +114,16 @@ export async function evaluateSyncHealth(source: string, stats: SyncStats): Prom
         ],
       }),
   });
+
+  // Start the cooldown only once a channel actually delivered, so a failed
+  // send is retried on the next run instead of silenced for the whole window.
+  if (delivery?.inAppDelivered || delivery?.discordDelivered) {
+    try {
+      setSetting(alertStampKey(source), new Date(now).toISOString());
+    } catch {
+      // A failed stamp must not turn a delivered alert into an error.
+    }
+  }
 }
 
 /**
@@ -98,7 +134,7 @@ export async function sendWeeklyHealthSummary(): Promise<void> {
   weekAgo.setDate(weekAgo.getDate() - 7);
   const sinceDate = weekAgo.toISOString();
 
-  const sources = ['steam_library', 'steam_wishlist', 'hltb', 'reviews', 'itad_prices', 'price-history-backfill', 'metadata_refresh', 'alert_check', 'release_check', 'backup'];
+  const sources = ['steam_library', 'steam_wishlist', 'hltb', 'reviews', 'steam_playtime', 'itad_prices', 'price-history-backfill', 'itad_history', 'metadata_refresh', 'alert_check', 'release_check', 'backup'];
   // Sources that must run at least once per week — "No runs" is unhealthy
   const requiredSources = new Set(['steam_library', 'steam_wishlist', 'itad_prices', 'price-history-backfill', 'backup']);
   const fields: Array<{ name: string; value: string; inline: boolean }> = [];
@@ -122,13 +158,26 @@ export async function sendWeeklyHealthSummary(): Promise<void> {
     const totalProcessed = logs.reduce((sum, l) => sum + (l.itemsProcessed ?? 0), 0);
     const totalAttempted = logs.reduce((sum, l) => sum + (l.itemsAttempted ?? 0), 0);
     const totalFailed = logs.reduce((sum, l) => sum + (l.itemsFailed ?? 0), 0);
-    const avgRate = totalAttempted > 0 ? totalProcessed / totalAttempted : 1;
+    // itad_history logs one row per game, and a row's item counts are events and
+    // inserts, not attempts, so its rate is the share of runs that succeeded.
+    const perRunSource = source === 'itad_history';
+    const avgRate = perRunSource
+      ? successRuns.length / logs.length
+      : totalAttempted > 0
+        ? (SKIPPED_IS_NOT_A_FAILURE.has(source) ? totalAttempted - totalFailed : totalProcessed) / totalAttempted
+        : 1;
 
-    const threshold = SUCCESS_RATE_THRESHOLDS[source];
+    // Judge a thresholded source by its rate, so the handful of permanently
+    // failing items (delisted apps) that make a run "partial" every week do not
+    // colour the summary. Sources without a threshold keep the strict reading.
+    const threshold = SUCCESS_RATE_THRESHOLDS[source] ?? SUMMARY_THRESHOLD_ALIASES[source];
     if (threshold !== undefined && avgRate < threshold) {
       allHealthy = false;
     }
-    if (partialRuns.length > 0 || errorRuns.length > 0) {
+    if (!perRunSource && errorRuns.length > 0) {
+      allHealthy = false;
+    }
+    if (threshold === undefined && partialRuns.length > 0) {
       allHealthy = false;
     }
 

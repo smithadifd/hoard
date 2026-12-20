@@ -184,6 +184,18 @@ async function fetchWithTimeout(url: string, options: RequestInit = {}): Promise
   }
 }
 
+/**
+ * HLTB itself failed to answer: a non-JSON body (its JavaScript challenge page),
+ * a 403/5xx, or a thrown fetch. Distinct from a valid search that found nothing,
+ * so callers do not record an outage as "no match for this game".
+ */
+export class HLTBProviderError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'HLTBProviderError';
+  }
+}
+
 export class HLTBClient {
   private cache = new Map<string, HLTBResult>();
 
@@ -194,6 +206,9 @@ export class HLTBClient {
    *   1. Original title
    *   2. Edition-normalized (strips "Deluxe Edition", year parens, etc.)
    *   3. Subtitle-stripped (keeps only the part before the first colon)
+   *
+   * Resolves null when HLTB answered and has no match. Throws HLTBProviderError
+   * when HLTB could not answer.
    */
   async search(title: string): Promise<HLTBResult | null> {
     const cached = this.cache.get(title.toLowerCase());
@@ -231,7 +246,9 @@ export class HLTBClient {
       return result;
     } catch (error) {
       console.error(`[HLTB] Search failed for "${title}":`, error);
-      return null;
+      throw error instanceof HLTBProviderError
+        ? error
+        : new HLTBProviderError(error instanceof Error ? error.message : String(error));
     }
   }
 
@@ -253,12 +270,21 @@ export class HLTBClient {
         return this._searchInner(title, false);
       }
       console.warn(`[HLTB] Search returned ${resp.status} for "${title}"`);
-      return null;
+      throw new HLTBProviderError(`HLTB search returned HTTP ${resp.status}`);
     }
 
-    const json = await resp.json();
-    const results = json.data;
-    if (!Array.isArray(results) || results.length === 0) return null;
+    let json: { data?: unknown };
+    try {
+      json = await resp.json();
+    } catch {
+      // HLTB answers with an HTML challenge page when it refuses a client.
+      throw new HLTBProviderError('HLTB search returned a non-JSON response');
+    }
+    const results = json?.data;
+    if (!Array.isArray(results)) {
+      throw new HLTBProviderError('HLTB search response has no result list');
+    }
+    if (results.length === 0) return null;
 
     // Find best match by similarity to search title
     let best: HLTBResult | null = null;

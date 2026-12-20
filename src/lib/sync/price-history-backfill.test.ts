@@ -25,6 +25,7 @@ import {
   incrementPriceHistoryMissCount,
 } from '../db/queries';
 import { syncPriceHistoryBackfill, primePriceHistory } from './price-history-backfill';
+import { ITADApiError } from '../itad/client';
 
 const mockBackfill = vi.mocked(backfillPriceHistory);
 const mockGetGames = vi.mocked(getGamesForPriceHistoryBackfill);
@@ -109,6 +110,66 @@ describe('price-history-backfill orchestrator', () => {
     expect(mockMarkBackfilled).toHaveBeenCalledTimes(1);
     expect(mockMarkBackfilled).toHaveBeenCalledWith(2);
     expect(result.stats).toMatchObject({ attempted: 2, succeeded: 1, failed: 1 });
+  });
+
+  it('an ITAD 5xx counts as a failed item but does not raise the game\'s miss count', async () => {
+    mockGetGames.mockReturnValueOnce([game(1), game(2)]).mockReturnValue([]);
+    mockBackfill
+      .mockRejectedValueOnce(new ITADApiError(521, ''))
+      .mockResolvedValueOnce({ inserted: 5 } as never);
+
+    const promise = syncPriceHistoryBackfill();
+    await vi.runAllTimersAsync();
+    const result = await promise;
+
+    expect(mockIncrementMiss).not.toHaveBeenCalled();
+    expect(result.stats).toMatchObject({ attempted: 2, succeeded: 1, failed: 1 });
+  });
+
+  it('logs partial, not success, when most fetches failed', async () => {
+    mockGetGames.mockReturnValueOnce([game(1), game(2), game(3)]).mockReturnValue([]);
+    mockBackfill
+      .mockRejectedValueOnce(new ITADApiError(521, ''))
+      .mockRejectedValueOnce(new ITADApiError(521, ''))
+      .mockResolvedValueOnce({ inserted: 1 } as never);
+
+    const promise = syncPriceHistoryBackfill();
+    await vi.runAllTimersAsync();
+    await promise;
+
+    expect(mockCompleteSyncLog).toHaveBeenCalledWith(1, 'partial', 1, undefined, 3, 2);
+  });
+
+  it('an ITAD auth failure stops the run and logs an error', async () => {
+    mockGetGames.mockReturnValueOnce([game(1), game(2)]).mockReturnValue([]);
+    mockBackfill.mockRejectedValue(new ITADApiError(403, 'Forbidden'));
+
+    const promise = syncPriceHistoryBackfill();
+    const assertion = expect(promise).rejects.toThrow('ITAD API error: 403');
+    await vi.runAllTimersAsync();
+    await assertion;
+
+    expect(mockBackfill).toHaveBeenCalledTimes(1);
+    expect(mockIncrementMiss).not.toHaveBeenCalled();
+    expect(mockCompleteSyncLog).toHaveBeenCalledWith(1, 'error', 0, expect.stringContaining('403'));
+  });
+
+  it('drain stops after a batch where most fetches failed, without raising miss counts', async () => {
+    // The same games stay eligible after an ITAD outage, so an unbounded drain would loop forever.
+    for (let i = 0; i < 5; i++) mockGetGames.mockReturnValueOnce([game(1), game(2), game(3)]);
+    mockGetGames.mockReturnValue([]);
+    mockBackfill.mockRejectedValue(new ITADApiError(521, ''));
+
+    const promise = primePriceHistory();
+    await vi.runAllTimersAsync();
+    const result = await promise;
+
+    expect(mockGetGames).toHaveBeenCalledTimes(1);
+    expect(mockBackfill).toHaveBeenCalledTimes(3);
+    expect(mockIncrementMiss).not.toHaveBeenCalled();
+    expect(result.stats).toMatchObject({ attempted: 3, succeeded: 0, failed: 3 });
+    // Drop the unused queued batches so they cannot leak into the next test.
+    mockGetGames.mockReset();
   });
 
   it('an aborted signal stops mid-batch and still completes the sync_log as success', async () => {

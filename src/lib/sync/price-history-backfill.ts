@@ -38,6 +38,8 @@ import {
   incrementPriceHistoryMissCount,
   PRICE_HISTORY_GIVE_UP_MISSES,
 } from '../db/queries';
+import { isITADAuthError, isITADServerError } from '../itad/client';
+import { SUCCESS_RATE_THRESHOLDS } from './health';
 import type { SyncResult, ProgressCallback } from './types';
 
 // ITAD's published rate ceiling for the history endpoint is 1000 / 5 min
@@ -138,6 +140,7 @@ async function runBackfill(
         `[PriceHistoryBackfill] Batch ${batchNumber}: ${candidates.length} games`,
       );
 
+      let batchSucceeded = 0;
       for (const game of candidates) {
         if (signal?.aborted) {
           console.log(
@@ -174,16 +177,21 @@ async function runBackfill(
           });
           markPriceHistoryBackfilled(game.id);
           totalSucceeded++;
+          batchSucceeded++;
           onProgress?.(totalAttempted, totalAttempted + candidates.length, {
             gameName: game.title,
             status: `+${result.inserted} snapshots`,
           });
         } catch (error) {
+          // A bad or revoked key fails every game: stop and report an error run.
+          if (isITADAuthError(error)) throw error;
           console.error(
             `[PriceHistoryBackfill] Failed for "${game.title}" (${game.id}):`,
             error,
           );
-          incrementPriceHistoryMissCount(game.id);
+          // An ITAD outage (5xx) says nothing about this game, so it must not
+          // push the game into miss-count backoff.
+          if (!isITADServerError(error)) incrementPriceHistoryMissCount(game.id);
           totalFailed++;
           onProgress?.(totalAttempted, totalAttempted + candidates.length, {
             gameName: game.title,
@@ -195,14 +203,30 @@ async function runBackfill(
       }
 
       if (!options.drain) break;
+
+      // Failures from an ITAD outage do not raise a game's miss count, so those
+      // games stay eligible. Without this, a drain would re-select them forever
+      // and never return to its own failure and budget checks.
+      const batchThreshold = SUCCESS_RATE_THRESHOLDS['price-history-backfill'] ?? 0.5;
+      if (batchSucceeded / candidates.length < batchThreshold) {
+        console.warn(
+          `[PriceHistoryBackfill] Stopping drain: only ${batchSucceeded}/${candidates.length} games succeeded in batch ${batchNumber}`,
+        );
+        break;
+      }
     }
 
     console.log(
       `[PriceHistoryBackfill] Done: ${totalSucceeded} succeeded, ${totalFailed} failed out of ${totalAttempted}`,
     );
+    // Report the run by its real counts, so a run where most fetches failed is
+    // not logged as a clean success.
+    const threshold = SUCCESS_RATE_THRESHOLDS['price-history-backfill'] ?? 0.5;
+    const logStatus =
+      totalAttempted > 0 && totalSucceeded / totalAttempted < threshold ? 'partial' : 'success';
     completeSyncLog(
       syncLogId,
-      'success',
+      logStatus,
       totalSucceeded,
       undefined,
       totalAttempted,
