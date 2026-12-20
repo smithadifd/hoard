@@ -97,7 +97,7 @@ describe('syncSteamPlaytime', () => {
     expect(result.stats.succeeded).toBe(0);
   });
 
-  it('marks a miss when getReviewPlaytimes returns null (fetch failure)', async () => {
+  it('counts a Steam fetch failure (null) as failed and records no miss', async () => {
     mockGetGames.mockReturnValue([makeGame(1, 'Unreviewed Game')]);
     mockGetSteamClient.mockReturnValue(makeMockSteamClient({
       getReviewPlaytimes: vi.fn().mockResolvedValue(null),
@@ -107,8 +107,25 @@ describe('syncSteamPlaytime', () => {
     await vi.advanceTimersByTimeAsync(3000);
     const result = await promise;
 
-    expect(mockUpdatePlaytime).toHaveBeenCalledWith(1, null);
-    expect(result.stats.skipped).toBe(1);
+    // A miss would push the game's next sample out on the backoff schedule for
+    // something that was Steam's fault, not the game's.
+    expect(mockUpdatePlaytime).not.toHaveBeenCalled();
+    expect(result.stats.failed).toBe(1);
+    expect(result.stats.skipped).toBe(0);
+    expect(mockCompleteSyncLog).toHaveBeenCalledWith(42, 'partial', 0, undefined, 1, 1, 0);
+  });
+
+  it('does not mark the run partial when games are only skipped for too few reviews', async () => {
+    mockGetGames.mockReturnValue([makeGame(1, 'Niche A'), makeGame(2, 'Niche B')]);
+    mockGetSteamClient.mockReturnValue(makeMockSteamClient({
+      getReviewPlaytimes: vi.fn().mockResolvedValue(sampleMinutes(3)),
+    }));
+
+    const promise = syncSteamPlaytime();
+    await vi.advanceTimersByTimeAsync(6000);
+    await promise;
+
+    expect(mockCompleteSyncLog).toHaveBeenCalledWith(42, 'success', 0, undefined, 2, 0, 0);
   });
 
   it('counts per-game errors as failed, not crashed', async () => {

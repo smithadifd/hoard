@@ -28,7 +28,7 @@ import {
 import { computePlaytimeStats } from '../utils/playtime';
 import { STEAM_PLAYTIME_MIN_SAMPLE } from '../playtimeSource';
 import type { SyncResult, ProgressCallback } from './types';
-import { SUCCESS_RATE_THRESHOLDS } from './health';
+import { SUCCESS_RATE_THRESHOLDS, syncSuccessRate } from './health';
 
 const BATCH_SIZE = 50; // Games per run — drains the one-time backlog over a few nights
 const DELAY_MS = 3000; // Reviews endpoint shares the ~200 req / 5 min Steam budget
@@ -73,16 +73,24 @@ export async function syncSteamPlaytime(
 
       try {
         const playtimes = await client.getReviewPlaytimes(game.steamAppId);
-        const stats = playtimes === null ? null : computePlaytimeStats(playtimes);
 
-        if (stats && stats.sampleSize >= STEAM_PLAYTIME_MIN_SAMPLE) {
-          updateGameSteamPlaytime(game.id, stats); // stores median + resets miss count + recomputes deal score
-          succeeded++;
-          onProgress?.(attempted, gamesToSync.length, { gameName: game.title, status: 'matched' });
+        // null means Steam couldn't be read, not that the game has too few
+        // reviews. Count it as a failure and leave the game alone: recording a
+        // miss would push its next sample out on the backoff schedule.
+        if (playtimes === null) {
+          failed++;
+          onProgress?.(attempted, gamesToSync.length, { gameName: game.title, status: 'error' });
         } else {
-          updateGameSteamPlaytime(game.id, null); // too small / no sample → increments miss count (backoff)
-          skipped++;
-          onProgress?.(attempted, gamesToSync.length, { gameName: game.title, status: 'skipped' });
+          const stats = computePlaytimeStats(playtimes);
+          if (stats && stats.sampleSize >= STEAM_PLAYTIME_MIN_SAMPLE) {
+            updateGameSteamPlaytime(game.id, stats); // stores median + resets miss count + recomputes deal score
+            succeeded++;
+            onProgress?.(attempted, gamesToSync.length, { gameName: game.title, status: 'matched' });
+          } else {
+            updateGameSteamPlaytime(game.id, null); // too small / no sample → increments miss count (backoff)
+            skipped++;
+            onProgress?.(attempted, gamesToSync.length, { gameName: game.title, status: 'skipped' });
+          }
         }
       } catch (error) {
         console.error(`[SteamPlaytimeSync] Error sampling "${game.title}":`, error);
@@ -99,7 +107,8 @@ export async function syncSteamPlaytime(
     console.log(
       `[SteamPlaytimeSync] Done: ${succeeded} sampled, ${skipped} too-small, ${failed} failed out of ${attempted}`,
     );
-    const successRate = attempted > 0 ? succeeded / attempted : 1;
+    // Too-few-reviews games are expected skips; only failed fetches count against the rate.
+    const successRate = syncSuccessRate('steam_playtime', { attempted, succeeded, skipped });
     const threshold = SUCCESS_RATE_THRESHOLDS['steam_playtime'] ?? 0.3;
     const logStatus = successRate < threshold ? 'partial' : 'success';
     completeSyncLog(syncLogId, logStatus, succeeded, undefined, attempted, failed, getAndResetSteamApiCalls());

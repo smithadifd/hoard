@@ -63,7 +63,12 @@ export async function POST(
 
       // Sample the reviews and compute the median.
       const playtimes = await getSteamClient().getReviewPlaytimes(game.steamAppId);
-      const stats = playtimes === null ? null : computePlaytimeStats(playtimes);
+
+      // null means Steam could not be read, which says nothing about the game:
+      // record no miss, so an outage does not push the next sample out.
+      if (playtimes === null) return apiSuccess(stored);
+
+      const stats = computePlaytimeStats(playtimes);
 
       if (stats && stats.sampleSize >= STEAM_PLAYTIME_MIN_SAMPLE) {
         updateGameSteamPlaytime(game.id, stats);

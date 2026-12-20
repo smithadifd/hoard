@@ -104,7 +104,9 @@ export async function syncReviews(onProgress?: ProgressCallback, signal?: AbortS
           reviewData.isMultiplayer = isMultiplayer;
         }
 
-        updateGameReviewData(game.id, reviewData);
+        // Without a review summary the game isn't freshly reviewed: retry in a
+        // few days instead of leaving it alone for 30.
+        updateGameReviewData(game.id, reviewData, { retrySoon: !reviews });
 
         // Upsert genres from app details
         if (details?.genres && details.genres.length > 0) {
@@ -118,8 +120,18 @@ export async function syncReviews(onProgress?: ProgressCallback, signal?: AbortS
           upsertTags(game.id, categoryNames, 'category');
         }
 
-        succeeded++;
-        onProgress?.(attempted, gamesToSync.length, { gameName: game.title, status: 'enriched' });
+        // This job exists to fetch reviews, so a game whose review summary failed
+        // is a failure even when the store details came back. Counting it as
+        // enriched hid a Steam endpoint change behind 100/100 "success" runs and
+        // kept the success-rate alert from ever firing. (A game with no reviews
+        // yet returns a zero-count summary, so a null summary is a real failure.)
+        if (reviews) {
+          succeeded++;
+          onProgress?.(attempted, gamesToSync.length, { gameName: game.title, status: 'enriched' });
+        } else {
+          failed++;
+          onProgress?.(attempted, gamesToSync.length, { gameName: game.title, status: 'error' });
+        }
       } catch (error) {
         console.error(`[ReviewSync] Error enriching ${game.title}:`, error);
         // Mark as checked to avoid retrying immediately

@@ -201,6 +201,31 @@ describe('refreshMetadata', () => {
     expect(mockGraduation).not.toHaveBeenCalled();
   });
 
+  it('counts as failed when the review summary is null even if appdetails succeeded', async () => {
+    // The mirror image: appdetails works but the reviews call does not (as when
+    // Steam retired the old reviews endpoint). Release and Early Access fields
+    // are still refreshed, but the run must not read 100% healthy.
+    mockGetGames.mockReturnValue([
+      { id: 1, steamAppId: 100, title: 'No Reviews Back', metadataLastUpdated: null },
+    ]);
+    mockGetEa.mockReturnValue(true); // was in EA
+    mockGetAppDetails.mockResolvedValue(FIXTURE_DETAILS);
+    mockGetReviews.mockResolvedValue(null);
+
+    const result = await refreshMetadata();
+
+    expect(result.stats.failed).toBe(1);
+    expect(result.stats.succeeded).toBe(0);
+    expect(mockUpdate).toHaveBeenCalledWith(1, {
+      releaseDate: 'Mar 15, 2026',
+      isReleased: true,
+      isEarlyAccess: false,
+    });
+    // appdetails is enough to tell EA flipped, so the graduation still fires.
+    expect(mockGraduation).toHaveBeenCalled();
+    expect(mockComplete).toHaveBeenCalledWith(1, 'error', 0, undefined, 1, 1, 0);
+  });
+
   it('does not let one throwing game kill the loop', async () => {
     mockGetGames.mockReturnValue([
       { id: 1, steamAppId: 100, title: 'Throws', metadataLastUpdated: null },

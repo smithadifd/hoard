@@ -82,6 +82,40 @@ describe('evaluateSyncHealth', () => {
     expect(mockDiscord.sendOperationalAlert).not.toHaveBeenCalled();
   });
 
+  it('does not alert for steam_playtime when games are only skipped for too few reviews', async () => {
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+
+    // The normal day: a few wishlist games without enough reviews to sample.
+    await evaluateSyncHealth('steam_playtime', { attempted: 3, succeeded: 0, failed: 0, skipped: 3 });
+
+    expect(mockDiscord.sendOperationalAlert).not.toHaveBeenCalled();
+  });
+
+  it('alerts for steam_playtime when Steam fetches fail', async () => {
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+    mockGetRecentSyncStats.mockReturnValue([]);
+
+    await evaluateSyncHealth('steam_playtime', { attempted: 3, succeeded: 0, failed: 3, skipped: 0 });
+
+    expect(mockDiscord.sendOperationalAlert).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Low Success Rate: steam_playtime' })
+    );
+  });
+
+  it('alerts for reviews when every item failed, so a broken reviews endpoint cannot pass as healthy', async () => {
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+    mockGetRecentSyncStats.mockReturnValue([]);
+
+    await evaluateSyncHealth('reviews', { attempted: 100, succeeded: 0, failed: 100, skipped: 0 });
+
+    expect(mockDiscord.sendOperationalAlert).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Low Success Rate: reviews' })
+    );
+  });
+
   it('includes recent run summary in Discord embed when prior runs exist', async () => {
     const mockDiscord = makeMockDiscord();
     mockGetDiscordClient.mockReturnValue(mockDiscord);

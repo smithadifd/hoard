@@ -18,6 +18,8 @@ import {
   getGamesForSteamPlaytimeSync,
   getGamesForHltbSync,
   getGamesForMetadataRefresh,
+  getGamesForReviewSync,
+  updateGameReviewData,
   updateGameSteamPlaytime,
   updateGameHltbData,
   updateGameMetadata,
@@ -38,6 +40,41 @@ function readGame(gameId: number) {
 
 beforeEach(() => {
   testDb = createTestDb();
+});
+
+describe('updateGameReviewData freshness stamp', () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const daysAgo = (iso: string | null | undefined) => (Date.now() - new Date(iso as string).getTime()) / DAY_MS;
+
+  it('stamps a fresh review check when review data is written', () => {
+    const id = seedGame(testDb, { steamAppId: 852090, title: 'Penko Park' });
+
+    updateGameReviewData(id, { reviewScore: 99, reviewCount: 699, reviewDescription: 'Very Positive' });
+
+    expect(daysAgo(readGame(id).reviewLastUpdated)).toBeLessThan(0.01);
+    expect(getGamesForReviewSync().map((g) => g.title)).not.toContain('Penko Park');
+  });
+
+  it('backdates the stamp when only store details were written (retrySoon), so reviews retry in days, not a month', () => {
+    const id = seedGame(testDb, { steamAppId: 852090, title: 'Penko Park' });
+
+    // Store details came back, the review summary did not.
+    updateGameReviewData(id, { description: 'Snap photos', developer: 'Dev' }, { retrySoon: true });
+
+    // 27 days old: due again in about three days.
+    expect(daysAgo(readGame(id).reviewLastUpdated)).toBeGreaterThan(26.9);
+    expect(daysAgo(readGame(id).reviewLastUpdated)).toBeLessThan(27.1);
+    // The details that did come back are kept.
+    expect(readGame(id).developer).toBe('Dev');
+  });
+
+  it('without retrySoon, details-only data still counts as a fresh check (the behavior that hid the outage)', () => {
+    const id = seedGame(testDb, { steamAppId: 852090, title: 'Penko Park' });
+
+    updateGameReviewData(id, { description: 'Snap photos' });
+
+    expect(daysAgo(readGame(id).reviewLastUpdated)).toBeLessThan(0.01);
+  });
 });
 
 describe('getGamesForSteamPlaytimeSync', () => {

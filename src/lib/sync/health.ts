@@ -29,6 +29,19 @@ export const MIN_ATTEMPTS_FOR_ALERT: Record<string, number> = {
   'price-history-backfill': 10,
 };
 
+// Sources where a skipped item is an expected outcome, not a failure: a wishlist
+// game with too few reviews has no playtime sample to take, and that says
+// nothing about whether Steam is reachable. Only failed items count against
+// these sources' rate.
+const SKIPPED_IS_NOT_A_FAILURE = new Set(['steam_playtime']);
+
+/** Share of attempted items that went as expected, for threshold checks. */
+export function syncSuccessRate(source: string, stats: Pick<SyncStats, 'attempted' | 'succeeded' | 'skipped'>): number {
+  if (stats.attempted === 0) return 1;
+  const ok = SKIPPED_IS_NOT_A_FAILURE.has(source) ? stats.succeeded + stats.skipped : stats.succeeded;
+  return ok / stats.attempted;
+}
+
 /**
  * Evaluate sync health after a completed run.
  * If success rate is below threshold, send an amber Discord ops alert.
@@ -40,8 +53,9 @@ export async function evaluateSyncHealth(source: string, stats: SyncStats): Prom
   const minAttempts = MIN_ATTEMPTS_FOR_ALERT[source] ?? 0;
   if (stats.attempted < minAttempts) return;
 
-  const rate = stats.succeeded / stats.attempted;
+  const rate = syncSuccessRate(source, stats);
   if (rate >= threshold) return;
+  const okCount = Math.round(rate * stats.attempted);
 
   // Fetch recent runs for context
   const recentRuns = getRecentSyncStats(source, 5);
@@ -58,14 +72,14 @@ export async function evaluateSyncHealth(source: string, stats: SyncStats): Prom
     category: 'system',
     inApp: {
       title: `${source} sync below threshold`,
-      body: `${stats.succeeded}/${stats.attempted} succeeded (${Math.round(rate * 100)}%, threshold ${Math.round(threshold * 100)}%).`,
+      body: `${okCount}/${stats.attempted} succeeded (${Math.round(rate * 100)}%, threshold ${Math.round(threshold * 100)}%).`,
       link: '/settings/system',
       metadata: { source, rate, attempted: stats.attempted, failed: stats.failed },
     },
     discord: () =>
       discord.sendOperationalAlert({
         title: `Low Success Rate: ${source}`,
-        description: `${stats.succeeded}/${stats.attempted} succeeded (${Math.round(rate * 100)}%) — threshold is ${Math.round(threshold * 100)}%`,
+        description: `${okCount}/${stats.attempted} succeeded (${Math.round(rate * 100)}%) — threshold is ${Math.round(threshold * 100)}%`,
         color: 0xf59e0b, // Amber
         fields: [
           { name: 'Failed', value: String(stats.failed), inline: true },

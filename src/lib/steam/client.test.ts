@@ -269,21 +269,83 @@ describe('SteamClient', () => {
   });
 
   describe('getReviewSummary', () => {
-    it('parses valid response', async () => {
+    const summary = {
+      num_reviews: 1,
+      review_score: 8,
+      review_score_desc: 'Very Positive',
+      total_positive: 90,
+      total_negative: 10,
+      total_reviews: 100,
+    };
+
+    it('parses the GetAppReviews response', async () => {
+      vi.spyOn(global, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify({ response: { query_summary: summary, reviews: [] } }), { status: 200 })
+      );
+
+      const result = await client.getReviewSummary(440);
+      expect(result).not.toBeNull();
+      expect(result!.review_score_desc).toBe('Very Positive');
+      expect(result!.total_reviews).toBe(100);
+    });
+
+    it('asks GetAppReviews for all purchase types and languages', async () => {
+      const fetchSpy = vi.spyOn(global, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify({ response: { query_summary: summary } }), { status: 200 })
+      );
+
+      await client.getReviewSummary(852090);
+
+      const url = new URL(String(fetchSpy.mock.calls[0][0]));
+      expect(url.origin + url.pathname).toBe('https://api.steampowered.com/IUserReviewsService/GetAppReviews/v1/');
+      expect(url.searchParams.get('appid')).toBe('852090');
+      // The default purchase_type (0) counts Steam purchases only, which
+      // undercounts the total the store page shows.
+      expect(url.searchParams.get('purchase_type')).toBe('1');
+      expect(url.searchParams.get('languages[0]')).toBe('all');
+    });
+
+    it('returns a zero-count summary for a game with no reviews, not null', async () => {
       vi.spyOn(global, 'fetch').mockResolvedValue(
         new Response(JSON.stringify({
-          success: 1,
-          query_summary: {
-            total_positive: 90,
-            total_negative: 10,
-            review_score_desc: 'Very Positive',
+          response: {
+            query_summary: { ...summary, num_reviews: 0, total_positive: 0, total_negative: 0, total_reviews: 0 },
           },
         }), { status: 200 })
       );
 
       const result = await client.getReviewSummary(440);
       expect(result).not.toBeNull();
-      expect(result!.review_score_desc).toBe('Very Positive');
+      expect(result!.total_reviews).toBe(0);
+    });
+
+    it('returns null on an HTTP error', async () => {
+      vi.spyOn(global, 'fetch').mockResolvedValue(new Response(null, { status: 429 }));
+
+      expect(await client.getReviewSummary(440)).toBeNull();
+    });
+
+    it('returns null when Steam answers with the store homepage instead of JSON', async () => {
+      // What the retired /appreviews endpoint did: redirect to the store
+      // homepage, which fetch follows and returns as HTML.
+      vi.spyOn(global, 'fetch').mockResolvedValue(
+        new Response('<!DOCTYPE html><html>store</html>', { status: 200 })
+      );
+
+      expect(await client.getReviewSummary(440)).toBeNull();
+    });
+
+    it('returns null when the response has no usable query_summary', async () => {
+      vi.spyOn(global, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify({ response: {} }), { status: 200 })
+      );
+      expect(await client.getReviewSummary(440)).toBeNull();
+
+      // The retired endpoint's shape must not be mistaken for a valid answer.
+      vi.spyOn(global, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify({ success: 1, query_summary: summary }), { status: 200 })
+      );
+      expect(await client.getReviewSummary(440)).toBeNull();
     });
 
     it('returns null on network error', async () => {
@@ -291,6 +353,91 @@ describe('SteamClient', () => {
 
       const result = await client.getReviewSummary(440);
       expect(result).toBeNull();
+    });
+  });
+
+  describe('getReviewPlaytimes', () => {
+    function page(minutes: number[], cursor?: string): Response {
+      return new Response(JSON.stringify({
+        response: {
+          reviews: minutes.map((m, i) => ({ recommendationid: String(i), author: { steamid: '1', playtime_forever: m } })),
+          ...(cursor ? { cursor } : {}),
+        },
+      }), { status: 200 });
+    }
+
+    it('walks the cursor, drops zero playtimes, and requests recent reviews in every language', async () => {
+      const fetchSpy = vi.spyOn(global, 'fetch')
+        .mockResolvedValueOnce(page([60, 0, 120], 'cursor/one+'))
+        .mockResolvedValueOnce(page([30], 'cursor-two'))
+        .mockResolvedValueOnce(page([]));
+
+      const result = await client.getReviewPlaytimes(440);
+
+      expect(result).toEqual([60, 120, 30]);
+      const first = new URL(String(fetchSpy.mock.calls[0][0]));
+      expect(first.searchParams.get('filter')).toBe('1'); // Recent; the default (Helpful) widens a 30-day window
+      expect(first.searchParams.get('num_per_page')).toBe('100');
+      expect(first.searchParams.get('purchase_type')).toBe('1');
+      expect(first.searchParams.get('languages[0]')).toBe('all');
+      expect(first.searchParams.get('cursor')).toBe('*');
+      // The cursor from page one is passed back verbatim (URLSearchParams encodes it).
+      expect(new URL(String(fetchSpy.mock.calls[1][0])).searchParams.get('cursor')).toBe('cursor/one+');
+    });
+
+    it('stops on a repeated cursor', async () => {
+      const fetchSpy = vi.spyOn(global, 'fetch')
+        .mockResolvedValueOnce(page([60], 'same'))
+        .mockResolvedValueOnce(page([61], 'same'))
+        .mockResolvedValue(page([62], 'same'));
+
+      const result = await client.getReviewPlaytimes(440);
+
+      expect(result).toEqual([60, 61]);
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('stops once maxReviews playtimes are collected', async () => {
+      const fetchSpy = vi.spyOn(global, 'fetch').mockResolvedValue(page([10, 20, 30], 'next'));
+      const result = await client.getReviewPlaytimes(440, 3);
+
+      expect(result).toEqual([10, 20, 30]);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns null when the first page cannot be read, so an outage is not "too few reviews"', async () => {
+      vi.spyOn(global, 'fetch').mockResolvedValue(
+        new Response('<!DOCTYPE html><html>store</html>', { status: 200 })
+      );
+      expect(await client.getReviewPlaytimes(440)).toBeNull();
+
+      vi.spyOn(global, 'fetch').mockResolvedValue(new Response(null, { status: 503 }));
+      expect(await client.getReviewPlaytimes(440)).toBeNull();
+
+      vi.spyOn(global, 'fetch').mockRejectedValue(new Error('Network error'));
+      expect(await client.getReviewPlaytimes(440)).toBeNull();
+    });
+
+    it('returns null when the response has no body', async () => {
+      vi.spyOn(global, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify({ success: 1, reviews: [] }), { status: 200 })
+      );
+
+      expect(await client.getReviewPlaytimes(440)).toBeNull();
+    });
+
+    it('returns an empty sample, not null, for a readable game with no reviews', async () => {
+      vi.spyOn(global, 'fetch').mockResolvedValue(page([]));
+
+      expect(await client.getReviewPlaytimes(440)).toEqual([]);
+    });
+
+    it('keeps the reviews gathered so far when a later page fails', async () => {
+      vi.spyOn(global, 'fetch')
+        .mockResolvedValueOnce(page([60, 90], 'next'))
+        .mockResolvedValueOnce(new Response(null, { status: 503 }));
+
+      expect(await client.getReviewPlaytimes(440)).toEqual([60, 90]);
     });
   });
 });

@@ -113,7 +113,7 @@ describe('syncReviews', () => {
       publisher: 'Publisher Inc',
       isCoop: false,
       isMultiplayer: true,
-    }));
+    }), { retrySoon: false });
     expect(result.stats.succeeded).toBe(1);
   });
 
@@ -139,7 +139,7 @@ describe('syncReviews', () => {
 
     expect(mockUpdateReview).toHaveBeenCalledWith(1, expect.objectContaining({
       isCoop: true,
-    }));
+    }), { retrySoon: false });
   });
 
   it('upserts genre and category tags', async () => {
@@ -200,11 +200,11 @@ describe('syncReviews', () => {
       reviewScore: 80,
       reviewCount: 100,
       reviewDescription: 'Mostly Positive',
-    });
+    }, { retrySoon: false });
     expect(result.stats.succeeded).toBe(1);
   });
 
-  it('processes with only app details when reviews return null', async () => {
+  it('keeps the app details but counts the game as failed when the review summary is missing', async () => {
     const games = [makeGame(1, 440, 'TF2')];
     mockGetGames.mockReturnValue(games);
 
@@ -217,19 +217,27 @@ describe('syncReviews', () => {
       getReviewSummary: vi.fn().mockResolvedValue(null),
     }));
 
-    const promise = syncReviews();
+    const onProgress = vi.fn();
+    const promise = syncReviews(onProgress);
     await vi.advanceTimersByTimeAsync(5000);
     const result = await promise;
 
+    // retrySoon: the game must not look freshly reviewed for 30 days.
     expect(mockUpdateReview).toHaveBeenCalledWith(1, expect.objectContaining({
       description: 'A test game',
       developer: 'Dev Studio',
       isCoop: true,
-    }));
+    }), { retrySoon: true });
     // Should NOT have review fields
     const callArgs = mockUpdateReview.mock.calls[0][1];
     expect(callArgs).not.toHaveProperty('reviewScore');
-    expect(result.stats.succeeded).toBe(1);
+    // A review sync whose review fetch failed is a failed item, even though the
+    // store details came back. Counting it as a success hid a retired Steam
+    // endpoint behind 100/100 runs.
+    expect(result.stats.succeeded).toBe(0);
+    expect(result.stats.failed).toBe(1);
+    expect(onProgress).toHaveBeenCalledWith(1, 1, { gameName: 'TF2', status: 'error' });
+    expect(mockCompleteSyncLog).toHaveBeenCalledWith(42, 'partial', 0, undefined, 1, 1, 0);
   });
 
   it('counts per-game errors as failed without crashing the entire sync', async () => {
@@ -240,9 +248,8 @@ describe('syncReviews', () => {
       getAppDetails: vi.fn()
         .mockRejectedValueOnce(new Error('Steam rate limit'))
         .mockResolvedValueOnce(makeAppDetails()),
-      getReviewSummary: vi.fn()
-        .mockResolvedValueOnce(null)  // won't be reached for first game
-        .mockResolvedValueOnce(makeReviewSummary()),
+      // Only the second game gets this far: the first throws in getAppDetails.
+      getReviewSummary: vi.fn().mockResolvedValueOnce(makeReviewSummary()),
     });
     mockGetSteamClient.mockReturnValue(mockClient);
 

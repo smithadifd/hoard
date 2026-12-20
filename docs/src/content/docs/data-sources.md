@@ -20,11 +20,13 @@ Hoard pulls from four external sources. Three of them feed into the database on 
 | `GET` | `api.steampowered.com/IPlayerService/GetOwnedGames/v1/` |
 | `GET` | `api.steampowered.com/IWishlistService/GetWishlist/v1/` |
 | `GET` | `store.steampowered.com/api/appdetails?appids={id}` |
-| `GET` | `store.steampowered.com/appreviews/{id}?json=1` |
+| `GET` | `api.steampowered.com/IUserReviewsService/GetAppReviews/v1/?appid={id}` |
 
-**Rate limits:** the Web API (owned games, wishlist) has a 100,000 calls/day quota. The Store API (`appdetails`, `appreviews`) is undocumented but the client comments note approximately 200 requests per 5 minutes as the practical ceiling.
+**Reviews endpoint:** review totals and reviewer playtimes come from `GetAppReviews`, which needs no key. It replaced `store.steampowered.com/appreviews/{id}?json=1`, which Steam retired (it now redirects to the store homepage). Its filters are numeric enums: Hoard sends `purchase_type=1` (all purchases; the default counts Steam purchases only and undercounts what the store page shows) and `languages[0]=all`, plus `filter=1` (most recent) when sampling playtimes. A response that isn't the expected JSON counts as a failed call, never as "no reviews": a game with no reviews returns a summary with a zero count.
 
-**Batch behavior:** `batchGetAppDetails` processes one app at a time with a default 1,500 ms delay between requests. Review sync also processes in batches of 100 with a 3,000 ms inter-request delay (two API calls per game — `appdetails` and `appreviews`).
+**Rate limits:** the Web API (owned games, wishlist) has a 100,000 calls/day quota. The Store API (`appdetails`) is undocumented but the client comments note approximately 200 requests per 5 minutes as the practical ceiling. `GetAppReviews` without a key shares a lower rate limit and answers HTTP 429 when exceeded.
+
+**Batch behavior:** `batchGetAppDetails` processes one app at a time with a default 1,500 ms delay between requests. Review sync also processes in batches of 100 with a 3,000 ms inter-request delay (two API calls per game — `appdetails` and `GetAppReviews`). A game counts as enriched only when the review summary came back, so a broken reviews call lowers the success rate and trips the health alert.
 
 **Stale threshold:** review data refreshes after 30 days in the weekly review sync. The daily metadata refresh also pulls review summaries, 100 wishlisted or owned games per run in least-recently-checked order. Library and wishlist sync on every scheduled run (no staleness guard — they're lightweight list calls).
 

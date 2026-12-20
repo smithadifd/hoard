@@ -15,14 +15,22 @@ import type {
   SteamWishlistResponse,
   SteamWishlistEntry,
   SteamAppDetails,
-  SteamReviewSummary,
-  SteamReviewPage,
+  SteamReviewQuerySummary,
+  SteamAppReviewsResponse,
   SteamSearchResult,
 } from './types';
 
 const STEAM_API_BASE = 'https://api.steampowered.com';
 const STEAM_STORE_API = 'https://store.steampowered.com/api';
-const STEAM_STORE_BASE = 'https://store.steampowered.com';
+
+// Valve retired store.steampowered.com/appreviews/<id>?json=1: it now redirects
+// to the store homepage, so callers received HTML instead of JSON. Reviews come
+// from IUserReviewsService/GetAppReviews, which needs no key. Its filters are
+// enums, not the old strings.
+const REVIEWS_FILTER_RECENT = '1';
+// The default (0) counts Steam purchases only, which undercounts the total the
+// store page shows.
+const REVIEWS_PURCHASE_TYPE_ALL = '1';
 
 // Process-wide counter of external Steam API calls. Sync runs read & reset
 // this at completion to stamp `sync_log.api_calls`.
@@ -189,10 +197,30 @@ export class SteamClient {
   }
 
   /**
-   * Get review summary for a game.
+   * Build a GetAppReviews URL. Every request counts all purchase types and all
+   * languages, matching the totals Steam shows on the store page.
    */
-  async getReviewSummary(appId: number): Promise<SteamReviewSummary['query_summary'] | null> {
-    const url = `${STEAM_STORE_BASE}/appreviews/${appId}?json=1&purchase_type=all&num_per_page=0`;
+  private reviewsUrl(appId: number, params: { numPerPage: number; cursor?: string; recent?: boolean }): string {
+    const url = new URL(`${STEAM_API_BASE}/IUserReviewsService/GetAppReviews/v1/`);
+    url.searchParams.set('appid', String(appId));
+    url.searchParams.set('num_per_page', String(params.numPerPage));
+    url.searchParams.set('purchase_type', REVIEWS_PURCHASE_TYPE_ALL);
+    url.searchParams.set('languages[0]', 'all');
+    if (params.recent) url.searchParams.set('filter', REVIEWS_FILTER_RECENT);
+    if (params.cursor) url.searchParams.set('cursor', params.cursor);
+    return url.toString();
+  }
+
+  /**
+   * Get the all-time review summary (counts and Steam's verdict) for a game.
+   * Returns null on any failure, including a response that isn't the expected
+   * JSON, so a changed or retired endpoint reads as a failure and never as
+   * "this game has no reviews". A game with no reviews returns a summary with
+   * `total_reviews: 0`.
+   */
+  async getReviewSummary(appId: number): Promise<SteamReviewQuerySummary | null> {
+    // One review per page is enough: the summary carries the all-time totals.
+    const url = this.reviewsUrl(appId, { numPerPage: 1 });
 
     try {
       const response = await this.fetchWithTimeout(url);
@@ -203,13 +231,18 @@ export class SteamClient {
 
       const text = await response.text();
       try {
-        const data: SteamReviewSummary = JSON.parse(text);
-        if (!data.success) {
-          console.log(`[Steam] getReviewSummary(${appId}): success=false`);
+        const data: SteamAppReviewsResponse = JSON.parse(text);
+        const summary = data.response?.query_summary;
+        if (
+          !summary ||
+          typeof summary.total_positive !== 'number' ||
+          typeof summary.total_reviews !== 'number'
+        ) {
+          console.log(`[Steam] getReviewSummary(${appId}): response has no usable query_summary`);
           return null;
         }
 
-        return data.query_summary;
+        return summary;
       } catch {
         console.log(`[Steam] getReviewSummary(${appId}): JSON parse failed, response starts with: ${text.substring(0, 100)}`);
         return null;
@@ -222,24 +255,25 @@ export class SteamClient {
 
   /**
    * Sample per-review total playtimes for a game from the paginated
-   * /appreviews endpoint. Returns an array of `playtime_forever` values (in
+   * GetAppReviews endpoint. Returns an array of `playtime_forever` values (in
    * minutes), dropping zero/missing entries, across up to `maxReviews` of the
-   * most-recent reviews (all languages). Returns null on any failure — the
-   * caller decides how to handle a missing sample. Never throws.
+   * most-recent reviews (all languages). Returns null when Steam could not be
+   * read at all (the first page failed), so the caller can tell an outage from
+   * a game with too few reviews; a failure after the first page keeps the
+   * reviews collected so far. Never throws.
    *
-   * No API key required (Store endpoint). Walks the `cursor` token; stops on an
-   * empty page, a repeated cursor, or once the cap is reached.
+   * No API key required. Walks the `cursor` token; stops on an empty page, a
+   * repeated cursor, or once the cap is reached.
    */
   async getReviewPlaytimes(appId: number, maxReviews = 200): Promise<number[] | null> {
     const playtimes: number[] = [];
     const seenCursors = new Set<string>();
     let cursor = '*';
+    let pagesRead = 0;
 
     try {
       while (playtimes.length < maxReviews) {
-        const url =
-          `${STEAM_STORE_BASE}/appreviews/${appId}?json=1&num_per_page=100` +
-          `&filter=recent&language=all&purchase_type=all&cursor=${encodeURIComponent(cursor)}`;
+        const url = this.reviewsUrl(appId, { numPerPage: 100, cursor, recent: true });
 
         const response = await this.fetchWithTimeout(url);
         if (!response.ok) {
@@ -248,7 +282,7 @@ export class SteamClient {
         }
 
         const text = await response.text();
-        let data: SteamReviewPage;
+        let data: SteamAppReviewsResponse;
         try {
           data = JSON.parse(text);
         } catch {
@@ -256,12 +290,13 @@ export class SteamClient {
           break;
         }
 
-        if (!data.success) {
-          console.log(`[Steam] getReviewPlaytimes(${appId}): success=false`);
+        if (!data.response) {
+          console.log(`[Steam] getReviewPlaytimes(${appId}): response has no body`);
           break;
         }
+        pagesRead++;
 
-        const reviews = data.reviews ?? [];
+        const reviews = data.response.reviews ?? [];
         if (reviews.length === 0) break;
 
         for (const review of reviews) {
@@ -270,13 +305,13 @@ export class SteamClient {
         }
 
         // Advance the cursor; stop if it's missing or repeats (last page).
-        const next = data.cursor;
+        const next = data.response.cursor;
         if (!next || seenCursors.has(next)) break;
         seenCursors.add(next);
         cursor = next;
       }
 
-      return playtimes;
+      return pagesRead === 0 ? null : playtimes;
     } catch (err) {
       console.log(`[Steam] getReviewPlaytimes(${appId}): fetch error: ${err instanceof Error ? err.message : err}`);
       return null;

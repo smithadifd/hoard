@@ -238,6 +238,19 @@ describe('POST /api/games/:id/steam-playtime-fetch', () => {
     expect(readGame(id).steamPlaytimeMissCount).toBe(0);
   });
 
+  it('does not record a miss when Steam cannot be read', async () => {
+    // Car Park Capital sits at 3 misses; an unreadable Steam response is not a
+    // 4th miss, or an outage pushes every game's next sample out for a month.
+    const id = seedCarPark();
+    steam.getReviewPlaytimes.mockResolvedValue(null);
+
+    const body = await (await call(playtimeFetch, id, 'steam-playtime-fetch')).json();
+
+    expect(body.data).toEqual({ steamPlaytimeMedian: null, steamPlaytimeSampleSize: null, refreshed: false });
+    expect(readGame(id).steamPlaytimeMissCount).toBe(3);
+    expect(readGame(id).steamPlaytimeUpdatedAt).toBe('2026-07-04T02:31:03.229Z');
+  });
+
   it('keeps the stored median when a re-sample comes back too small', async () => {
     const id = seedGame(testDb, {
       steamAppId: 1, title: 'Young', releaseDate: 'Oct 9, 2026', isReleased: true,
