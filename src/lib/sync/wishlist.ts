@@ -16,6 +16,7 @@ import {
   completeSyncLog,
   getFirstUserId,
   updateUserGame,
+  getRecentSyncStats,
 } from '../db/queries';
 import { getDb } from '../db/index';
 import { games, userGames } from '../db/schema';
@@ -30,6 +31,24 @@ export async function syncWishlist(onProgress?: ProgressCallback, signal?: Abort
     const wishlistEntries = await client.getWishlist();
 
     if (wishlistEntries.length === 0) {
+      // Steam answers a private wishlist, a shape change and a genuinely empty
+      // wishlist the same way. Nothing is changed either way, but when the last
+      // finished run saw items, an empty answer is not a clean success.
+      const previous = getRecentSyncStats('steam_wishlist', 5).find(
+        (r) => r.id !== syncLogId && (r.status === 'success' || r.status === 'partial'),
+      );
+      if ((previous?.itemsProcessed ?? 0) > 0) {
+        completeSyncLog(
+          syncLogId,
+          'partial',
+          0,
+          `Steam returned an empty wishlist, but the previous run synced ${previous?.itemsProcessed} items. Nothing was changed. Check the wishlist is public.`,
+          0,
+          0,
+          getAndResetSteamApiCalls(),
+        );
+        return { stats: { attempted: 0, succeeded: 0, failed: 0, skipped: 0 }, syncLogId };
+      }
       completeSyncLog(syncLogId, 'success', 0, undefined, 0, 0, getAndResetSteamApiCalls());
       return { stats: { attempted: 0, succeeded: 0, failed: 0, skipped: 0 }, syncLogId };
     }
@@ -180,7 +199,7 @@ export async function syncWishlist(onProgress?: ProgressCallback, signal?: Abort
       }
     }
 
-    completeSyncLog(syncLogId, 'success', processed, undefined, total, skipped, getAndResetSteamApiCalls());
+    completeSyncLog(syncLogId, 'success', processed, undefined, total, failed, getAndResetSteamApiCalls());
     return { stats: { attempted: total, succeeded: processed, failed, skipped }, syncLogId };
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown error';

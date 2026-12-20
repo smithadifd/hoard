@@ -95,6 +95,22 @@ describe('SteamClient', () => {
       expect(result).toEqual([]);
     });
 
+    it('throws when the body has no response object instead of reading it as empty', async () => {
+      vi.spyOn(global, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify({ error: 'nope' }), { status: 200 })
+      );
+
+      await expect(client.getWishlist()).rejects.toThrow('unexpected response shape');
+    });
+
+    it('throws when items is not a list', async () => {
+      vi.spyOn(global, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify({ response: { items: 'x' } }), { status: 200 })
+      );
+
+      await expect(client.getWishlist()).rejects.toThrow('unexpected response shape');
+    });
+
     it('throws on 400', async () => {
       vi.spyOn(global, 'fetch').mockResolvedValue(
         new Response(null, { status: 400, statusText: 'Bad Request' })

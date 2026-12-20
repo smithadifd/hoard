@@ -13,6 +13,7 @@ vi.mock('../db/queries', () => ({
   completeSyncLog: vi.fn(),
   getFirstUserId: vi.fn(),
   updateUserGame: vi.fn(),
+  getRecentSyncStats: vi.fn().mockReturnValue([]),
 }));
 
 // Mock getDb to return a fake DB with chainable query builder
@@ -52,6 +53,7 @@ import {
   completeSyncLog,
   getFirstUserId,
   updateUserGame,
+  getRecentSyncStats,
 } from '../db/queries';
 
 const mockGetSteamClient = vi.mocked(getSteamClient);
@@ -60,6 +62,7 @@ const mockUpsertUserGame = vi.mocked(upsertUserGame);
 const mockGetExisting = vi.mocked(getExistingGamesByAppIds);
 const mockCreateSyncLog = vi.mocked(createSyncLog);
 const mockCompleteSyncLog = vi.mocked(completeSyncLog);
+const mockGetRecentSyncStats = vi.mocked(getRecentSyncStats);
 const mockGetFirstUserId = vi.mocked(getFirstUserId);
 const _mockUpdateUserGame = vi.mocked(updateUserGame);
 
@@ -82,6 +85,7 @@ describe('syncWishlist', () => {
     vi.useFakeTimers();
     mockCreateSyncLog.mockReturnValue(42);
     mockGetFirstUserId.mockReturnValue('user-1');
+    mockGetRecentSyncStats.mockReturnValue([]);
     mockUpsertGame.mockReturnValue(1);
     mockGetExisting.mockReturnValue(new Map());
   });
@@ -99,6 +103,36 @@ describe('syncWishlist', () => {
 
     expect(result.stats).toEqual({ attempted: 0, succeeded: 0, failed: 0, skipped: 0 });
     expect(mockCompleteSyncLog).toHaveBeenCalledWith(42, 'success', 0, undefined, 0, 0, 0);
+  });
+
+  it('does not log an empty answer as a clean success when the previous run synced items', async () => {
+    mockGetRecentSyncStats.mockReturnValue([
+      { id: 42, status: 'running', itemsProcessed: 0 },
+      { id: 41, status: 'success', itemsProcessed: 290 },
+    ] as ReturnType<typeof getRecentSyncStats>);
+    mockGetSteamClient.mockReturnValue(makeMockClient({
+      getWishlist: vi.fn().mockResolvedValue([]),
+    }));
+
+    await syncWishlist();
+
+    expect(mockCompleteSyncLog).toHaveBeenCalledWith(42, 'partial', 0, expect.stringContaining('290'), 0, 0, 0);
+    expect(_mockUpdateUserGame).not.toHaveBeenCalled();
+  });
+
+  it('reports failed games in the failed slot, not the skipped count', async () => {
+    mockGetSteamClient.mockReturnValue(makeMockClient({
+      getWishlist: vi.fn().mockResolvedValue([makeWishlistEntry(440), makeWishlistEntry(570)]),
+      getAppDetails: vi.fn().mockRejectedValue(new Error('boom')),
+    }));
+    mockDbAll.mockReturnValueOnce([{ steamAppId: 570 }]); // 570 was removed locally => skipped
+
+    const promise = syncWishlist();
+    await vi.runAllTimersAsync();
+    await promise;
+
+    // attempted 2, processed 0, one skipped (570), one failed (440)
+    expect(mockCompleteSyncLog).toHaveBeenCalledWith(42, 'success', 0, undefined, 2, 1, 0);
   });
 
   it('uses fast path for games already in the database', async () => {

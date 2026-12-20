@@ -135,7 +135,17 @@ export class SteamClient {
     }
 
     const data: SteamWishlistResponse = await response.json();
-    return data.response?.items ?? [];
+    // An empty or private wishlist is {"response":{}}. A body with no
+    // `response` object, or non-array items, is not that: fail loudly instead
+    // of reading it as an empty wishlist.
+    if (!data || typeof data.response !== 'object' || data.response === null) {
+      throw new Error('Steam Wishlist API returned an unexpected response shape (no "response" object)');
+    }
+    const items = data.response.items;
+    if (items !== undefined && !Array.isArray(items)) {
+      throw new Error('Steam Wishlist API returned an unexpected response shape ("items" is not a list)');
+    }
+    return items ?? [];
   }
 
   /**
