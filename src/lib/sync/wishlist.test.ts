@@ -122,17 +122,17 @@ describe('syncWishlist', () => {
 
   it('reports failed games in the failed slot, not the skipped count', async () => {
     mockGetSteamClient.mockReturnValue(makeMockClient({
-      getWishlist: vi.fn().mockResolvedValue([makeWishlistEntry(440), makeWishlistEntry(570)]),
+      getWishlist: vi.fn().mockResolvedValue([makeWishlistEntry(440), makeWishlistEntry(570), makeWishlistEntry(580)]),
       getAppDetails: vi.fn().mockRejectedValue(new Error('boom')),
     }));
-    mockDbAll.mockReturnValueOnce([{ steamAppId: 570 }]); // 570 was removed locally => skipped
+    mockDbAll.mockReturnValueOnce([{ steamAppId: 570 }, { steamAppId: 580 }]); // removed locally => skipped
 
     const promise = syncWishlist();
     await vi.runAllTimersAsync();
     await promise;
 
-    // attempted 2, processed 0, one skipped (570), one failed (440)
-    expect(mockCompleteSyncLog).toHaveBeenCalledWith(42, 'success', 0, undefined, 2, 1, 0);
+    // attempted 3, processed 0, two skipped (570, 580), one failed (440)
+    expect(mockCompleteSyncLog).toHaveBeenCalledWith(42, 'success', 0, undefined, 3, 1, 0);
   });
 
   it('uses fast path for games already in the database', async () => {
