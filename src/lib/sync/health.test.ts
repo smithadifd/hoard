@@ -23,7 +23,7 @@ const mockGetDiscordClient = vi.mocked(getDiscordClient);
 
 function makeMockDiscord() {
   return {
-    sendOperationalAlert: vi.fn().mockResolvedValue(undefined),
+    sendOperationalAlert: vi.fn().mockResolvedValue(true),
   } as unknown as ReturnType<typeof getDiscordClient>;
 }
 
@@ -170,6 +170,16 @@ describe('evaluateSyncHealth cooldown', () => {
 
     expect(mockDiscord.sendOperationalAlert).toHaveBeenCalledTimes(1);
     expect(mockSetSetting).toHaveBeenCalledWith('sync_health_alerted_at:reviews', expect.any(String));
+  });
+
+  it('does not start the cooldown when no channel delivered the alert', async () => {
+    const mockDiscord = makeMockDiscord();
+    vi.mocked(mockDiscord.sendOperationalAlert).mockResolvedValue(false);
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+
+    await evaluateSyncHealth('reviews', bad);
+
+    expect(mockSetSetting).not.toHaveBeenCalled();
   });
 
   it('stays quiet while a recent alert for the same source is inside the cooldown', async () => {

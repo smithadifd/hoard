@@ -81,11 +81,6 @@ export async function evaluateSyncHealth(source: string, stats: SyncStats): Prom
   if (rate >= threshold) return;
   const now = Date.now();
   if (inAlertCooldown(source, now)) return;
-  try {
-    setSetting(alertStampKey(source), new Date(now).toISOString());
-  } catch {
-    // A failed stamp must not swallow the alert itself.
-  }
   const okCount = Math.round(rate * stats.attempted);
 
   // Fetch recent runs for context
@@ -99,7 +94,7 @@ export async function evaluateSyncHealth(source: string, stats: SyncStats): Prom
   // Unified dispatch: Discord ops embed + in-app mirror, gated by the user's
   // `system` category routing. The recipient resolves to the primary user
   // inside the dispatcher (Hoard is single-user in practice).
-  await emitNotification({
+  const delivery = await emitNotification({
     category: 'system',
     inApp: {
       title: `${source} sync below threshold`,
@@ -119,6 +114,16 @@ export async function evaluateSyncHealth(source: string, stats: SyncStats): Prom
         ],
       }),
   });
+
+  // Start the cooldown only once a channel actually delivered, so a failed
+  // send is retried on the next run instead of silenced for the whole window.
+  if (delivery?.inAppDelivered || delivery?.discordDelivered) {
+    try {
+      setSetting(alertStampKey(source), new Date(now).toISOString());
+    } catch {
+      // A failed stamp must not turn a delivered alert into an error.
+    }
+  }
 }
 
 /**

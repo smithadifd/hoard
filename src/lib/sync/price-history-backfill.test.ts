@@ -154,6 +154,22 @@ describe('price-history-backfill orchestrator', () => {
     expect(mockCompleteSyncLog).toHaveBeenCalledWith(1, 'error', 0, expect.stringContaining('403'));
   });
 
+  it('drain stops after a batch where most fetches failed, without raising miss counts', async () => {
+    // The same games stay eligible after an ITAD outage, so an unbounded drain would loop forever.
+    for (let i = 0; i < 5; i++) mockGetGames.mockReturnValueOnce([game(1), game(2), game(3)]);
+    mockGetGames.mockReturnValue([]);
+    mockBackfill.mockRejectedValue(new ITADApiError(521, ''));
+
+    const promise = primePriceHistory();
+    await vi.runAllTimersAsync();
+    const result = await promise;
+
+    expect(mockGetGames).toHaveBeenCalledTimes(1);
+    expect(mockBackfill).toHaveBeenCalledTimes(3);
+    expect(mockIncrementMiss).not.toHaveBeenCalled();
+    expect(result.stats).toMatchObject({ attempted: 3, succeeded: 0, failed: 3 });
+  });
+
   it('an aborted signal stops mid-batch and still completes the sync_log as success', async () => {
     const controller = new AbortController();
     mockGetGames.mockReturnValueOnce([game(1), game(2), game(3)]).mockReturnValue([]);

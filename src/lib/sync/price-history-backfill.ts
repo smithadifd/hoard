@@ -140,6 +140,7 @@ async function runBackfill(
         `[PriceHistoryBackfill] Batch ${batchNumber}: ${candidates.length} games`,
       );
 
+      let batchSucceeded = 0;
       for (const game of candidates) {
         if (signal?.aborted) {
           console.log(
@@ -176,6 +177,7 @@ async function runBackfill(
           });
           markPriceHistoryBackfilled(game.id);
           totalSucceeded++;
+          batchSucceeded++;
           onProgress?.(totalAttempted, totalAttempted + candidates.length, {
             gameName: game.title,
             status: `+${result.inserted} snapshots`,
@@ -201,6 +203,17 @@ async function runBackfill(
       }
 
       if (!options.drain) break;
+
+      // Failures from an ITAD outage do not raise a game's miss count, so those
+      // games stay eligible. Without this, a drain would re-select them forever
+      // and never return to its own failure and budget checks.
+      const batchThreshold = SUCCESS_RATE_THRESHOLDS['price-history-backfill'] ?? 0.5;
+      if (batchSucceeded / candidates.length < batchThreshold) {
+        console.warn(
+          `[PriceHistoryBackfill] Stopping drain: only ${batchSucceeded}/${candidates.length} games succeeded in batch ${batchNumber}`,
+        );
+        break;
+      }
     }
 
     console.log(
