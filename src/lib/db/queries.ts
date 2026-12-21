@@ -5383,7 +5383,8 @@ export interface AutoAlertCandidate {
 
 /**
  * Get wishlisted, released games at ATL with deal score >= minScore
- * that don't have an explicit price alert and haven't opted out.
+ * that don't have an active price alert and haven't opted out.
+ * An inactive row (unwatch deactivates, it does not delete) does not exclude.
  */
 export function getAutoAlertCandidates(userId: string, minDealScore: number): AutoAlertCandidate[] {
   const db = getDb();
@@ -5454,7 +5455,7 @@ export function getAutoAlertCandidates(userId: string, minDealScore: number): Au
       AND (ps.deal_score >= ${minDealScore} OR ps.price_current = 0)
       AND NOT EXISTS (
         SELECT 1 FROM price_alerts pa
-        WHERE pa.game_id = g.id AND pa.user_id = ${userId}
+        WHERE pa.game_id = g.id AND pa.user_id = ${userId} AND pa.is_active = 1
       )
   `) as RawRow[];
 
