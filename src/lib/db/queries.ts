@@ -40,8 +40,13 @@ import {
   type UpNextCandidate,
 } from '@/lib/backlog/upNext';
 import { scoreCandidate, genreAffinityForTags, type RankingSignals } from '@/lib/backlog/ranking';
-import { STEAM_PLAYTIME_GIVE_UP_MISSES, type PlaytimeSource } from '@/lib/playtimeSource';
+import { STEAM_PLAYTIME_GIVE_UP_MISSES, STEAM_PLAYTIME_MIN_SAMPLE, type PlaytimeSource } from '@/lib/playtimeSource';
 import { isSteamPlaytimeDue, isHltbYoungRetryDue, prioritizeMetadataRefresh } from '@/lib/freshness';
+import {
+  PLAYTIME_OBSERVATION_PREFIX,
+  readPlaytimeObservation,
+  type PlaytimeObservation,
+} from '@/lib/sync/steam-playtime-state';
 
 // Re-exported so existing server callers can keep importing from '@/lib/db/queries'.
 export { STEAM_PLAYTIME_GIVE_UP_MISSES };
@@ -2914,6 +2919,60 @@ export function setHltbExcluded(gameId: number, excluded: boolean): void {
     .run();
 }
 
+/** Collection membership is always scoped to the requesting user. */
+export function getSteamPlaytimeCoverageRows(userId: string) {
+  return getDb().select({
+    id: games.id,
+    isReleased: games.isReleased,
+    releaseDate: games.releaseDate,
+    steamPlaytimeMedian: games.steamPlaytimeMedian,
+    steamPlaytimeSampleSize: games.steamPlaytimeSampleSize,
+    steamPlaytimeUpdatedAt: games.steamPlaytimeUpdatedAt,
+    steamPlaytimeMissCount: games.steamPlaytimeMissCount,
+    isOwned: userGames.isOwned,
+    isWishlisted: userGames.isWishlisted,
+    isWatchlisted: userGames.isWatchlisted,
+    wishlistRemovedAt: userGames.wishlistRemovedAt,
+    isBacklog: sql<boolean>`(${and(...buildGameFilterConditions({ view: 'library', playtimeStatus: 'backlog' }, userId))})`.mapWith(Boolean),
+    observation: settings.value,
+  }).from(games)
+    .innerJoin(userGames, eq(games.id, userGames.gameId))
+    .leftJoin(settings, eq(settings.key, sql`${PLAYTIME_OBSERVATION_PREFIX} || ${games.id}`))
+    .where(eq(userGames.userId, userId))
+    .all();
+}
+
+export function getSteamPlaytimeUserIds(): string[] {
+  return getDb().select({ id: user.id }).from(user).all().map(row => row.id);
+}
+
+/** Failures never advance the sampling backoff or replace a cached median. */
+export function recordSteamPlaytimeFailure(gameId: number): void {
+  recordSteamPlaytimeObservation(gameId, 'failure');
+}
+
+function recordSteamPlaytimeObservation(gameId: number, outcome: PlaytimeObservation['outcome']): void {
+  const key = `${PLAYTIME_OBSERVATION_PREFIX}${gameId}`;
+  const previous = readPlaytimeObservation(getSetting(key));
+  const game = getDb().select({
+    median: games.steamPlaytimeMedian,
+    sampleSize: games.steamPlaytimeSampleSize,
+    updatedAt: games.steamPlaytimeUpdatedAt,
+    misses: games.steamPlaytimeMissCount,
+  }).from(games).where(eq(games.id, gameId)).get();
+  if (!game) return;
+  const now = new Date().toISOString();
+  // A legacy timestamp after a miss is an attempt, not a known sample date.
+  const legacySampleAt = game.median !== null && (game.sampleSize ?? 0) >= STEAM_PLAYTIME_MIN_SAMPLE && !game.misses
+    ? game.updatedAt : null;
+  setSetting(key, JSON.stringify({
+    attemptedAt: now,
+    sampledAt: outcome === 'sample' ? now : previous?.sampledAt ?? legacySampleAt,
+    outcome,
+    failurePending: outcome === 'sample' ? false : outcome === 'failure' || (previous?.failurePending ?? false),
+  } satisfies PlaytimeObservation));
+}
+
 /**
  * Games due a Steam-review playtime sample: currently wishlisted (and not locally
  * removed), released (or release status unknown), and due per
@@ -2967,21 +3026,23 @@ export function updateGameSteamPlaytime(
   const db = getDb();
   const missed = data === null;
 
-  db.update(games)
-    .set({
-      steamPlaytimeUpdatedAt: new Date().toISOString(),
-      // A miss before launch is expected (no reviews exist yet), so it never
-      // counts toward the give-up cap.
-      ...(missed
-        ? { steamPlaytimeMissCount: sql`CASE WHEN ${games.isReleased} = 0 THEN COALESCE(${games.steamPlaytimeMissCount}, 0) ELSE COALESCE(${games.steamPlaytimeMissCount}, 0) + 1 END` }
-        : {
-            steamPlaytimeMedian: data.medianHours,
-            steamPlaytimeSampleSize: data.sampleSize,
-            steamPlaytimeMissCount: 0,
-          }),
-    })
-    .where(eq(games.id, gameId))
-    .run();
+  db.transaction(() => {
+    recordSteamPlaytimeObservation(gameId, missed ? 'small' : 'sample');
+    db.update(games)
+      .set({
+        steamPlaytimeUpdatedAt: new Date().toISOString(),
+        // Pre-release misses must not delay the first post-launch sample.
+        ...(missed
+          ? { steamPlaytimeMissCount: sql`CASE WHEN ${games.isReleased} = 0 THEN COALESCE(${games.steamPlaytimeMissCount}, 0) ELSE COALESCE(${games.steamPlaytimeMissCount}, 0) + 1 END` }
+          : {
+              steamPlaytimeMedian: data.medianHours,
+              steamPlaytimeSampleSize: data.sampleSize,
+              steamPlaytimeMissCount: 0,
+            }),
+      })
+      .where(eq(games.id, gameId))
+      .run();
+  });
 
   // A new median can change the $/hr value component for games whose source is
   // (or falls back to) steam_reviews, so refresh the stored deal score. A miss

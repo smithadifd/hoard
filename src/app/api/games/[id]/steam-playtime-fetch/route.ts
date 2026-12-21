@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import { getDb } from '@/lib/db/index';
 import { games } from '@/lib/db/schema';
 import { getSteamClient } from '@/lib/steam/client';
-import { updateGameSteamPlaytime } from '@/lib/db/queries';
+import { updateGameSteamPlaytime, recordSteamPlaytimeFailure } from '@/lib/db/queries';
 import { isSteamPlaytimeDue } from '@/lib/freshness';
 import { STEAM_PLAYTIME_MIN_SAMPLE } from '@/lib/playtimeSource';
 import { computePlaytimeStats } from '@/lib/utils/playtime';
@@ -62,11 +62,20 @@ export async function POST(
       }
 
       // Sample the reviews and compute the median.
-      const playtimes = await getSteamClient().getReviewPlaytimes(game.steamAppId);
+      let playtimes: number[] | null;
+      try {
+        playtimes = await getSteamClient().getReviewPlaytimes(game.steamAppId);
+      } catch (error) {
+        recordSteamPlaytimeFailure(game.id);
+        throw error;
+      }
 
       // null means Steam could not be read, which says nothing about the game:
       // record no miss, so an outage does not push the next sample out.
-      if (playtimes === null) return apiSuccess(stored);
+      if (playtimes === null) {
+        recordSteamPlaytimeFailure(game.id);
+        return apiSuccess(stored);
+      }
 
       const stats = computePlaytimeStats(playtimes);
 

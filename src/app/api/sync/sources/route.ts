@@ -10,6 +10,7 @@ import {
   SUCCESS_RATE_THRESHOLDS,
   MIN_ATTEMPTS_FOR_ALERT,
 } from '@/lib/sync/health';
+import { getSteamPlaytimeHealth } from '@/lib/sync/steam-playtime-health';
 
 type SyncStatus = 'success' | 'partial' | 'error' | 'running';
 
@@ -67,7 +68,7 @@ function sourceKeysByService(service: SyncService): string[] {
  * grouped by external service (steam/itad/hltb) for the top-of-page widget.
  */
 export async function GET(request: NextRequest) {
-  return withAuth(request, async () => {
+  return withAuth(request, async (userId) => {
     try {
       const taskStatus = getTaskStatus();
       const taskByName = new Map(taskStatus.map((t) => [t.name, t]));
@@ -80,7 +81,15 @@ export async function GET(request: NextRequest) {
         const recent = getRecentSyncStats(def.key, 14) as RecentStatRow[];
         const threshold = SUCCESS_RATE_THRESHOLDS[def.key];
         const minAttempts = MIN_ATTEMPTS_FOR_ALERT[def.key] ?? 0;
-        const health = deriveHealth(recent, threshold, minAttempts);
+        const playtime = def.key === 'steam_playtime' ? getSteamPlaytimeHealth(userId) : undefined;
+        // For Steam playtime, failed fetches measure availability; small
+        // samples are expected. Coverage is evaluated independently below.
+        const availabilityRows = playtime ? recent.map(row => ({
+          ...row,
+          itemsProcessed: Math.max(0, (row.itemsAttempted ?? 0) - (row.itemsFailed ?? 0)),
+        })) : recent;
+        const availability = deriveHealth(availabilityRows, threshold, minAttempts);
+        const health = playtime?.warning ? 'degraded' : availability;
 
         const apiCalls24h = sumApiCallsBySourcesSince([def.key], since24h);
 
@@ -128,6 +137,7 @@ export async function GET(request: NextRequest) {
           })),
           apiCalls24h,
           lastRun,
+          ...(playtime ? { playtime } : {}),
         };
       });
 

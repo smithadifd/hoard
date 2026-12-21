@@ -141,6 +141,13 @@
       "when": 1791404717902,
       "tag": "0019_fast_gauntlet",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "6",
+      "when": 1797724800000,
+      "tag": "0020_release_status",
+      "breakpoints": true
     }
   ]
 }

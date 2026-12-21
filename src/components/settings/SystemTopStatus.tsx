@@ -115,6 +115,7 @@ interface SystemTopStatusProps {
 
 export function SystemTopStatus({ sources, apiCallsByService7d, loadedAtMs }: SystemTopStatusProps) {
   const overall = aggregateOverallHealth(sources);
+  const playtimeWarning = sources.find(source => source.source === 'steam_playtime')?.playtime?.warning;
 
   const counts = sources.reduce(
     (acc, s) => {
@@ -152,6 +153,11 @@ export function SystemTopStatus({ sources, apiCallsByService7d, loadedAtMs }: Sy
           </div>
         </div>
       </div>
+      {playtimeWarning && (
+        <p role="status" className="text-sm text-amber-500">
+          Steam playtime: {playtimeWarning.message} {playtimeWarning.nextStep}
+        </p>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <ServiceCard

@@ -6,6 +6,7 @@ import { ResponsiveContainer, AreaChart, Area, YAxis } from 'recharts';
 import { readSSEStream } from '@/lib/utils/sse';
 import { iconForSource } from '@/lib/sync/source-icons';
 import type { SourceEntry, Health } from '@/lib/sync/api-types';
+import { SteamPlaytimeCoverage } from './SteamPlaytimeCoverage';
 
 const SOURCE_ICON_CLASS = 'h-4 w-4 text-muted-foreground shrink-0';
 
@@ -205,10 +206,11 @@ export function SourceHealthCard({ source, onOpen, onRunComplete }: SourceHealth
         <span className={`text-xs font-medium ${HEALTH_TEXT[source.health]}`}>{HEALTH_LABEL[source.health]}</span>
         {rate !== null && (
           <span className="text-xs text-muted-foreground ml-auto">
-            {Math.round(rate * 100)}% over {attempted}
+            {source.playtime ? 'Sample yield: ' : ''}{Math.round(rate * 100)}% over {attempted}
           </span>
         )}
       </div>
+      {source.playtime && <SteamPlaytimeCoverage health={source.playtime} />}
 
       <div className="text-xs text-muted-foreground space-y-0.5 mb-3">
         {source.lastRun ? (

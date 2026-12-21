@@ -34,6 +34,12 @@ Hoard pulls from four external sources. Three of them feed into the database on 
 
 **Reviewer playtime:** the "Steam reviews" playtime basis is the median total playtime of up to 200 sampled reviewers, kept only when at least 20 reviews have playtime. The `steam-playtime` job (2:30 am daily, `CRON_STEAM_PLAYTIME_SYNC`, 50 wishlisted games per run) and the game page sample on the same schedule: a game with no median retries every 2 days, and after 3 misses every 30 days; a stored median is re-sampled weekly for the first 90 days after launch, then every 90 days.
 
+**Playtime coverage and warnings:** Settings → System → Steam Playtime separates usable coverage (a positive median from at least 20 reviewers) from job execution and provider availability. Collection totals belong to the signed-in user; unreleased games are excluded. Library, backlog and watchlist totals describe cached coverage, not new automatic sampling queues: automatic sampling remains wishlist-only. Pending means no usable cached sample; small samples and unresolved fetch failures are separate, potentially overlapping counts.
+
+The last real sample date never advances on a skip or a failed request. Old sample dates that cannot be distinguished from attempts are shown as unknown. The hourly monitor warns when wishlist work is due more than six hours after the expected sampling run, or two consecutive samples stop yielding usable hours for a previously covered title. Low-volume titles and idle queues do not trigger loss-of-yield alerts. Empty or all-skipped runs cannot resolve an existing warning; cached hours stay available. Warnings remain visible in-app without Discord. System notifications follow the existing routing and six-day cooldown, which starts only after delivery. To investigate, check the source's run history, then use **Refresh from Steam** on an affected game.
+
+A too-small re-sample keeps the old median but retries after 2 days (30 days after three misses), rather than treating the attempt as a fresh quarterly sample.
+
 **New games:** Steam data on a game moves fastest in its first weeks, so games launched within the last 90 days get extra attention:
 
 - They go to the front of the metadata refresh once their data is a day old, so review counts track launch week.

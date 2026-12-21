@@ -6,10 +6,11 @@
  */
 
 import type { SyncStats } from './types';
-import { getRecentSyncStats, getSyncLogsSince, getSetting, setSetting } from '../db/queries';
+import { getRecentSyncStats, getSyncLogsSince, getSetting, setSetting, getSteamPlaytimeUserIds } from '../db/queries';
 import { getDiscordClient } from '../discord/client';
 import { emitNotification } from '../notifications/dispatch';
 
+import { getSteamPlaytimeHealth } from './steam-playtime-health';
 export const SUCCESS_RATE_THRESHOLDS: Record<string, number> = {
   hltb: 0.20,                        // Normally 60-80% match rate
   reviews: 0.50,                     // Two API calls/game, some rate-limiting normal
@@ -142,6 +143,29 @@ export async function sendWeeklyHealthSummary(): Promise<void> {
 
   for (const source of sources) {
     const logs = getSyncLogsSince(source, sinceDate);
+    if (source === 'steam_playtime') {
+      const userId = getSteamPlaytimeUserIds()[0];
+      const coverage = userId ? getSteamPlaytimeHealth(userId) : null;
+      if (coverage?.warning) allHealthy = false;
+      const totalAttempted = logs.reduce((sum, log) => sum + (log.itemsAttempted ?? 0), 0);
+      const totalSamples = logs.reduce((sum, log) => sum + (log.itemsProcessed ?? 0), 0);
+      const totalFailed = logs.reduce((sum, log) => sum + (log.itemsFailed ?? 0), 0);
+      if (logs.some(log => log.status === 'error') ||
+          (totalAttempted > 0 && (totalAttempted - totalFailed) / totalAttempted < SUCCESS_RATE_THRESHOLDS.steam_playtime)) allHealthy = false;
+      fields.push({
+        name: source,
+        value: [
+          `Sampling: ${coverage?.state ?? 'unknown'}; ${totalSamples} usable samples / ${totalAttempted} attempts; ${totalFailed} fetch failures`,
+          ...(coverage ? [
+            ...coverage.collections.map(collection => `${collection.collection}: ${collection.covered}/${collection.eligible} covered, ${collection.pending} pending, ${collection.smallSamples} small, ${collection.fetchFailures} fetch failures`),
+            `Last real sample: ${coverage.lastSampleAt ?? 'unknown'}`,
+            ...(coverage.warning ? [coverage.warning.message, coverage.warning.nextStep] : []),
+          ] : []),
+        ].join(' | '),
+        inline: false,
+      });
+      continue;
+    }
     if (logs.length === 0) {
       if (requiredSources.has(source)) {
         allHealthy = false;

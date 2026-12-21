@@ -8,6 +8,7 @@ vi.mock('../steam/client', () => ({
 vi.mock('../db/queries', () => ({
   getGamesForSteamPlaytimeSync: vi.fn(),
   updateGameSteamPlaytime: vi.fn(),
+  recordSteamPlaytimeFailure: vi.fn(),
   createSyncLog: vi.fn(),
   completeSyncLog: vi.fn(),
 }));

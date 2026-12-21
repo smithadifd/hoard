@@ -7,6 +7,7 @@
  */
 
 import type { SyncService } from './sources';
+import type { SteamPlaytimeHealth } from './steam-playtime-state';
 
 export type Health = 'healthy' | 'degraded' | 'unhealthy' | 'unknown';
 
@@ -53,6 +54,7 @@ export interface SourceEntry {
   recentStats: SourceRecentStat[];
   apiCalls24h: number;
   lastRun: SourceLastRun | null;
+  playtime?: SteamPlaytimeHealth;
 }
 
 export interface ApiCallsByService {

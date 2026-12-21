@@ -85,7 +85,9 @@ export function isSteamPlaytimeDue(game: SteamPlaytimeState, now: Date): boolean
   if (age === null) return true;
 
   const hasMedian = game.steamPlaytimeMedian !== null && game.steamPlaytimeMedian !== undefined;
-  if (hasMedian) {
+  // A failed re-sample leaves the cached median intact, but must not postpone
+  // the next useful sample for another quarter.
+  if (hasMedian && (game.steamPlaytimeMissCount ?? 0) === 0) {
     const interval = isYoungGame(game, now) ? STEAM_PLAYTIME_YOUNG_REFRESH_DAYS : STEAM_PLAYTIME_REFRESH_DAYS;
     return age >= interval;
   }

@@ -3,7 +3,7 @@ title: Upgrading
 description: Schema migrations, dependency upgrades, and Synology redeploy for Hoard.
 ---
 
-Hoard upgrades come in three flavors: app code (new features, bug fixes), schema changes (new tables or columns in `src/lib/db/schema.ts`), and dependency bumps. App-code upgrades are low risk — rebuild and restart. Schema changes need an extra step after deploy. Dependency bumps should go through CI before landing on the NAS.
+Hoard upgrades come in three flavors: app code (new features, bug fixes), schema changes (new tables or columns in `src/lib/db/schema.ts`), and dependency bumps. Container startup applies committed migrations before serving requests. Dependency bumps should go through CI before deployment.
 
 ## Before any upgrade
 
@@ -34,7 +34,7 @@ If you need to override the remote, path, or compose file, create a `.deploy.env
 
 ## Schema migration
 
-Drizzle manages the schema. The source of truth is `src/lib/db/schema.ts`, and `drizzle-kit push` computes a diff and applies it to the database directly — no migration files needed for the common case.
+Drizzle's schema is defined in `src/lib/db/schema.ts`. Committed migrations in `drizzle/` are applied automatically on container startup and tracked in `__drizzle_migrations`.
 
 **In development**, after editing `schema.ts`:
 
@@ -44,31 +44,19 @@ npm run db:push
 
 This applies the changes to your local SQLite file at `./data/hoard.db` (or whatever `DATABASE_URL` points to).
 
-**In production**, the flow is:
+**In production**, take a backup, then deploy the new code. Container startup applies pending migrations before starting the app. Do not run `db:push` or manually apply SQL against the production database: changes made outside the migration journal can conflict with later startup migrations.
 
-1. Take a backup (see above).
-2. Deploy the new code with `./scripts/deploy.sh`. The container now has the updated `schema.ts` inside it.
-3. Run `db:push` inside the running container:
+For a source installation, stop the app and run `npm run db:migrate` against the same `DATABASE_URL` before restarting it. This uses the same migration runner as container startup.
 
-   ```bash
-   docker exec -it hoard_app npm run db:push
-   ```
+The release-status repair supports fresh databases, existing databases missing the column, and databases where that column was already added manually. It preserves existing release values; unknown status stays unknown until Steam supplies it. Repeated starts do not rewrite games. An incompatible release-status column stops migration without recording it as applied; investigate the error and preserve your backup rather than dropping or recreating data.
 
-   The container name is `hoard_app` — set via `container_name` in `docker-compose.prod.yml`.
-
-4. The command prints each change it applies. Additive changes (new columns, new tables) apply cleanly. If everything is up to date, it prints nothing and exits zero.
-
-**Better Auth tables** are managed by the same Drizzle schema. A `db:push` after a Better Auth version bump will pick up any new columns it needs.
-
-**Destructive changes** — dropped columns, renamed tables — are where `db:push` gets cautious. Drizzle will detect potential data loss and may refuse to apply automatically. For those cases, generate an explicit migration file instead:
+**When developing a schema change**, generate and review a committed migration so it reaches new and upgraded installations:
 
 ```bash
 npm run db:generate
 ```
 
-This writes a SQL migration into `./drizzle/`. Review it, then apply it manually or via `npm run db:migrate`. The `./drizzle/` directory is committed, so the migration travels with the code.
-
-For everyday additive schema work (adding a column, a new table), `db:push` is the right tool. Reach for `db:generate` only when Drizzle warns about data loss.
+Test it with `npm run db:migrate` on isolated fresh and upgraded databases. Additive repairs that must tolerate earlier manual changes need schema-aware handling, not an unconditional duplicate-column `ALTER`. Destructive changes require particular care and a verified backup.
 
 ## Dependency upgrades
 
@@ -97,7 +85,7 @@ git push origin main
 ./scripts/deploy.sh
 ```
 
-**Schema rollback**: `db:push` with an older schema can reverse additive changes (dropping a column it previously added). Reliable rollback for destructive schema changes requires the backup — restore from it. See [Backups](/self-hosting/backups/). This is why the pre-deploy backup matters.
+**Schema rollback**: Restoring older app code does not undo journaled migrations. Restore a compatible database backup when a schema rollback is necessary; do not use `db:push` with an older schema to drop production columns. See [Backups](/self-hosting/backups/).
 
 ## Post-upgrade checks
 
