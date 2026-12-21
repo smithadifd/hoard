@@ -151,6 +151,20 @@ map_path() {
   fi
 }
 
+flip_last_byte() {
+  node -e '
+const fs = require("fs");
+const path = process.argv[1];
+const descriptor = fs.openSync(path, "r+");
+const position = fs.statSync(path).size - 1;
+const byte = Buffer.alloc(1);
+fs.readSync(descriptor, byte, 0, 1, position);
+byte[0] ^= 0xff;
+fs.writeSync(descriptor, byte, 0, 1, position);
+fs.closeSync(descriptor);
+' "$1"
+}
+
 case "$1" in
   inspect)
     [ "${STUB_CONTAINER_AVAILABLE:-1}" = "1" ] || exit 1
@@ -182,22 +196,19 @@ case "$1" in
     destination=$3
     prefix="$STUB_CONTAINER_NAME:"
     if [[ "$source" == "$prefix"* ]]; then
+      if [ "${STUB_FAIL_COPY_OUT:-0}" = "1" ]; then
+        printf 'stub: copy out of the container failed\n' >&2
+        exit 1
+      fi
       /bin/cp "$(map_path "${source#"$prefix"}")" "$destination"
+      if [ "${STUB_ALTER_COPY_OUT:-0}" = "1" ]; then
+        flip_last_byte "$destination"
+      fi
     elif [[ "$destination" == "$prefix"* ]]; then
       target=$(map_path "${destination#"$prefix"}")
       /bin/cp "$source" "$target"
       if [ "${STUB_ALTER_COPY:-0}" = "1" ]; then
-        node -e '
-const fs = require("fs");
-const path = process.argv[1];
-const descriptor = fs.openSync(path, "r+");
-const position = fs.statSync(path).size - 1;
-const byte = Buffer.alloc(1);
-fs.readSync(descriptor, byte, 0, 1, position);
-byte[0] ^= 0xff;
-fs.writeSync(descriptor, byte, 0, 1, position);
-fs.closeSync(descriptor);
-' "$target"
+        flip_last_byte "$target"
       fi
     else
       printf 'Unexpected docker cp: %s\n' "$*" >&2
@@ -503,6 +514,46 @@ fi
   fail "altered copy should report the mismatch; output: $(<"$ALTERED_OUTPUT")"
 assert_untouched "checksum-mismatch refusal"
 pass "a copy that does not match the source is refused with the volume unchanged"
+
+# A safety copy that cannot be taken, cannot be copied out, or does not match
+# its snapshot after the copy is refused, with the volume unchanged and no
+# safety copy left in BACKUP_DIR.
+setup_container_case container-unreadable
+printf 'not a sqlite database\n' > "$VOLUME/hoard.db"
+PRISTINE_VOLUME=$(snapshot "$VOLUME")
+UNREADABLE_OUTPUT="$CASE_DIR/output.txt"
+if run_container_restore "$UNREADABLE_OUTPUT" STUB_RUNNING=false; then
+  fail "restore should fail when the current database cannot be snapshotted"
+fi
+[[ "$(<"$UNREADABLE_OUTPUT")" == *"Could not take a safety copy of the current database in hoard_app; nothing was restored"* ]] ||
+  fail "failed snapshot should be refused by name; output: $(<"$UNREADABLE_OUTPUT")"
+assert_untouched "failed-snapshot refusal"
+[ -z "$(snapshot "$CASE_BACKUPS")" ] || fail "failed-snapshot refusal should leave no safety copy"
+pass "a current database that cannot be snapshotted is refused with the volume unchanged"
+
+setup_container_case container-copy-out-fails
+PRISTINE_VOLUME=$(snapshot "$VOLUME")
+COPY_OUT_OUTPUT="$CASE_DIR/output.txt"
+if run_container_restore "$COPY_OUT_OUTPUT" STUB_RUNNING=false STUB_FAIL_COPY_OUT=1; then
+  fail "restore should fail when the safety copy cannot be copied out"
+fi
+[[ "$(<"$COPY_OUT_OUTPUT")" == *"Could not copy the safety copy out of hoard_app; nothing was restored"* ]] ||
+  fail "failed safety copy-out should be refused by name; output: $(<"$COPY_OUT_OUTPUT")"
+assert_untouched "failed-copy-out refusal"
+[ -z "$(snapshot "$CASE_BACKUPS")" ] || fail "failed-copy-out refusal should leave no safety copy"
+pass "a safety copy that cannot be copied out is refused with the volume unchanged"
+
+setup_container_case container-safety-altered
+PRISTINE_VOLUME=$(snapshot "$VOLUME")
+SAFETY_ALTERED_OUTPUT="$CASE_DIR/output.txt"
+if run_container_restore "$SAFETY_ALTERED_OUTPUT" STUB_RUNNING=false STUB_ALTER_COPY_OUT=1; then
+  fail "restore should fail when the safety copy does not match its snapshot"
+fi
+[[ "$(<"$SAFETY_ALTERED_OUTPUT")" == *"Safety copy on the host does not match the snapshot (size or SHA-256); nothing was restored"* ]] ||
+  fail "altered safety copy should be refused by name; output: $(<"$SAFETY_ALTERED_OUTPUT")"
+assert_untouched "altered-safety-copy refusal"
+[ -z "$(snapshot "$CASE_BACKUPS")" ] || fail "altered-safety-copy refusal should leave no safety copy"
+pass "a safety copy that does not match its snapshot is refused with the volume unchanged"
 
 # The container is started between the first check and the swap.
 setup_container_case container-started
