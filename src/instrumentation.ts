@@ -20,6 +20,8 @@ export async function register() {
     const { syncReviews } = await import('@/lib/sync/reviews');
     const { syncSteamPlaytime } = await import('@/lib/sync/steam-playtime');
     const { syncPriceHistoryBackfill } = await import('@/lib/sync/price-history-backfill');
+    // Node-only monitor imports SQLite; keep it out of the edge/build entry point.
+    const { checkSteamPlaytimeHealth, initializeSteamPlaytimeSchedule } = await import('@/lib/sync/steam-playtime-health');
     const { refreshMetadata } = await import('@/lib/sync/metadata');
     const { runDatabaseBackup } = await import('@/lib/sync/backup');
     const { getDiscordClient } = await import('@/lib/discord/client');
@@ -38,6 +40,7 @@ export async function register() {
     registerTask('review-enrichment', config.cronReviewSync, skipWhileDraining('review-enrichment', () => syncReviews()));
     registerTask('steam-playtime', config.cronSteamPlaytimeSync, skipWhileDraining('steam-playtime', () => syncSteamPlaytime()));
     registerTask('price-history-backfill', config.cronPriceHistoryBackfill, skipWhileDraining('price-history-backfill', () => syncPriceHistoryBackfill()));
+    registerTask('steam-playtime-health', '0 * * * *', checkSteamPlaytimeHealth);
     registerTask('metadata-refresh', config.cronMetadataRefresh, skipWhileDraining('metadata-refresh', () => refreshMetadata()));
 
     registerTask('database-backup', config.cronBackup, skipWhileDraining('database-backup', async () => {
@@ -122,6 +125,7 @@ export async function register() {
     // Clean up abandoned sync_log rows from previous process (non-fatal).
     if (db) {
       try {
+        if (process.env.DEMO_MODE !== 'true') initializeSteamPlaytimeSchedule();
         const { sql } = await import('drizzle-orm');
         const cleaned = db.run(sql`
           UPDATE sync_log

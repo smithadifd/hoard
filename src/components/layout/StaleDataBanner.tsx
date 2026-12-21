@@ -2,6 +2,8 @@
 
 import { useState, useEffect } from 'react';
 import { AlertTriangle } from 'lucide-react';
+import type { SourcesResponse } from '@/lib/sync/api-types';
+import type { SteamPlaytimeHealth } from '@/lib/sync/steam-playtime-state';
 
 const STALE_THRESHOLDS: Record<string, { label: string; hours: number }> = {
   steam_library: { label: 'Library', hours: 48 },
@@ -14,6 +16,7 @@ const STALE_THRESHOLDS: Record<string, { label: string; hours: number }> = {
 
 export function StaleDataBanner() {
   const [staleItems, setStaleItems] = useState<string[]>([]);
+  const [playtimeWarning, setPlaytimeWarning] = useState<SteamPlaytimeHealth['warning']>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -42,14 +45,37 @@ export function StaleDataBanner() {
     return () => { cancelled = true; };
   }, []);
 
-  if (staleItems.length === 0) return null;
+  useEffect(() => {
+    let cancelled = false;
+    const refresh = async () => {
+      try {
+        const response = await fetch('/api/sync/sources');
+        if (!response.ok) return;
+        const body = await response.json() as { data: SourcesResponse };
+        if (!cancelled) setPlaytimeWarning(body.data.sources.find(source => source.source === 'steam_playtime')?.playtime?.warning ?? null);
+      } catch {
+        // Keep the standing warning across transient read failures.
+      }
+    };
+    void refresh();
+    const interval = setInterval(refresh, 60_000);
+    return () => { cancelled = true; clearInterval(interval); };
+  }, []);
+
+  if (staleItems.length === 0 && !playtimeWarning) return null;
 
   return (
     <div className="flex items-center gap-2 px-4 py-2 text-xs text-primary bg-primary/10 border-b border-primary/20">
       <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0" />
-      <span>
-        Stale data: {staleItems.join(', ')} sync{staleItems.length > 1 ? 's are' : ' is'} overdue
-      </span>
+      <div>
+        {staleItems.length > 0 && <span>Stale data: {staleItems.join(', ')} sync{staleItems.length > 1 ? 's are' : ' is'} overdue</span>}
+        {playtimeWarning && (
+          <p role="status">
+            Steam playtime: {playtimeWarning.message}{' '}
+            <a className="underline" href="/settings/system">Check Settings → System</a>. {playtimeWarning.nextStep}
+          </p>
+        )}
+      </div>
     </div>
   );
 }

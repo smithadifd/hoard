@@ -22,6 +22,7 @@ import { getSteamClient, getAndResetSteamApiCalls } from '../steam/client';
 import {
   getGamesForSteamPlaytimeSync,
   updateGameSteamPlaytime,
+  recordSteamPlaytimeFailure,
   createSyncLog,
   completeSyncLog,
 } from '../db/queries';
@@ -78,6 +79,7 @@ export async function syncSteamPlaytime(
         // reviews. Count it as a failure and leave the game alone: recording a
         // miss would push its next sample out on the backoff schedule.
         if (playtimes === null) {
+          recordSteamPlaytimeFailure(game.id);
           failed++;
           onProgress?.(attempted, gamesToSync.length, { gameName: game.title, status: 'error' });
         } else {
@@ -96,6 +98,7 @@ export async function syncSteamPlaytime(
         console.error(`[SteamPlaytimeSync] Error sampling "${game.title}":`, error);
         failed++;
         onProgress?.(attempted, gamesToSync.length, { gameName: game.title, status: 'error' });
+        recordSteamPlaytimeFailure(game.id);
       }
 
       // Rate limit: space requests so we stay polite to the Steam reviews endpoint.

@@ -96,8 +96,16 @@ export function registerTask(name: string, schedule: string, fn: TaskFn): void {
       // Evaluate sync health if the task returned stats
       if (result?.stats) {
         try {
-          const { evaluateSyncHealth } = await import('../sync/health');
-          await evaluateSyncHealth(taskToSource(name), result.stats);
+          if (name === 'steam-playtime') {
+            // Loaded after registration: the monitor reads this scheduler's
+            // registry, so eager loading would introduce an initialization cycle.
+            const { recordSteamPlaytimeScheduledRun, checkSteamPlaytimeHealth } = await import('../sync/steam-playtime-health');
+            recordSteamPlaytimeScheduledRun(result.stats);
+            await checkSteamPlaytimeHealth();
+          } else {
+            const { evaluateSyncHealth } = await import('../sync/health');
+            await evaluateSyncHealth(taskToSource(name), result.stats);
+          }
         } catch {
           // Don't let health eval crash the scheduler
         }

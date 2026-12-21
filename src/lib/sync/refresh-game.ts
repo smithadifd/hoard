@@ -20,6 +20,7 @@ import { getHLTBClient } from '../hltb/client';
 import {
   updateGameReviewData,
   updateGameSteamPlaytime,
+  recordSteamPlaytimeFailure,
   updateGameHltbData,
 } from '../db/queries';
 import { saveStoreDetails } from './store-details';
@@ -78,6 +79,7 @@ export async function refreshGameFromSources(gameId: number): Promise<GameRefres
     // null means the Steam request failed: report it, and don't count a miss.
     const stats = playtimes === null ? undefined : computePlaytimeStats(playtimes);
     if (stats === undefined) {
+      recordSteamPlaytimeFailure(game.id);
       result.playtime = 'error';
     } else if (stats && stats.sampleSize >= STEAM_PLAYTIME_MIN_SAMPLE) {
       updateGameSteamPlaytime(game.id, stats);
@@ -88,6 +90,7 @@ export async function refreshGameFromSources(gameId: number): Promise<GameRefres
     }
   } catch (error) {
     console.error(`[RefreshGame] Steam playtime for "${game.title}":`, error);
+    recordSteamPlaytimeFailure(game.id);
   }
 
   // 3. HowLongToBeat, unless the user entered or excluded HLTB by hand.

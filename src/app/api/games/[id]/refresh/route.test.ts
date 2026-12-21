@@ -33,6 +33,9 @@ vi.mock('@/lib/hltb/client', () => ({
 
 import { POST as refresh } from './route';
 import { POST as playtimeFetch } from '../steam-playtime-fetch/route';
+import { getSetting, updateGameSteamPlaytime } from '@/lib/db/queries';
+import { getSteamPlaytimeHealth } from '@/lib/sync/steam-playtime-health';
+import { readPlaytimeObservation } from '@/lib/sync/steam-playtime-state';
 
 const NOW = new Date('2026-11-01T12:00:00Z');
 // 40 reviewers with 5h each: a usable sample with a 5h median.
@@ -263,5 +266,33 @@ describe('POST /api/games/:id/steam-playtime-fetch', () => {
 
     expect(body.data).toEqual({ steamPlaytimeMedian: 4, steamPlaytimeSampleSize: 30, refreshed: false });
     expect(readGame(id).steamPlaytimeMedian).toBe(4);
+  });
+});
+
+describe.each([
+  ['manual', refresh, 'refresh'],
+  ['on-demand', playtimeFetch, 'steam-playtime-fetch'],
+] as const)('%s playtime failure observations', (_mode, handler, path) => {
+  it.each(['null response', 'thrown request'])('records %s without replacing the last sample or advancing backoff', async (failure) => {
+    const id = seedCarPark();
+    const sampledAt = '2026-07-01T12:00:00.000Z';
+    vi.setSystemTime(new Date(sampledAt));
+    updateGameSteamPlaytime(id, { medianHours: 5, sampleSize: 40 });
+    vi.setSystemTime(NOW);
+    if (failure === 'null response') steam.getReviewPlaytimes.mockResolvedValue(null);
+    else steam.getReviewPlaytimes.mockRejectedValue(new Error('Steam unavailable'));
+
+    const response = await call(handler, id, path);
+    const body = await response.json();
+    if (path === 'refresh') expect(body.data.playtime).toBe('error');
+    else expect(response.status).toBe(failure === 'null response' ? 200 : 500);
+    expect(readPlaytimeObservation(getSetting(`steam_playtime_observation:${id}`))).toEqual({
+      attemptedAt: NOW.toISOString(), sampledAt, outcome: 'failure', failurePending: true,
+    });
+    expect(getSteamPlaytimeHealth('default').collections[0]).toMatchObject({ covered: 1, fetchFailures: 1 });
+    expect(readGame(id)).toMatchObject({
+      steamPlaytimeMedian: 5, steamPlaytimeSampleSize: 40,
+      steamPlaytimeMissCount: 0, steamPlaytimeUpdatedAt: sampledAt,
+    });
   });
 });
