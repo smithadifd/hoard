@@ -80,24 +80,45 @@ export function localDateKey(now: Date): string {
   return `${y}-${m}-${d}`;
 }
 
+/** Local YYYY-MM-DD for the calendar day before `now` (server timezone). */
+export function previousLocalDateKey(now: Date): string {
+  const prev = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  return localDateKey(prev);
+}
+
+/**
+ * The digest occurrence this run belongs to.
+ * On or after `digestHour`, today's local date; before it, yesterday's.
+ * A digest hour later than the last price-check run is covered by the next run
+ * instead of being skipped.
+ */
+export function digestOccurrenceKey(
+  currentHour: number,
+  digestHour: number,
+  currentDateKey: string,
+  previousDateKey: string,
+): string {
+  return currentHour >= digestHour ? currentDateKey : previousDateKey;
+}
+
 /**
  * Decide whether this run should send the once-daily "still at ATL" digest.
  *
- * Price checks run every 12h so a genuine new ATL still pings immediately (those go
- * out as individual alerts, never throttled here). The *reminder* digest, however,
- * should land once per day so the list is complete and stable instead of two
- * alternating half-lists. We send on the first run on/after `digestHour` (server-local,
- * matching quiet hours) each day, deduped by `lastDigestDate` so an off-cycle run later
- * the same day doesn't re-send. Pure — the caller supplies the current hour and date
- * key, so this stays free of `new Date()` and easy to test.
+ * Price checks run twice a day, so a digest hour later than the last run's local
+ * hour is never seen as `currentHour >= digestHour`. The occurrence key is today's
+ * local date when `currentHour >= digestHour`, otherwise yesterday's. Send when
+ * that key is not the recorded `lastDigestDate`. The caller stores the occurrence
+ * key (not always today's) after a send, so the next run does not repeat it and a
+ * later hour is not skipped. Pure — the caller supplies the hour and both date keys.
  */
 export function shouldSendDigest(
   currentHour: number,
   currentDateKey: string,
   digestHour: number,
   lastDigestDate: string | null | undefined,
+  previousDateKey: string,
 ): boolean {
-  return currentHour >= digestHour && lastDigestDate !== currentDateKey;
+  return lastDigestDate !== digestOccurrenceKey(currentHour, digestHour, currentDateKey, previousDateKey);
 }
 
 export interface DigestGame {
@@ -504,6 +525,24 @@ export function evaluateAutoAlertCandidates(
   return { notifications: pending, throttled, insufficientHistory, shortHistory };
 }
 
+/**
+ * Log each channel that did not deliver for a burst, digest, or short-history send.
+ * SyncResult has no details field, so this log is the per-channel record.
+ * onSent stays either-channel: retrying a Discord miss would duplicate the in-app row.
+ */
+function warnUndeliveredChannels(
+  inAppDelivered: boolean,
+  discordDelivered: boolean,
+  gameCount: number,
+): void {
+  if (!inAppDelivered) {
+    console.warn(`[AlertCheck] in-app channel failed for ${gameCount} games`);
+  }
+  if (!discordDelivered) {
+    console.warn(`[AlertCheck] discord channel failed for ${gameCount} games`);
+  }
+}
+
 export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: string): Promise<SyncResult> {
   const syncLogId = createSyncLog('alert_check');
 
@@ -517,12 +556,21 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
     // The still-at-ATL digest is a once-daily reminder, decoupled from the 12h price-check
     // cadence. On non-digest runs we still queue individual (new-ATL/threshold/free) alerts,
     // but skip gathering digest entries entirely so we don't half-send or churn the throttle.
+    // A digest hour later than the last run is yesterday's occurrence on the next run.
     const digestDateKey = localDateKey(now);
+    const previousDigestDateKey = previousLocalDateKey(now);
+    const digestOccurrence = digestOccurrenceKey(
+      now.getHours(),
+      config.atlDigestHour,
+      digestDateKey,
+      previousDigestDateKey,
+    );
     const digestSend = shouldSendDigest(
       now.getHours(),
       digestDateKey,
       config.atlDigestHour,
       getSetting(LAST_DIGEST_DATE_KEY),
+      previousDigestDateKey,
     );
 
     // Minimum snapshots required before any ATL alert fires for a game.
@@ -643,6 +691,7 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
         inApp: buildDigestInApp(burstGames, 'new'),
         discord: () => discord.sendAtlDigest(burstGames, 'new'),
       });
+      warnUndeliveredChannels(inAppDelivered, discordDelivered, burstGames.length);
       if (inAppDelivered || discordDelivered) {
         for (const item of newAtlAlerts) item.onSent();
         notifiedCount += newAtlAlerts.length;
@@ -654,7 +703,7 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
       }
     }
 
-    // Send digest — one fan-out for the whole batch (one Discord embed, one in-app summary)
+    // Send digest — one fan-out for the whole batch (Discord messages plus one in-app summary).
     let dailyDigestSent = false;
     if (digestAlerts.length > 0) {
       const digestGames = digestAlerts.map((d) => d.digestGame!);
@@ -664,6 +713,7 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
         inApp: buildDigestInApp(digestGames, 'still'),
         discord: () => discord.sendAtlDigest(digestGames, 'still'),
       });
+      warnUndeliveredChannels(inAppDelivered, discordDelivered, digestGames.length);
       if (inAppDelivered || discordDelivered) {
         for (const item of digestAlerts) {
           item.onSent();
@@ -685,6 +735,7 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
         inApp: buildShortHistoryInApp(shortGames),
         discord: () => discord.sendAtlDigest(shortGames, 'short-history'),
       });
+      warnUndeliveredChannels(inAppDelivered, discordDelivered, shortGames.length);
       if (inAppDelivered || discordDelivered) {
         for (const item of shortHistoryAlerts) {
           item.onSent();
@@ -695,9 +746,10 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
       }
     }
 
-    // Record the date so off-cycle runs later today don't re-send either daily digest.
+    // Record the occurrence key (today on or after the digest hour, otherwise yesterday)
+    // so a later run does not repeat either daily notice, and a missed hour is not skipped.
     if (dailyDigestSent) {
-      setSetting(LAST_DIGEST_DATE_KEY, digestDateKey, 'Last date (server-local) the still-at-ATL digest was sent');
+      setSetting(LAST_DIGEST_DATE_KEY, digestOccurrence, 'Last digest occurrence (server-local date) recorded after a send');
     }
 
     const totalThrottled = throttled + autoThrottled;
