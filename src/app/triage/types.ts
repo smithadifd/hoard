@@ -7,6 +7,9 @@ export interface TriageGame {
   reviewScore: number | null;
   reviewDescription: string | null;
   hltbMain: number | null;
+  hltbMainExtra: number | null;
+  hltbCompletionist: number | null;
+  hltbManual: boolean | null;
   steamPlaytimeMedian: number | null;
   steamPlaytimeSampleSize: number | null;
   steamPlaytimeMissCount: number | null;

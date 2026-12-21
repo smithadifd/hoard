@@ -29,7 +29,7 @@ export default async function TriagePage({
   const descriptions: Record<string, string> = {
     library: 'Rate how much you enjoy each owned game. Ratings influence deal scores and recommendations.',
     wishlist: 'Rate your interest in each wishlisted game. Higher interest = better deal scores.',
-    'missing-hltb': 'Games missing duration data. Search HLTB or enter hours manually for each game.',
+    'missing-hltb': 'Games missing main-story times. Enter hours manually; cached extras and completionist times are kept separately.',
     value: 'Was it worth it? Rate games you’ve played but not yet graded — your rating leads the value verdict.',
   };
 

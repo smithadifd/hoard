@@ -2873,9 +2873,9 @@ export function updateManualHltbData(
 
   db.update(games)
     .set({
-      hltbMain: data.hltbMain ?? undefined,
-      hltbMainExtra: data.hltbMainExtra ?? undefined,
-      hltbCompletionist: data.hltbCompletionist ?? undefined,
+      hltbMain: data.hltbMain,
+      hltbMainExtra: data.hltbMainExtra,
+      hltbCompletionist: data.hltbCompletionist,
       hltbManual: !isClearing,
       hltbLastUpdated: isClearing ? null : new Date().toISOString(),
     })
@@ -4776,6 +4776,9 @@ export interface TriageGame {
   reviewScore: number | null;
   reviewDescription: string | null;
   hltbMain: number | null;
+  hltbMainExtra: number | null;
+  hltbCompletionist: number | null;
+  hltbManual: boolean | null;
   steamPlaytimeMedian: number | null;
   steamPlaytimeSampleSize: number | null;
   steamPlaytimeMissCount: number | null;
@@ -4799,6 +4802,9 @@ export function getGamesForTriage(view: 'library' | 'wishlist' | 'missing-hltb' 
     reviewScore: number | null;
     reviewDescription: string | null;
     hltbMain: number | null;
+    hltbMainExtra: number | null;
+    hltbCompletionist: number | null;
+    hltbManual: boolean | null;
     steamPlaytimeMedian: number | null;
     steamPlaytimeSampleSize: number | null;
     steamPlaytimeMissCount: number | null;
@@ -4832,6 +4838,9 @@ export function getGamesForTriage(view: 'library' | 'wishlist' | 'missing-hltb' 
       g.review_score as reviewScore,
       g.review_description as reviewDescription,
       g.hltb_main as hltbMain,
+      g.hltb_main_extra as hltbMainExtra,
+      g.hltb_completionist as hltbCompletionist,
+      g.hltb_manual as hltbManual,
       g.steam_playtime_median as steamPlaytimeMedian,
       g.steam_playtime_sample_size as steamPlaytimeSampleSize,
       g.steam_playtime_miss_count as steamPlaytimeMissCount,
@@ -4862,6 +4871,9 @@ export function getGamesForTriage(view: 'library' | 'wishlist' | 'missing-hltb' 
     reviewScore: r.reviewScore,
     reviewDescription: r.reviewDescription,
     hltbMain: r.hltbMain,
+    hltbMainExtra: r.hltbMainExtra,
+    hltbCompletionist: r.hltbCompletionist,
+    hltbManual: r.hltbManual === null ? null : Boolean(r.hltbManual),
     steamPlaytimeMedian: r.steamPlaytimeMedian,
     steamPlaytimeSampleSize: r.steamPlaytimeSampleSize,
     steamPlaytimeMissCount: r.steamPlaytimeMissCount,

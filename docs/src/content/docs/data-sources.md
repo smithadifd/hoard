@@ -40,7 +40,7 @@ Hoard pulls from four external sources. Three of them feed into the database on 
 - Playtime and HLTB misses before launch don't count, and both miss counters reset when the game releases.
 - With no HLTB match, they retry HLTB weekly whatever their backoff.
 
-**Manual refresh:** the **Refresh from Steam** button under Data Status on a game page re-pulls reviews and store details, re-samples reviewer playtime and retries HLTB right away, ignoring schedules and give-up caps. It leaves release and Early Access status to the scheduled jobs, which send those notifications.
+**Manual refresh:** the **Refresh from Steam** button under Data Status on a game page re-pulls reviews and store details and re-samples reviewer playtime right away, ignoring Steam schedules and give-up caps. It never requests HLTB or changes stored story times, exclusions, or your per-game playtime-source choice. It leaves release and Early Access status to the scheduled jobs, which send those notifications.
 
 **Gotchas:**
 
@@ -94,6 +94,10 @@ Hoard pulls from four external sources. Three of them feed into the database on 
 ## HowLongToBeat
 
 **What it provides:** three duration estimates per game — Main Story (`gameplayMain`), Main + Extras (`gameplayMainExtra`), and Completionist (`gameplayCompletionist`), all in decimal hours. These feed directly into the $/hour value score.
+
+**Interactive use:** opening a game, looking it up, refreshing it from Steam, and triaging missing durations do not request HLTB. Existing estimates are labelled **Cached HLTB**; manually entered values are labelled **Manually entered**. Missing story times stay unknown — Steam reviewer hours are not a finish-time estimate.
+
+**Manual entry:** on a saved game's detail page or in missing-duration triage, choose **Enter story times** (or **Edit story times**). Main Story, Main + Extras, and Completionist are separate fields in hours. Save to protect the values from scheduled sync; a blank field clears only that field. **Clear story times** clears all three and allows scheduled sync to retry. **Exclude from HLTB sync** stops scheduled lookups for a game with no times; **Resume scheduled sync** reverses that choice. Old lookup misses do not create exclusions. Scheduled HLTB enrichment still runs independently.
 
 **Auth:** none. HLTB has no official API and no API key.
 
