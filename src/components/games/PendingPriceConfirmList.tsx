@@ -20,9 +20,10 @@ interface PendingPriceConfirmListProps {
  * an explicit accept or adjust. "Not now" dismisses a row for good (reuses the
  * existing single-game dismiss action) without ever writing a price.
  *
- * Each row carries an optional "Date bought" field prefilled with the date the
- * purchase was detected. Every confirm sends the date the row shows (empty =
- * unknown), so only a date the user saw and confirmed becomes the purchase date.
+ * Each row carries an optional "Date bought" field. A date the user already
+ * confirmed is prefilled ahead of the date the purchase was detected, so a
+ * later price confirm cannot blank it. Every confirm sends the date the row
+ * shows (empty = the user cleared it, or none was known).
  */
 export function PendingPriceConfirmList({ initialPending }: PendingPriceConfirmListProps) {
   const [items, setItems] = useState(initialPending);
@@ -95,9 +96,10 @@ export function PendingPriceConfirmList({ initialPending }: PendingPriceConfirmL
     }
   };
 
-  // The date the row shows: the user's edit, else the detected date. Empty = unknown (null).
+  // The date the row shows: the user's edit (including a clear), else the
+  // confirmed date, else the detected date. Empty = unknown (null).
   const dateShown = (item: PendingPriceSuggestion): string =>
-    dateDrafts[item.gameId] ?? item.purchasedAtSuggested ?? '';
+    dateDrafts[item.gameId] ?? item.purchasedAt ?? item.purchasedAtSuggested ?? '';
   const dateFor = (gameId: number): string | null => {
     const item = items.find((i) => i.gameId === gameId);
     return item ? dateShown(item) || null : null;

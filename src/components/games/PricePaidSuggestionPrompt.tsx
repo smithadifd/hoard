@@ -12,22 +12,29 @@ import { Sparkles, Loader2, Check, Pencil, X } from 'lucide-react';
  * pricePaid solely on an explicit Confirm/Update; "Not now" dismisses it for good
  * without writing a price. Rides PATCH /api/games/:id (already demo-blocked).
  *
- * The optional "Date bought" field is prefilled with the date the purchase was
- * detected; whatever it holds on Confirm/Update is saved as the purchase date
- * (empty = unknown).
+ * The optional "Date bought" field is prefilled with a date the user already
+ * confirmed, or else the date the purchase was detected. Whatever it holds on
+ * Confirm/Update is saved (empty = the user cleared it, or none was known).
  */
 interface PricePaidSuggestionPromptProps {
   gameId: number;
   suggested: number;
-  /** Detected purchase date (YYYY-MM-DD) used to prefill the date field. */
+  /** Confirmed purchase date (YYYY-MM-DD). Preferred over the detected date. */
+  purchasedAt?: string;
+  /** Detected purchase date (YYYY-MM-DD) used to prefill when nothing is confirmed. */
   suggestedDate?: string;
 }
 
-export function PricePaidSuggestionPrompt({ gameId, suggested, suggestedDate }: PricePaidSuggestionPromptProps) {
+export function PricePaidSuggestionPrompt({
+  gameId,
+  suggested,
+  purchasedAt,
+  suggestedDate,
+}: PricePaidSuggestionPromptProps) {
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
-  const [date, setDate] = useState(suggestedDate ?? '');
+  const [date, setDate] = useState(purchasedAt ?? suggestedDate ?? '');
   const inputRef = useRef<HTMLInputElement>(null);
 
   const patch = async (body: Record<string, unknown>) => {

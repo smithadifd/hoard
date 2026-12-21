@@ -307,6 +307,7 @@ export default async function GameDetailPage({
             <PricePaidSuggestionPrompt
               gameId={game.id}
               suggested={game.pricePaidSuggested}
+              purchasedAt={game.purchasedAt}
               suggestedDate={game.purchasedAtSuggested}
             />
           )}

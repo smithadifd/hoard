@@ -921,7 +921,12 @@ export interface PendingPriceSuggestion {
   title: string;
   headerImageUrl: string | null;
   pricePaidSuggested: number;
-  /** Detected purchase date (YYYY-MM-DD) to prefill beside the price; null = none detected. */
+  /**
+   * Confirmed purchase date (YYYY-MM-DD) already saved, often before the price
+   * arrived. The confirm list prefills this ahead of the detected date. Null = none.
+   */
+  purchasedAt: string | null;
+  /** Detected purchase date (YYYY-MM-DD) to prefill when nothing is confirmed; null = none detected. */
   purchasedAtSuggested: string | null;
 }
 
@@ -943,6 +948,7 @@ export function getPendingPricePaidSuggestions(userId: string): PendingPriceSugg
       title: games.title,
       headerImageUrl: games.headerImageUrl,
       pricePaidSuggested: userGames.pricePaidSuggested,
+      purchasedAt: userGames.purchasedAt,
       purchasedAtSuggested: userGames.purchasedAtSuggested,
     })
     .from(userGames)
@@ -964,6 +970,7 @@ export function getPendingPricePaidSuggestions(userId: string): PendingPriceSugg
     title: r.title,
     headerImageUrl: r.headerImageUrl,
     pricePaidSuggested: r.pricePaidSuggested as number,
+    purchasedAt: r.purchasedAt ?? null,
     purchasedAtSuggested: r.purchasedAtSuggested ?? null,
   }));
 }

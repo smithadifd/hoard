@@ -147,6 +147,14 @@ describe('purchase date — bulk confirm (bulkConfirmPricePaidSuggestions)', () 
     expect(item.purchasedAtSuggested).toBe('2026-12-01');
   });
 
+  it('returns a date already confirmed before the price arrived, so the confirm list can prefill it', () => {
+    const gameId = pending(25, { purchasedAt: '2015-03-02', purchasedAtSuggested: null });
+    const [item] = getPendingPricePaidSuggestions('default');
+    expect(item.gameId).toBe(gameId);
+    expect(item.purchasedAt).toBe('2015-03-02');
+    expect(item.purchasedAtSuggested).toBeNull();
+  });
+
   it('stores the date sent with the confirm', () => {
     const gameId = pending(21);
     bulkConfirmPricePaidSuggestions([{ gameId, purchasedAt: '2026-11-30' }], 'default');
