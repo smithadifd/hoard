@@ -361,4 +361,31 @@ NO_VERIFIER_MESSAGE=$(<"$NO_VERIFIER_OUTPUT")
   fail "missing verifier should report all unavailable host tools; output: $NO_VERIFIER_MESSAGE"
 pass "container backup fails closed without a host byte-identity verifier"
 
-pass "9 backup script cases"
+RETENTION_BACKUPS="$SCRATCH/retention-backups"
+RETENTION_OUTPUT="$SCRATCH/retention-output.txt"
+mkdir -p "$RETENTION_BACKUPS"
+for name in hoard_old.db hoard_kept.db-wal hoard_kept.db-shm hoard_orphan_old.db-wal hoard_orphan_old.db-shm notes.txt; do
+  printf 'x\n' > "$RETENTION_BACKUPS/$name"
+  touch -t 202001010000 "$RETENTION_BACKUPS/$name"
+done
+for name in hoard_old.db-wal hoard_old.db-shm hoard_kept.db hoard_orphan_young.db-wal; do
+  printf 'x\n' > "$RETENTION_BACKUPS/$name"
+done
+if ! PATH="$BIN_DIR:$PATH" \
+  DATABASE_URL="$FIXTURE_DB" \
+  HOARD_CONTAINER=unused_container \
+  BACKUP_RETENTION_DAYS=7 \
+  DOCKER_LOG="$SCRATCH/retention-docker.log" \
+  STUB_FIXTURE_DB="$FIXTURE_DB" \
+  STUB_CONTAINER_BACKUP="$SCRATCH/retention-container-copy.db" \
+  bash "$BACKUP_SCRIPT" "$RETENTION_BACKUPS" > "$RETENTION_OUTPUT" 2>&1; then
+  fail "retention case should succeed; output: $(<"$RETENTION_OUTPUT")"
+fi
+RETENTION_REMAINING=$(cd "$RETENTION_BACKUPS" && find . -type f ! -name 'hoard_2*.db' -print | sed 's|^\./||' | LC_ALL=C sort | tr '\n' ' ')
+[ "$RETENTION_REMAINING" = "hoard_kept.db hoard_kept.db-shm hoard_kept.db-wal hoard_orphan_young.db-wal notes.txt " ] ||
+  fail "retention should delete old backups with their sidecars and old orphan sidecars only; remaining: $RETENTION_REMAINING"
+[[ "$(<"$RETENTION_OUTPUT")" == *"Cleaned up 1 backup(s) older than 7 days"* ]] ||
+  fail "retention should count deleted databases only; output: $(<"$RETENTION_OUTPUT")"
+pass "retention deletes old backups with their sidecars and old orphan sidecars"
+
+pass "10 backup script cases"

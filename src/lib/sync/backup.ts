@@ -122,9 +122,14 @@ export function getBackupStatus(): {
   };
 }
 
+const SIDECAR_SUFFIXES = ['-wal', '-shm'] as const;
+
 /**
- * Delete `hoard_*.db` backups older than `retentionDays`. Exported for testing;
- * a retention bug here could delete the only good backup.
+ * Delete `hoard_*.db` backups older than `retentionDays`, together with their
+ * `-wal` and `-shm` sidecars, and delete orphan `hoard_*.db-wal` / `-shm`
+ * files whose database is gone and that are older than the cutoff. Returns the
+ * number of databases deleted. Exported for testing; a retention bug here
+ * could delete the only good backup.
  */
 export function cleanupOldBackups(backupDir: string, retentionDays: number): number {
   if (retentionDays <= 0) return 0;
@@ -132,15 +137,31 @@ export function cleanupOldBackups(backupDir: string, retentionDays: number): num
   const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
   let cleaned = 0;
 
-  const files = readdirSync(backupDir).filter((f) => f.startsWith('hoard_') && f.endsWith('.db'));
+  const names = readdirSync(backupDir);
+  const present = new Set(names);
 
-  for (const file of files) {
-    const filePath = join(backupDir, file);
-    const stat = statSync(filePath);
+  const removeIfPresent = (name: string): void => {
+    if (!present.has(name)) return;
+    unlinkSync(join(backupDir, name));
+    present.delete(name);
+  };
+
+  for (const file of names.filter((f) => f.startsWith('hoard_') && f.endsWith('.db'))) {
+    const stat = statSync(join(backupDir, file));
     if (stat.mtimeMs < cutoff) {
-      unlinkSync(filePath);
+      removeIfPresent(file);
+      for (const suffix of SIDECAR_SUFFIXES) removeIfPresent(`${file}${suffix}`);
       cleaned++;
     }
+  }
+
+  for (const file of names) {
+    if (!present.has(file) || !file.startsWith('hoard_')) continue;
+    const suffix = SIDECAR_SUFFIXES.find((s) => file.endsWith(`.db${s}`));
+    if (!suffix) continue;
+    const database = file.slice(0, -suffix.length);
+    if (present.has(database)) continue;
+    if (statSync(join(backupDir, file)).mtimeMs < cutoff) removeIfPresent(file);
   }
 
   return cleaned;
