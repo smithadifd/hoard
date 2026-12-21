@@ -3,14 +3,14 @@ import { apiSuccess, apiError, apiNotFound, apiValidationError, withAuth } from 
 import { gameIdSchema } from '@/lib/validations';
 
 // One refresh per game at a time: a double-click shouldn't fire two rounds of
-// Steam and HLTB requests.
+// Steam requests.
 const inFlight = new Set<number>();
 
 /**
  * POST /api/games/:id/refresh
  * Manual "Refresh from Steam": re-pulls reviews and store details, re-samples
- * the reviewer playtime median and retries HLTB, ignoring schedules and
- * give-up caps. Returns what happened per source.
+ * the reviewer playtime median, ignoring schedules and give-up caps.
+ * Returns what happened per source.
  */
 export async function POST(
   request: Request,

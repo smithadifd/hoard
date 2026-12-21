@@ -2869,15 +2869,20 @@ export function updateManualHltbData(
   }
 ): void {
   const db = getDb();
-  const isClearing = data.hltbMain === null && data.hltbMainExtra === null && data.hltbCompletionist === null;
+  // Evaluate the resulting row in the UPDATE so omitted fields keep their values.
+  const isClearing = sql`(
+    ${data.hltbMain === undefined ? games.hltbMain : data.hltbMain} IS NULL AND
+    ${data.hltbMainExtra === undefined ? games.hltbMainExtra : data.hltbMainExtra} IS NULL AND
+    ${data.hltbCompletionist === undefined ? games.hltbCompletionist : data.hltbCompletionist} IS NULL
+  )`;
 
   db.update(games)
     .set({
       hltbMain: data.hltbMain,
       hltbMainExtra: data.hltbMainExtra,
       hltbCompletionist: data.hltbCompletionist,
-      hltbManual: !isClearing,
-      hltbLastUpdated: isClearing ? null : new Date().toISOString(),
+      hltbManual: sql`NOT ${isClearing}`,
+      hltbLastUpdated: sql`CASE WHEN ${isClearing} THEN NULL ELSE ${new Date().toISOString()} END`,
     })
     .where(eq(games.id, gameId))
     .run();

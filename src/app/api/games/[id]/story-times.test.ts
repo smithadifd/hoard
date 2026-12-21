@@ -21,7 +21,7 @@ vi.mock('@/lib/hltb/client', () => ({ getHLTBClient: () => ({ search: hltb }) })
 import { POST as refresh } from './refresh/route';
 import { POST as lookup } from '../lookup/route';
 import { GET, PATCH } from './route';
-import { getGamesForTriage } from '@/lib/db/queries';
+import { getGamesForHltbSync, getGamesForTriage } from '@/lib/db/queries';
 
 const old = '2024-01-02T03:04:05.000Z';
 const fields = { hltbId: 42, hltbMain: 8, hltbMainExtra: 12, hltbCompletionist: 20, hltbLastUpdated: old, hltbManual: false, hltbMissCount: 9 };
@@ -91,6 +91,53 @@ describe('cached and manual story time persistence', () => {
     const reloaded = (await (await GET(new Request('http://localhost/api/games/1'), params(id))).json()).data;
     expect(reloaded.hltbMain).toBeUndefined();
     expect(read(id)).toMatchObject({ hltbId: 42, hltbMain: null, hltbMainExtra: null, hltbCompletionist: null, hltbManual: false, hltbLastUpdated: null });
+  });
+
+  it.each(['hltbMain', 'hltbMainExtra', 'hltbCompletionist'] as const)(
+    'resumes scheduled enrichment after clearing the last populated %s',
+    async (field) => {
+      const id = seed();
+      db.update(games).set({
+        hltbMain: null, hltbMainExtra: null, hltbCompletionist: null,
+        [field]: 8, hltbManual: true, hltbMissCount: 0,
+      }).where(eq(games.id, id)).run();
+
+      expect((await PATCH(request({ [field]: null }), params(id))).status).toBe(200);
+      expect(read(id)).toMatchObject({
+        hltbId: 42, hltbMain: null, hltbMainExtra: null, hltbCompletionist: null,
+        hltbManual: false, hltbLastUpdated: null,
+      });
+      const reloaded = (await (await GET(new Request('http://localhost/api/games/1'), params(id))).json()).data;
+      expect(reloaded.hltbManual).toBe(false);
+      expect(getGamesForHltbSync().map(game => game.id)).toContain(id);
+    },
+  );
+
+  it('resumes scheduled enrichment after explicitly clearing all three durations', async () => {
+    const id = seed();
+    db.update(games).set({ hltbManual: true, hltbMissCount: 0 }).where(eq(games.id, id)).run();
+
+    expect((await PATCH(request({ hltbMain: null, hltbMainExtra: null, hltbCompletionist: null }), params(id))).status).toBe(200);
+    expect(read(id)).toMatchObject({
+      hltbId: 42, hltbMain: null, hltbMainExtra: null, hltbCompletionist: null,
+      hltbManual: false, hltbLastUpdated: null,
+    });
+    expect(getGamesForHltbSync().map(game => game.id)).toContain(id);
+  });
+
+  it('keeps omitted durations manual after a partial clear leaves other values', async () => {
+    const id = seed();
+
+    expect((await PATCH(request({ hltbMain: null }), params(id))).status).toBe(200);
+    expect(read(id)).toMatchObject({
+      hltbId: 42, hltbMain: null, hltbMainExtra: 12, hltbCompletionist: 20,
+      hltbManual: true,
+    });
+    expect(read(id).hltbLastUpdated).not.toBeNull();
+    expect(read(id).hltbLastUpdated).not.toBe(old);
+    const reloaded = (await (await GET(new Request('http://localhost/api/games/1'), params(id))).json()).data;
+    expect(reloaded).toMatchObject({ hltbMainExtra: 12, hltbCompletionist: 20, hltbManual: true });
+    expect(getGamesForHltbSync().map(game => game.id)).not.toContain(id);
   });
 
   it('passes cached extras and completionist times to triage independently of missing main time', () => {
