@@ -41,7 +41,7 @@ describe('emitNotification — channel routing', () => {
     });
     expect(mockCreate).toHaveBeenCalledExactlyOnceWith('u1', 'deal-alert', { title: 'Deal' });
     expect(discord).toHaveBeenCalledTimes(1);
-    expect(result).toEqual({ inAppDelivered: true, discordDelivered: true });
+    expect(result).toEqual({ inAppDelivered: true, discordDelivered: true, inAppStatus: 'delivered', discordStatus: 'delivered' });
   });
 
   it('skips Discord when the category has discord routing off (in-app still fires)', async () => {
@@ -58,7 +58,7 @@ describe('emitNotification — channel routing', () => {
     });
     expect(mockCreate).toHaveBeenCalledTimes(1);
     expect(discord).not.toHaveBeenCalled();
-    expect(result).toEqual({ inAppDelivered: true, discordDelivered: false });
+    expect(result).toEqual({ inAppDelivered: true, discordDelivered: false, inAppStatus: 'delivered', discordStatus: 'suppressed' });
   });
 
   it('skips in-app when the category has inApp routing off (Discord still fires)', async () => {
@@ -75,7 +75,7 @@ describe('emitNotification — channel routing', () => {
     });
     expect(mockCreate).not.toHaveBeenCalled();
     expect(discord).toHaveBeenCalledTimes(1);
-    expect(result).toEqual({ inAppDelivered: false, discordDelivered: true });
+    expect(result).toEqual({ inAppDelivered: false, discordDelivered: true, inAppStatus: 'suppressed', discordStatus: 'delivered' });
   });
 
   it('maps each category to its in-app type', async () => {
@@ -99,7 +99,7 @@ describe('emitNotification — failure isolation', () => {
       discord,
     });
     expect(mockCreate).toHaveBeenCalledTimes(1);
-    expect(result).toEqual({ inAppDelivered: true, discordDelivered: false });
+    expect(result).toEqual({ inAppDelivered: true, discordDelivered: false, inAppStatus: 'delivered', discordStatus: 'failed' });
   });
 
   it('reports inAppDelivered false when createNotification returns null', async () => {
@@ -112,7 +112,9 @@ describe('emitNotification — failure isolation', () => {
       discord,
     });
     expect(result.inAppDelivered).toBe(false);
+    expect(result.inAppStatus).toBe('failed');
     expect(result.discordDelivered).toBe(true);
+    expect(result.discordStatus).toBe('delivered');
   });
 
   it('falls back to defaults (and still notifies) when preferences fail to load', async () => {
@@ -126,7 +128,7 @@ describe('emitNotification — failure isolation', () => {
       inApp: { title: 'x' },
       discord,
     });
-    expect(result).toEqual({ inAppDelivered: true, discordDelivered: true });
+    expect(result).toEqual({ inAppDelivered: true, discordDelivered: true, inAppStatus: 'delivered', discordStatus: 'delivered' });
   });
 });
 
@@ -163,7 +165,7 @@ describe('emitNotification — Discord-only events', () => {
     const result = await emitNotification({ category: 'milestone', discord });
     expect(mockCreate).not.toHaveBeenCalled();
     expect(discord).toHaveBeenCalledTimes(1);
-    expect(result).toEqual({ inAppDelivered: false, discordDelivered: true });
+    expect(result).toEqual({ inAppDelivered: false, discordDelivered: true, inAppStatus: 'suppressed', discordStatus: 'delivered' });
   });
 });
 
@@ -194,7 +196,7 @@ describe('emitNotification — quiet hours', () => {
     });
     expect(discord).not.toHaveBeenCalled();
     expect(mockCreate).toHaveBeenCalledTimes(1);
-    expect(result).toEqual({ inAppDelivered: true, discordDelivered: false });
+    expect(result).toEqual({ inAppDelivered: true, discordDelivered: false, inAppStatus: 'delivered', discordStatus: 'suppressed' });
   });
 
   it('does NOT suppress non-deal categories during quiet hours', async () => {

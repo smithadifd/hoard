@@ -221,6 +221,36 @@ describe('shouldSendDigest', () => {
       expect(sendsByDay[2], `digestHour ${digestHour} day 3`).toBe(1);
     }
   });
+
+  it('does not replay or regress the stored date when the digest hour moves later after a same-day send, and the next day sends once', () => {
+    const yesterday = '2026-06-02';
+    const today = '2026-06-03';
+    const tomorrow = '2026-06-04';
+
+    // Delivered today at hour 12, digest hour 8. The caller stores today's occurrence.
+    expect(shouldSendDigest(12, today, 8, null, yesterday)).toBe(true);
+    let stored = today;
+
+    // Operator moves the digest hour later than this run. The occurrence steps
+    // back to yesterday. Sending would replay that day and store the older key.
+    const laterHour = 20;
+    const replayed = shouldSendDigest(12, today, laterHour, stored, yesterday);
+    expect(replayed).toBe(false);
+    if (replayed) stored = yesterday;
+    expect(stored).toBe(today);
+
+    // Next day: a run before the new hour must not repeat today (the repeat a
+    // regressed store caused). The run at the new hour sends once; a later run does not.
+    let nextDaySends = 0;
+    for (const runHour of [0, laterHour, 22]) {
+      if (shouldSendDigest(runHour, tomorrow, laterHour, stored, today)) {
+        nextDaySends += 1;
+        stored = runHour >= laterHour ? tomorrow : today;
+      }
+    }
+    expect(nextDaySends).toBe(1);
+    expect(stored).toBe(tomorrow);
+  });
 });
 
 describe('localDateKey', () => {
@@ -1251,6 +1281,88 @@ describe('checkPriceAlerts', () => {
       expect(_mockUpdateAutoNotified).toHaveBeenCalledWith(795420, 'user-1');
       const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
       expect(logged).toContain('discord channel failed for 1 games');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  function stillAtAtlAlert() {
+    return makeAlert({
+      currentPrice: 4.99,
+      targetPrice: null,
+      notifyOnThreshold: false,
+      notifyOnAllTimeLow: true,
+      isHistoricalLow: true,
+      historicalLowPrice: 4.99,
+      prevHistoricalLowPrice: 4.99,
+    });
+  }
+
+  it('does not log a delivery failure when a channel is switched off', async () => {
+    mockCreateNotification.mockReturnValue(7);
+    mockGetNotificationPreferences.mockReturnValue({
+      ...DEFAULT_PREFERENCES,
+      categories: {
+        ...DEFAULT_PREFERENCES.categories,
+        'deal-digest': { inApp: false, discord: false },
+      },
+    });
+    mockGetAlerts.mockReturnValue([stillAtAtlAlert()]);
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await checkPriceAlerts();
+
+      expect(mockDiscord.sendAtlDigest).not.toHaveBeenCalled();
+      expect(mockCreateNotification).not.toHaveBeenCalled();
+      expect(mockUpdateNotified).not.toHaveBeenCalled();
+      const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+      expect(logged).not.toContain('channel failed');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not log a delivery failure when quiet hours suppress Discord', async () => {
+    // System time is 12:00 UTC, inside 0→23. In-app still records; Discord is not attempted.
+    mockCreateNotification.mockReturnValue(7);
+    mockGetNotificationPreferences.mockReturnValue({
+      ...DEFAULT_PREFERENCES,
+      quietHours: { enabled: true, start: 0, end: 23 },
+    });
+    mockGetAlerts.mockReturnValue([stillAtAtlAlert()]);
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await checkPriceAlerts();
+
+      expect(mockDiscord.sendAtlDigest).not.toHaveBeenCalled();
+      expect(mockUpdateNotified).toHaveBeenCalledWith(1);
+      const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+      expect(logged).not.toContain('channel failed');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('logs a failed discord channel when an attempted digest send is rejected', async () => {
+    mockCreateNotification.mockReturnValue(7);
+    mockGetAlerts.mockReturnValue([stillAtAtlAlert()]);
+    const mockDiscord = makeMockDiscord({
+      sendAtlDigest: vi.fn().mockResolvedValue(false),
+    });
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await checkPriceAlerts();
+
+      expect(mockDiscord.sendAtlDigest).toHaveBeenCalledTimes(1);
+      expect(mockUpdateNotified).toHaveBeenCalledWith(1);
+      const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+      expect(logged).toContain('discord channel failed for 1 games');
+      expect(logged).not.toContain('in-app channel failed');
     } finally {
       warn.mockRestore();
     }

@@ -14,7 +14,7 @@ import { getEffectiveConfig } from '../config';
 import { getDiscordClient } from '../discord/client';
 import { assessHistoryReach, isHistoryShort } from './history-reach';
 import { milestones } from '../onboarding/milestones';
-import { emitNotification } from '../notifications/dispatch';
+import { emitNotification, type DispatchResult } from '../notifications/dispatch';
 import type { NotificationPayload } from '../notifications/types';
 import {
   getActivePriceAlerts,
@@ -106,10 +106,13 @@ export function digestOccurrenceKey(
  *
  * Price checks run twice a day, so a digest hour later than the last run's local
  * hour is never seen as `currentHour >= digestHour`. The occurrence key is today's
- * local date when `currentHour >= digestHour`, otherwise yesterday's. Send when
- * that key is not the recorded `lastDigestDate`. The caller stores the occurrence
- * key (not always today's) after a send, so the next run does not repeat it and a
- * later hour is not skipped. Pure — the caller supplies the hour and both date keys.
+ * local date when `currentHour >= digestHour`, otherwise yesterday's. Send only
+ * when that key is strictly newer than the recorded `lastDigestDate` (ISO date
+ * keys compare as strings). A later digest hour must not replay an older
+ * occurrence or move the stored date backwards. A missing record still sends.
+ * The caller stores the occurrence key (not always today's) after a send, so the
+ * next run does not repeat it and a later hour is not skipped. Pure — the caller
+ * supplies the hour and both date keys.
  */
 export function shouldSendDigest(
   currentHour: number,
@@ -118,7 +121,9 @@ export function shouldSendDigest(
   lastDigestDate: string | null | undefined,
   previousDateKey: string,
 ): boolean {
-  return lastDigestDate !== digestOccurrenceKey(currentHour, digestHour, currentDateKey, previousDateKey);
+  const occurrence = digestOccurrenceKey(currentHour, digestHour, currentDateKey, previousDateKey);
+  if (lastDigestDate == null || lastDigestDate === '') return true;
+  return occurrence > lastDigestDate;
 }
 
 export interface DigestGame {
@@ -526,19 +531,17 @@ export function evaluateAutoAlertCandidates(
 }
 
 /**
- * Log each channel that did not deliver for a burst, digest, or short-history send.
- * SyncResult has no details field, so this log is the per-channel record.
- * onSent stays either-channel: retrying a Discord miss would duplicate the in-app row.
+ * Log each channel whose attempted delivery failed for a burst, digest, or
+ * short-history send. A channel switched off in preferences, or Discord paused
+ * by quiet hours, is suppressed — not a failure. SyncResult has no details
+ * field, so this log is the per-channel record. onSent stays either-channel:
+ * retrying a Discord miss would duplicate the in-app row.
  */
-function warnUndeliveredChannels(
-  inAppDelivered: boolean,
-  discordDelivered: boolean,
-  gameCount: number,
-): void {
-  if (!inAppDelivered) {
+function warnUndeliveredChannels(delivery: DispatchResult, gameCount: number): void {
+  if (delivery.inAppStatus === 'failed') {
     console.warn(`[AlertCheck] in-app channel failed for ${gameCount} games`);
   }
-  if (!discordDelivered) {
+  if (delivery.discordStatus === 'failed') {
     console.warn(`[AlertCheck] discord channel failed for ${gameCount} games`);
   }
 }
@@ -680,7 +683,7 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
           storeUrl: p.storeUrl,
         };
       });
-      const { inAppDelivered, discordDelivered } = await emitNotification({
+      const delivery = await emitNotification({
         // Route under 'deal-individual', not 'deal-digest': these are individual new-ATL deals
         // condensed only for *presentation*. They must honor the user's individual-deal channel
         // toggle, so disabling the (lower-signal) still-at-ATL digest never silences a sale's new
@@ -691,8 +694,8 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
         inApp: buildDigestInApp(burstGames, 'new'),
         discord: () => discord.sendAtlDigest(burstGames, 'new'),
       });
-      warnUndeliveredChannels(inAppDelivered, discordDelivered, burstGames.length);
-      if (inAppDelivered || discordDelivered) {
+      warnUndeliveredChannels(delivery, burstGames.length);
+      if (delivery.inAppDelivered || delivery.discordDelivered) {
         for (const item of newAtlAlerts) item.onSent();
         notifiedCount += newAtlAlerts.length;
         if (!firstDealFiredThisRun) {
@@ -707,14 +710,14 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
     let dailyDigestSent = false;
     if (digestAlerts.length > 0) {
       const digestGames = digestAlerts.map((d) => d.digestGame!);
-      const { inAppDelivered, discordDelivered } = await emitNotification({
+      const delivery = await emitNotification({
         category: 'deal-digest',
         userId: effectiveUserId,
         inApp: buildDigestInApp(digestGames, 'still'),
         discord: () => discord.sendAtlDigest(digestGames, 'still'),
       });
-      warnUndeliveredChannels(inAppDelivered, discordDelivered, digestGames.length);
-      if (inAppDelivered || discordDelivered) {
+      warnUndeliveredChannels(delivery, digestGames.length);
+      if (delivery.inAppDelivered || delivery.discordDelivered) {
         for (const item of digestAlerts) {
           item.onSent();
         }
@@ -729,14 +732,14 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
     // the roundup (deal-digest), framed as "history too short" instead of "at all-time low".
     if (shortHistoryAlerts.length > 0) {
       const shortGames = shortHistoryAlerts.map((d) => d.shortHistoryGame!);
-      const { inAppDelivered, discordDelivered } = await emitNotification({
+      const delivery = await emitNotification({
         category: 'deal-digest',
         userId: effectiveUserId,
         inApp: buildShortHistoryInApp(shortGames),
         discord: () => discord.sendAtlDigest(shortGames, 'short-history'),
       });
-      warnUndeliveredChannels(inAppDelivered, discordDelivered, shortGames.length);
-      if (inAppDelivered || discordDelivered) {
+      warnUndeliveredChannels(delivery, shortGames.length);
+      if (delivery.inAppDelivered || delivery.discordDelivered) {
         for (const item of shortHistoryAlerts) {
           item.onSent();
         }
