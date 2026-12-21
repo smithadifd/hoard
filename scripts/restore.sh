@@ -14,7 +14,9 @@
 # The target is chosen the same way scripts/backup.sh chooses its source:
 #
 #   host mode       DATABASE_URL (default ./data/hoard.db) is a file on this host.
-#                   The backup is copied over that file.
+#                   The backup is copied over that file. When the file is missing
+#                   and no container is reachable, the backup is copied to
+#                   DATABASE_URL (its directory must exist).
 #   container mode  DATABASE_URL is not a host file and HOARD_CONTAINER (default
 #                   hoard_app) exists. The backup is restored into
 #                   /app/data/hoard.db in that container's data volume. The
@@ -23,7 +25,12 @@
 #                   containers from the same image (--volumes-from, never pulled).
 #
 # BACKUP_DIR (default ./data/backups) is where backups are listed and where
-# container mode writes its safety copy of the current database.
+# container mode writes its safety copy of the current database, a single
+# self-contained file named pre-restore_hoard_<timestamp>.db.
+#
+# A backup with a non-empty sibling -wal file is refused: its committed rows
+# may live only in that file, and installing the database without it would
+# drop them.
 
 set -euo pipefail
 
@@ -99,6 +106,16 @@ if command -v sqlite3 &> /dev/null; then
   log_info "Backup integrity verified"
 fi
 
+# Committed rows can sit in a backup's -wal file until it is folded into the
+# database. Installing the database alone would drop them, so refuse when a
+# non-empty -wal is still next to the backup (sqlite3 above folds it in when
+# it can write the backup).
+if [ -s "${RESTORE_FILE}-wal" ]; then
+  log_error "Backup has an unmerged write-ahead log: ${RESTORE_FILE}-wal; nothing was restored"
+  log_error "Fold it into the backup first: sqlite3 \"$RESTORE_FILE\" \"PRAGMA wal_checkpoint(TRUNCATE);\""
+  exit 1
+fi
+
 confirm_restore() {
   if [ "$ASSUME_YES" = "1" ]; then
     return 0
@@ -113,14 +130,12 @@ confirm_restore() {
 }
 
 # Select the host database when present, otherwise the app container's volume.
+# With neither, restore into the host path (recovering a lost database file).
 RESTORE_MODE="host"
-if [ ! -f "$DB_PATH" ]; then
+if [ ! -f "$DB_PATH" ] &&
+   command -v docker > /dev/null 2>&1 &&
+   CONTAINER_RUNNING=$(docker inspect --format '{{.State.Running}}' "$HOARD_CONTAINER" 2>/dev/null); then
   RESTORE_MODE="container"
-  if ! command -v docker > /dev/null 2>&1 ||
-     ! CONTAINER_RUNNING=$(docker inspect --format '{{.State.Running}}' "$HOARD_CONTAINER" 2>/dev/null); then
-    log_error "Database not found at: $DB_PATH; container not reachable: $HOARD_CONTAINER"
-    exit 1
-  fi
   if [ "$CONTAINER_RUNNING" != "false" ]; then
     if [ "$CONTAINER_RUNNING" = "true" ]; then
       log_error "Container $HOARD_CONTAINER is running; nothing was restored"
@@ -134,10 +149,19 @@ if [ ! -f "$DB_PATH" ]; then
 fi
 
 if [ "$RESTORE_MODE" = "host" ]; then
-  # Safety backup of current database
-  SAFETY_BACKUP="${DB_PATH}.pre-restore.$(date +%Y%m%d_%H%M%S)"
-  cp "$DB_PATH" "$SAFETY_BACKUP"
-  log_info "Safety backup of current DB: $SAFETY_BACKUP"
+  if [ -f "$DB_PATH" ]; then
+    # Safety backup of current database
+    SAFETY_BACKUP="${DB_PATH}.pre-restore.$(date +%Y%m%d_%H%M%S)"
+    cp "$DB_PATH" "$SAFETY_BACKUP"
+    log_info "Safety backup of current DB: $SAFETY_BACKUP"
+  else
+    DB_DIR=$(dirname "$DB_PATH")
+    if [ ! -d "$DB_DIR" ]; then
+      log_error "Database not found at: $DB_PATH; container not reachable: $HOARD_CONTAINER; directory does not exist: $DB_DIR"
+      exit 1
+    fi
+    log_warn "No database at $DB_PATH and container $HOARD_CONTAINER not reachable; restoring to $DB_PATH on this host"
+  fi
 
   # Stop the app if possible (inform user)
   log_warn "Make sure Hoard is stopped before restoring!"
@@ -186,13 +210,59 @@ run_helper() {
     "$CONTAINER_IMAGE" -e "$program" "$CONTAINER_DATA_DIR" "$@"
 }
 
-# Prints which of the database and its -wal/-shm sidecars exist, one name per line.
+# Prints "present" when the database file exists, otherwise "absent".
 PROBE_PROGRAM='
 const fs = require("fs");
 const path = require("path");
 const [dir, name] = process.argv.slice(1);
-for (const candidate of [name, `${name}-wal`, `${name}-shm`]) {
-  if (fs.existsSync(path.join(dir, candidate))) process.stdout.write(`${candidate}\n`);
+process.stdout.write(fs.existsSync(path.join(dir, name)) ? "present" : "absent");
+'
+
+# Writes a single self-contained snapshot of the current database, with any
+# rows still in its -wal folded in, to a new file next to it, and prints the
+# snapshot's size and SHA-256. The live files are only read: the database and
+# its -wal are copied to a private temporary folder in the helper container and
+# the snapshot is taken from that copy with VACUUM INTO.
+SNAPSHOT_PROGRAM='
+const crypto = require("crypto");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const Database = require("better-sqlite3");
+const [dir, name, snapshot] = process.argv.slice(1);
+const snapshotPath = path.join(dir, snapshot);
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "hoard-restore-"));
+try {
+  const workPath = path.join(work, name);
+  fs.copyFileSync(path.join(dir, name), workPath);
+  const walPath = path.join(dir, `${name}-wal`);
+  if (fs.existsSync(walPath)) fs.copyFileSync(walPath, `${workPath}-wal`);
+  const source = new Database(workPath, { fileMustExist: true });
+  try {
+    source.prepare("VACUUM INTO ?").run(snapshotPath);
+  } finally {
+    source.close();
+  }
+  const copy = new Database(snapshotPath, { fileMustExist: true });
+  let integrity;
+  try {
+    copy.pragma("journal_mode = DELETE");
+    integrity = copy.pragma("integrity_check", { simple: true });
+  } finally {
+    copy.close();
+  }
+  if (integrity !== "ok") throw new Error(`snapshot integrity check failed: ${integrity}`);
+  const owner = fs.statSync(dir);
+  fs.chownSync(snapshotPath, owner.uid, owner.gid);
+  const bytes = fs.readFileSync(snapshotPath);
+  const hash = crypto.createHash("sha256").update(bytes).digest("hex");
+  process.stdout.write(`${bytes.length} ${hash}`);
+} catch (error) {
+  try { fs.unlinkSync(snapshotPath); } catch {}
+  console.error(error.message);
+  process.exitCode = 1;
+} finally {
+  fs.rmSync(work, { recursive: true, force: true });
 }
 '
 
@@ -273,39 +343,62 @@ confirm_restore
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
 INCOMING_NAME=".hoard-restore-incoming-${TIMESTAMP}-$$"
 STAGED_NAME=".hoard-restore-staged-${TIMESTAMP}-$$"
+SNAPSHOT_NAME=".hoard-restore-safety-${TIMESTAMP}-$$"
 STAGING_STARTED=0
 RESTORE_DONE=0
 
 cleanup_staging() {
   if [ "$STAGING_STARTED" = "1" ] && [ "$RESTORE_DONE" != "1" ]; then
-    run_helper "$CLEANUP_PROGRAM" "$INCOMING_NAME" "$STAGED_NAME" > /dev/null 2>&1 || true
+    run_helper "$CLEANUP_PROGRAM" "$INCOMING_NAME" "$STAGED_NAME" "$SNAPSHOT_NAME" > /dev/null 2>&1 || true
   fi
 }
 trap cleanup_staging EXIT
 
-# 1. Safety copy of the container's current database (and sidecars) to the host.
-if ! PRESENT_FILES=$(run_helper "$PROBE_PROGRAM" "$CONTAINER_DB_NAME"); then
+host_size_and_sha256() {
+  local file=$1 size output
+  size=$(wc -c < "$file") || return 1
+  size="${size//[[:space:]]/}"
+  if [ "$HOST_CHECKSUM_TOOL" = "sha256sum" ]; then
+    output=$(sha256sum "$file") || return 1
+  else
+    output=$(shasum -a 256 "$file") || return 1
+  fi
+  printf '%s %s' "$size" "${output%% *}"
+}
+
+# 1. Safety copy of the container's current database to the host: one
+#    self-contained file with any rows still in the -wal folded in. The name
+#    does not match hoard_*.db, so retention never deletes it.
+if ! DATABASE_PRESENCE=$(run_helper "$PROBE_PROGRAM" "$CONTAINER_DB_NAME"); then
   log_error "Could not inspect the database in container $HOARD_CONTAINER; nothing was restored"
   exit 1
 fi
 mkdir -p "$BACKUP_DIR"
-SAFETY_BASE="$BACKUP_DIR/hoard_pre-restore_${TIMESTAMP}.db"
-if [ -z "$PRESENT_FILES" ]; then
+SAFETY_COPY="$BACKUP_DIR/pre-restore_hoard_${TIMESTAMP}.db"
+STAGING_STARTED=1
+if [ "$DATABASE_PRESENCE" != "present" ]; then
   log_warn "Container $HOARD_CONTAINER has no current database; no safety copy taken"
 else
-  while IFS= read -r present_name; do
-    [ -n "$present_name" ] || continue
-    suffix="${present_name#"$CONTAINER_DB_NAME"}"
-    if ! docker cp "$HOARD_CONTAINER:$CONTAINER_DATA_DIR/$present_name" "${SAFETY_BASE}${suffix}"; then
-      log_error "Could not copy the current $present_name out of $HOARD_CONTAINER; nothing was restored"
-      exit 1
-    fi
-  done <<< "$PRESENT_FILES"
-  log_info "Safety copy of the current container database: $SAFETY_BASE"
+  if ! SNAPSHOT_METADATA=$(run_helper "$SNAPSHOT_PROGRAM" "$CONTAINER_DB_NAME" "$SNAPSHOT_NAME"); then
+    log_error "Could not take a safety copy of the current database in $HOARD_CONTAINER; nothing was restored"
+    exit 1
+  fi
+  if ! docker cp "$HOARD_CONTAINER:$CONTAINER_DATA_DIR/$SNAPSHOT_NAME" "$SAFETY_COPY"; then
+    rm -f "$SAFETY_COPY"
+    log_error "Could not copy the safety copy out of $HOARD_CONTAINER; nothing was restored"
+    exit 1
+  fi
+  if ! SAFETY_METADATA=$(host_size_and_sha256 "$SAFETY_COPY") ||
+     [ "$SAFETY_METADATA" != "$SNAPSHOT_METADATA" ]; then
+    rm -f "$SAFETY_COPY"
+    log_error "Safety copy on the host does not match the snapshot (size or SHA-256); nothing was restored"
+    exit 1
+  fi
+  run_helper "$CLEANUP_PROGRAM" "$SNAPSHOT_NAME" > /dev/null 2>&1 || true
+  log_info "Safety copy of the current container database: $SAFETY_COPY"
 fi
 
 # 2. Copy the backup into the volume next to the database and verify it.
-STAGING_STARTED=1
 if ! docker cp "$RESTORE_FILE" "$HOARD_CONTAINER:$CONTAINER_DATA_DIR/$INCOMING_NAME"; then
   log_error "Could not copy the backup into container $HOARD_CONTAINER; nothing was restored"
   exit 1
@@ -322,14 +415,9 @@ else
   exit 1
 fi
 
-SOURCE_SIZE=$(wc -c < "$RESTORE_FILE")
-SOURCE_SIZE="${SOURCE_SIZE//[[:space:]]/}"
-if [ "$HOST_CHECKSUM_TOOL" = "sha256sum" ]; then
-  SOURCE_CHECKSUM_OUTPUT=$(sha256sum "$RESTORE_FILE")
-else
-  SOURCE_CHECKSUM_OUTPUT=$(shasum -a 256 "$RESTORE_FILE")
-fi
-SOURCE_SHA256="${SOURCE_CHECKSUM_OUTPUT%% *}"
+SOURCE_METADATA=$(host_size_and_sha256 "$RESTORE_FILE")
+SOURCE_SIZE="${SOURCE_METADATA%% *}"
+SOURCE_SHA256="${SOURCE_METADATA#* }"
 if [ "$STAGED_SIZE" != "$SOURCE_SIZE" ] || [ "$STAGED_SHA256" != "$SOURCE_SHA256" ]; then
   log_error "Copied backup does not match the source backup (size or SHA-256); nothing was restored"
   exit 1

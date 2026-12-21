@@ -7,7 +7,8 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 BACKUP_SCRIPT="$ROOT/scripts/backup.sh"
 RESTORE_SCRIPT="$ROOT/scripts/restore.sh"
-SCRATCH=$(mktemp -d)
+TMP_ROOT="${TMPDIR:-/tmp}"
+SCRATCH=$(mktemp -d "${TMP_ROOT%/}/hoard-restore-test.XXXXXX")
 BIN_DIR="$SCRATCH/bin"
 mkdir -p "$BIN_DIR"
 trap 'rm -r "$SCRATCH"' EXIT
@@ -37,6 +38,32 @@ const insert = database.prepare("INSERT INTO games (title) VALUES (?)");
 for (const title of process.argv.slice(2)) insert.run(title);
 database.close();
 ' "$path" "$@"
+}
+
+# Writes the files a WAL-mode database leaves when its process stops without
+# closing it: <path> holds the rows in the comma list $2, and <path>-wal holds
+# the committed rows in the comma list $3, which are not in <path> itself.
+create_wal_db() {
+  node -e '
+const Database = require("better-sqlite3");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const [target, checkpointed, walOnly] = process.argv.slice(1);
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "hoard-wal-fixture-"));
+const live = path.join(work, "live.db");
+const database = new Database(live);
+database.pragma("journal_mode = WAL");
+database.exec("CREATE TABLE games (id INTEGER PRIMARY KEY, title TEXT NOT NULL)");
+const insert = database.prepare("INSERT INTO games (title) VALUES (?)");
+for (const title of checkpointed.split(",")) insert.run(title);
+database.pragma("wal_checkpoint(TRUNCATE)");
+database.pragma("wal_autocheckpoint = 0");
+for (const title of walOnly.split(",")) insert.run(title);
+for (const suffix of ["", "-wal", "-shm"]) fs.copyFileSync(`${live}${suffix}`, `${target}${suffix}`);
+database.close();
+fs.rmSync(work, { recursive: true, force: true });
+' "$1" "$2" "$3"
 }
 
 titles() {
@@ -300,28 +327,49 @@ fi
 [ "$(snapshot "$HOST_DIR")" = "$BEFORE_CORRUPT" ] || fail "corrupt backup restore should change nothing"
 pass "a backup that fails its integrity check is refused with nothing changed"
 
+# A backup whose committed rows still sit in a sibling -wal is refused by name.
+WAL_SOURCE_DIR="$SCRATCH/wal-source"
+mkdir -p "$WAL_SOURCE_DIR"
+WAL_SOURCE="$WAL_SOURCE_DIR/hoard_with_wal.db"
+create_wal_db "$WAL_SOURCE" "India,Juliet" "Kilo"
+WAL_SOURCE_OUTPUT="$SCRATCH/host-wal-source-output.txt"
+BEFORE_WAL_SOURCE=$(snapshot "$HOST_DIR")
+if PATH="$BIN_DIR:$PATH" \
+  DATABASE_URL="$HOST_DB" \
+  BACKUP_DIR="$HOST_DIR/backups" \
+  DOCKER_LOG="$HOST_DOCKER_LOG" \
+  bash "$RESTORE_SCRIPT" --yes "$WAL_SOURCE" > "$WAL_SOURCE_OUTPUT" 2>&1; then
+  fail "a backup with an unmerged -wal should be refused"
+fi
+[[ "$(<"$WAL_SOURCE_OUTPUT")" == *"Backup has an unmerged write-ahead log: $WAL_SOURCE-wal; nothing was restored"* ]] ||
+  fail "a backup with an unmerged -wal should be refused by name; output: $(<"$WAL_SOURCE_OUTPUT")"
+[ "$(snapshot "$HOST_DIR")" = "$BEFORE_WAL_SOURCE" ] || fail "a refused backup with an unmerged -wal should change nothing"
+pass "a backup with an unmerged -wal is refused with nothing changed"
+
 # ---------------------------------------------------------------------------
 # Container mode against the docker shim.
 # ---------------------------------------------------------------------------
 
-# Prepares a container case: a volume holding the current database
-# (Foxtrot, Golf) with stale sidecars, an empty host backup directory, and an
-# empty docker log. Sets CASE_DIR, VOLUME, CASE_BACKUPS, CASE_LOG, CASE_STATE.
+# Prepares a container case: a volume holding the current database as a
+# stopped app leaves it (Foxtrot, Golf in hoard.db; Hotel committed but only in
+# hoard.db-wal; plus hoard.db-shm), an empty host backup directory, and an
+# empty docker log. Sets CASE_DIR, VOLUME, CASE_BACKUPS, CASE_LOG, CASE_STATE
+# and CASE_SOURCE (the backup to restore, ROUND_TRIP_BACKUP by default).
 setup_container_case() {
   CASE_DIR="$SCRATCH/$1"
   VOLUME="$CASE_DIR/volume"
   CASE_BACKUPS="$CASE_DIR/backups"
   CASE_LOG="$CASE_DIR/docker.log"
   CASE_STATE="$CASE_DIR/state"
+  CASE_SOURCE="$ROUND_TRIP_BACKUP"
   mkdir -p "$VOLUME" "$CASE_STATE"
-  create_db "$VOLUME/hoard.db" Foxtrot Golf
-  printf 'current wal\n' > "$VOLUME/hoard.db-wal"
-  printf 'current shm\n' > "$VOLUME/hoard.db-shm"
+  create_wal_db "$VOLUME/hoard.db" "Foxtrot,Golf" "Hotel"
   : > "$CASE_LOG"
 }
 
-# Runs restore.sh in container mode for the current case. Extra environment
-# assignments come first, as NAME=value arguments.
+# Runs restore.sh for the current case with no host database file, so a
+# reachable container selects container mode. Extra environment assignments
+# come after the defaults, as NAME=value arguments, and override them.
 run_container_restore() {
   local output=$1
   shift
@@ -333,7 +381,7 @@ run_container_restore() {
     STUB_VOLUME="$VOLUME" \
     STUB_STATE_DIR="$CASE_STATE" \
     "$@" \
-    bash "$RESTORE_SCRIPT" --yes "$ROUND_TRIP_BACKUP" > "$output" 2>&1
+    bash "$RESTORE_SCRIPT" --yes "$CASE_SOURCE" > "$output" 2>&1
 }
 
 assert_untouched() {
@@ -361,24 +409,45 @@ RUNNING_CALLS=$(<"$CASE_LOG")
   fail "running-container refusal should make no docker cp or run call; calls: $RUNNING_CALLS"
 pass "a running container is refused with nothing changed"
 
-# Unreachable container: refused, nothing changed.
-setup_container_case container-missing
+# No host database file and no reachable container: host mode restores into
+# DATABASE_URL, recovering a lost database file.
+setup_container_case host-missing
 PRISTINE_VOLUME=$(snapshot "$VOLUME")
 MISSING_OUTPUT="$CASE_DIR/output.txt"
-if run_container_restore "$MISSING_OUTPUT" STUB_RUNNING=false STUB_CONTAINER_AVAILABLE=0; then
-  fail "restore with no host database and no container should fail"
+if ! run_container_restore "$MISSING_OUTPUT" STUB_RUNNING=false STUB_CONTAINER_AVAILABLE=0; then
+  fail "restore with no host database and no container should restore to DATABASE_URL; output: $(<"$MISSING_OUTPUT")"
 fi
-[[ "$(<"$MISSING_OUTPUT")" == *"Database not found at: $CASE_DIR/no-host-database.db; container not reachable: hoard_app"* ]] ||
-  fail "unreachable container should name the host path and container; output: $(<"$MISSING_OUTPUT")"
-assert_untouched "unreachable-container refusal"
-[ -z "$(snapshot "$CASE_BACKUPS")" ] || fail "unreachable-container refusal should write no safety copy"
-pass "an unreachable container is refused with nothing changed"
+[[ "$(<"$MISSING_OUTPUT")" == *"No database at $CASE_DIR/no-host-database.db and container hoard_app not reachable; restoring to $CASE_DIR/no-host-database.db on this host"* ]] ||
+  fail "host restore into a missing file should say so; output: $(<"$MISSING_OUTPUT")"
+cmp -s "$CASE_DIR/no-host-database.db" "$ROUND_TRIP_BACKUP" || fail "missing host database should be restored from the backup"
+[ "$(titles "$CASE_DIR/no-host-database.db")" = "Alpha,Bravo,Charlie" ] || fail "restored host database should hold the backup rows"
+[ "$(snapshot "$VOLUME")" = "$PRISTINE_VOLUME" ] || fail "host restore should leave the container volume unchanged"
+[ -z "$(snapshot "$CASE_BACKUPS")" ] || fail "host restore into a missing file should write nothing to BACKUP_DIR"
+MISSING_CALLS=$(<"$CASE_LOG")
+[[ "$MISSING_CALLS" != *"cp "* && "$MISSING_CALLS" != *"run "* ]] ||
+  fail "host restore into a missing file should make no docker cp or run call; calls: $MISSING_CALLS"
+pass "with no host database and no container the backup is restored to DATABASE_URL"
+
+# The same, but the directory of DATABASE_URL is missing: refused, nothing changed.
+setup_container_case host-missing-directory
+PRISTINE_VOLUME=$(snapshot "$VOLUME")
+NO_DIRECTORY_OUTPUT="$CASE_DIR/output.txt"
+if run_container_restore "$NO_DIRECTORY_OUTPUT" STUB_RUNNING=false STUB_CONTAINER_AVAILABLE=0 \
+  DATABASE_URL="$CASE_DIR/missing-directory/hoard.db"; then
+  fail "restore into a missing directory should fail"
+fi
+[[ "$(<"$NO_DIRECTORY_OUTPUT")" == *"Database not found at: $CASE_DIR/missing-directory/hoard.db; container not reachable: hoard_app; directory does not exist: $CASE_DIR/missing-directory"* ]] ||
+  fail "missing directory should be refused by name; output: $(<"$NO_DIRECTORY_OUTPUT")"
+[ ! -e "$CASE_DIR/missing-directory" ] || fail "missing-directory refusal should create nothing"
+assert_untouched "missing-directory refusal"
+[ -z "$(snapshot "$CASE_BACKUPS")" ] || fail "missing-directory refusal should write no safety copy"
+pass "with no host database, no container and no directory the restore is refused with nothing changed"
 
 # Stopped container: restored, verified, safety copy taken, sidecars removed.
 setup_container_case container-stopped
-PRISTINE_VOLUME=$(snapshot "$VOLUME")
-cp "$VOLUME/hoard.db" "$CASE_DIR/pristine.db"
-cp "$VOLUME/hoard.db-wal" "$CASE_DIR/pristine.db-wal"
+# The fixture's Hotel row is committed only in the -wal.
+cp "$VOLUME/hoard.db" "$CASE_DIR/main-file-only.db"
+[ "$(titles "$CASE_DIR/main-file-only.db")" = "Foxtrot,Golf" ] || fail "fixture: hoard.db alone should hold Foxtrot,Golf"
 STOPPED_OUTPUT="$CASE_DIR/output.txt"
 if ! run_container_restore "$STOPPED_OUTPUT" STUB_RUNNING=false; then
   fail "restore into a stopped container should succeed; output: $(<"$STOPPED_OUTPUT")"
@@ -392,17 +461,36 @@ VOLUME_TITLES=$(titles "$VOLUME/hoard.db")
 [ "$VOLUME_TITLES" = "Alpha,Bravo,Charlie" ] || fail "container restore should bring back the backup rows, got: $VOLUME_TITLES"
 [[ "$STOPPED_MESSAGE" == *"Copied backup matches the source:"* ]] ||
   fail "container restore should report the size and SHA-256 match; output: $STOPPED_MESSAGE"
-SAFETY_COPIES=("$CASE_BACKUPS"/hoard_pre-restore_*.db)
-[ "${#SAFETY_COPIES[@]}" -eq 1 ] || fail "container restore should leave one safety copy, found ${#SAFETY_COPIES[@]}"
-cmp -s "${SAFETY_COPIES[0]}" "$CASE_DIR/pristine.db" || fail "safety copy should match the pre-restore container database"
-cmp -s "${SAFETY_COPIES[0]}-wal" "$CASE_DIR/pristine.db-wal" || fail "safety copy should include the pre-restore -wal"
-[ "$(titles "${SAFETY_COPIES[0]}")" = "Foxtrot,Golf" ] || fail "safety copy should hold the pre-restore rows"
+SAFETY_COPIES=("$CASE_BACKUPS"/pre-restore_hoard_*.db)
+[ "${#SAFETY_COPIES[@]}" -eq 1 ] || fail "container restore should leave one pre-restore_hoard_*.db safety copy, found ${#SAFETY_COPIES[@]}"
+SAFETY_FILES=$(ls -A "$CASE_BACKUPS")
+[ "$SAFETY_FILES" = "$(basename "${SAFETY_COPIES[0]}")" ] ||
+  fail "safety copy should be one self-contained file with no -wal/-shm, got: $SAFETY_FILES"
+RETAINED_NAMES=("$CASE_BACKUPS"/hoard_*.db)
+[ "${#RETAINED_NAMES[@]}" -eq 0 ] || fail "safety copy name should not match hoard_*.db, found ${RETAINED_NAMES[*]}"
+SAFETY_TITLES=$(titles "${SAFETY_COPIES[0]}")
+[ "$SAFETY_TITLES" = "Foxtrot,Golf,Hotel" ] ||
+  fail "safety copy should hold the pre-restore rows, including those only in the -wal, got: $SAFETY_TITLES"
 STOPPED_CALLS=$(<"$CASE_LOG")
 [[ "$STOPPED_CALLS" == *"inspect --format {{.State.Running}} hoard_app"* ]] ||
   fail "container restore should check the default container hoard_app; calls: $STOPPED_CALLS"
 [[ "$STOPPED_CALLS" == *"run --rm --pull=never"*"--volumes-from hoard_app"*"sha256:stubimage"* ]] ||
   fail "container restore should use throwaway helpers from the app image without pulling; calls: $STOPPED_CALLS"
 pass "a stopped container gets the restore, a checksum match and a safety copy"
+
+# Rolling back to that safety copy brings back the rows that were only in the
+# -wal. The host sqlite3 here (the stub) does not fold a -wal into a backup.
+CASE_SOURCE="${SAFETY_COPIES[0]}"
+CASE_BACKUPS="$CASE_DIR/rollback-backups"
+ROLLBACK_OUTPUT="$CASE_DIR/rollback-output.txt"
+if ! run_container_restore "$ROLLBACK_OUTPUT" STUB_RUNNING=false; then
+  fail "rolling back to the safety copy should succeed; output: $(<"$ROLLBACK_OUTPUT")"
+fi
+cp "$VOLUME/hoard.db" "$CASE_DIR/rolled-back.db"
+ROLLBACK_TITLES=$(titles "$CASE_DIR/rolled-back.db")
+[ "$ROLLBACK_TITLES" = "Foxtrot,Golf,Hotel" ] ||
+  fail "rolling back to the safety copy should bring back the rows that were only in the -wal, got: $ROLLBACK_TITLES"
+pass "rolling back to the safety copy restores the rows that were only in the -wal"
 
 # A copy that does not match the source is refused, nothing changed.
 setup_container_case container-altered

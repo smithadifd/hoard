@@ -4,7 +4,8 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 BACKUP_SCRIPT="$ROOT/scripts/backup.sh"
-SCRATCH=$(mktemp -d)
+TMP_ROOT="${TMPDIR:-/tmp}"
+SCRATCH=$(mktemp -d "${TMP_ROOT%/}/hoard-backup-test.XXXXXX")
 BIN_DIR="$SCRATCH/bin"
 mkdir -p "$BIN_DIR"
 trap 'rm -r "$SCRATCH"' EXIT
