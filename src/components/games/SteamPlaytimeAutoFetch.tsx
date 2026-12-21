@@ -17,7 +17,7 @@ interface SteamPlaytimeAutoFetchProps {
 /**
  * Invisible client component that asks for a Steam-review playtime sample on
  * mount. Always safe to mount: the route decides whether a sample is due and is
- * a cheap no-op otherwise. Mirrors {@link HltbAutoFetch}.
+ * a cheap no-op otherwise.
  */
 export function SteamPlaytimeAutoFetch({ gameId, refreshOnSuccess = true }: SteamPlaytimeAutoFetchProps) {
   const router = useRouter();

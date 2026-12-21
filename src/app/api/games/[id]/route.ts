@@ -70,9 +70,9 @@ export async function PATCH(
         setHltbExcluded(idResult.data.id, hltbExcluded);
       } else if (hasHltbFields) {
         updateManualHltbData(idResult.data.id, {
-          hltbMain: hltbMain ?? null,
-          hltbMainExtra: hltbMainExtra ?? null,
-          hltbCompletionist: hltbCompletionist ?? null,
+          hltbMain,
+          hltbMainExtra,
+          hltbCompletionist,
         });
       }
 

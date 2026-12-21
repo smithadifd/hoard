@@ -175,7 +175,10 @@ export function TriageCard({
             )}
             <TriageHltbEditor
               gameId={game.id}
-              gameTitle={game.title}
+              hltbMain={game.hltbMain ?? undefined}
+              hltbMainExtra={game.hltbMainExtra ?? undefined}
+              hltbCompletionist={game.hltbCompletionist ?? undefined}
+              hltbManual={game.hltbManual ?? undefined}
               onSaved={() => onHltbSaved?.(game.id)}
             />
           </>

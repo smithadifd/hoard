@@ -95,20 +95,21 @@ afterEach(() => {
 });
 
 describe('POST /api/games/:id/refresh', () => {
-  it('pulls reviews, playtime and HLTB past every give-up cap', async () => {
+  it('pulls Steam reviews and playtime past every give-up cap without HLTB', async () => {
     const id = seedCarPark();
 
     const res = await call(refresh, id, 'refresh');
     const body = await res.json();
 
     expect(res.status).toBe(200);
-    expect(body.data).toEqual({ reviews: 'updated', playtime: 'updated', hltb: 'matched' });
+    expect(body.data).toEqual({ reviews: 'updated', playtime: 'updated' });
     const after = readGame(id);
     expect(after.reviewCount).toBe(1282);
     expect(after.reviewScore).toBe(97);
     expect(after.steamPlaytimeMedian).toBe(5);
     expect(after.steamPlaytimeMissCount).toBe(0);
-    expect(after.hltbMain).toBe(8);
+    expect(after.hltbMain).toBeNull();
+    expect(hltbSearch).not.toHaveBeenCalled();
     const tags = testDb
       .select({ name: schema.tags.name, type: schema.tags.type })
       .from(schema.gameTags)
@@ -125,9 +126,8 @@ describe('POST /api/games/:id/refresh', () => {
     const id = seedCarPark();
     testDb.update(schema.games).set({ hltbManual: true, hltbMain: 3 }).where(eq(schema.games.id, id)).run();
 
-    const body = await (await call(refresh, id, 'refresh')).json();
+    await call(refresh, id, 'refresh');
 
-    expect(body.data.hltb).toBe('manual');
     expect(hltbSearch).not.toHaveBeenCalled();
     expect(readGame(id).hltbMain).toBe(3);
   });
@@ -144,11 +144,9 @@ describe('POST /api/games/:id/refresh', () => {
   it('reports each source separately when one fails', async () => {
     const id = seedCarPark();
     steam.getReviewPlaytimes.mockRejectedValue(new Error('rate limited'));
-    hltbSearch.mockResolvedValue(null);
-
     const body = await (await call(refresh, id, 'refresh')).json();
 
-    expect(body.data).toEqual({ reviews: 'updated', playtime: 'error', hltb: 'no_match' });
+    expect(body.data).toEqual({ reviews: 'updated', playtime: 'error' });
   });
 
   it('reports a failed playtime request as an error without counting a miss', async () => {

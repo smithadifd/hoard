@@ -19,7 +19,6 @@ import { PricePaidSuggestionPrompt } from '@/components/games/PricePaidSuggestio
 import { LookupModeBanner } from '@/components/games/LookupModeBanner';
 import { ITADOverviewCard } from '@/components/games/ITADOverviewCard';
 import { AddToWishlistCTA } from '@/components/games/AddToWishlistCTA';
-import { HltbAutoFetch } from '@/components/games/HltbAutoFetch';
 import { SteamPlaytimeAutoFetch } from '@/components/games/SteamPlaytimeAutoFetch';
 import { PlaytimeSourceToggle } from '@/components/games/PlaytimeSourceToggle';
 import { EnsurePriceHistory } from '@/components/games/EnsurePriceHistory';
@@ -81,11 +80,6 @@ export default async function GameDetailPage({
 
   return (
     <div className="space-y-6">
-      {/* HLTB auto-fetch trigger (lookup mode only, invisible) */}
-      {isLookupMode && game.hltbMain === undefined && (
-        <HltbAutoFetch gameId={game.id} />
-      )}
-
       {/* Steam-review playtime auto-fetch trigger (invisible). Always mounted: the
           route decides whether a sample is due (no median yet, or a young game's
           median has aged out) and is a cheap no-op otherwise. */}
@@ -180,16 +174,14 @@ export default async function GameDetailPage({
               </div>
             )}
 
-            {game.hltbMain !== undefined && game.hltbMain > 0 && (
+            {(game.hltbMain !== undefined || game.hltbMainExtra !== undefined || game.hltbCompletionist !== undefined) && (
               <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-card">
                 <Clock className="h-4 w-4 text-muted-foreground" />
                 <div>
-                  <div className="text-sm font-medium">{game.hltbMain}h main</div>
-                  {game.hltbMainExtra !== undefined && game.hltbMainExtra > 0 && (
-                    <div className="text-xs text-muted-foreground">
-                      {game.hltbMainExtra}h completionist
-                    </div>
-                  )}
+                  {game.hltbMain !== undefined && <div className="text-sm font-medium">{game.hltbMain}h main</div>}
+                  {game.hltbMainExtra !== undefined && <div className="text-xs text-muted-foreground">{game.hltbMainExtra}h main + extras</div>}
+                  {game.hltbCompletionist !== undefined && <div className="text-xs text-muted-foreground">{game.hltbCompletionist}h completionist</div>}
+                  <div className="text-xs text-muted-foreground">{game.hltbManual ? 'Manually entered' : 'Cached HLTB'}</div>
                 </div>
               </div>
             )}
@@ -425,12 +417,10 @@ export default async function GameDetailPage({
           {!isLookupMode && (
             <HltbEditor
               gameId={game.id}
-              gameTitle={game.title}
               hltbMain={game.hltbMain}
               hltbMainExtra={game.hltbMainExtra}
               hltbCompletionist={game.hltbCompletionist}
               hltbManual={game.hltbManual}
-              hltbMissCount={game.hltbMissCount}
             />
           )}
 

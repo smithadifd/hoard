@@ -7,7 +7,6 @@ import { RefreshCw } from 'lucide-react';
 interface RefreshResult {
   reviews: 'updated' | 'unavailable' | 'error';
   playtime: 'updated' | 'too_few_reviews' | 'error';
-  hltb: 'matched' | 'no_match' | 'manual' | 'error';
 }
 
 const REVIEWS_LABEL: Record<RefreshResult['reviews'], string> = {
@@ -20,20 +19,14 @@ const PLAYTIME_LABEL: Record<RefreshResult['playtime'], string> = {
   too_few_reviews: 'too few reviews for playtime',
   error: 'playtime failed',
 };
-const HLTB_LABEL: Record<RefreshResult['hltb'], string> = {
-  matched: 'HLTB matched',
-  no_match: 'no HLTB match',
-  manual: 'HLTB set by hand',
-  error: 'HLTB failed',
-};
 
 function summarizeRefresh(r: RefreshResult): string {
-  return [REVIEWS_LABEL[r.reviews], PLAYTIME_LABEL[r.playtime], HLTB_LABEL[r.hltb]].join(' · ');
+  return [REVIEWS_LABEL[r.reviews], PLAYTIME_LABEL[r.playtime]].join(' · ');
 }
 
 /**
- * "Refresh from Steam": pulls fresh reviews, reviewer playtime and HLTB for one
- * game on demand, bypassing the background schedules.
+ * "Refresh from Steam": pulls fresh reviews and reviewer playtime for one game
+ * on demand, bypassing the background schedules. Stored story times stay intact.
  */
 export function RefreshGameButton({ gameId }: { gameId: number }) {
   const router = useRouter();
