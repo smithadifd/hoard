@@ -106,7 +106,7 @@ describe('syncLibrary', () => {
     mockCountOwned.mockReturnValue(5);
     mockFetchNetNew.mockResolvedValue({ snapshotted: 0 });
     mockGetSetting.mockReturnValue(null); // null → suggestions enabled (!== 'false')
-    mockEmit.mockResolvedValue({ inAppDelivered: false, discordDelivered: false });
+    mockEmit.mockResolvedValue({ inAppDelivered: false, discordDelivered: false, inAppStatus: 'suppressed', discordStatus: 'suppressed' });
   });
 
   it('syncs all games from Steam into the database', async () => {
