@@ -91,6 +91,7 @@ function makeAlert(overrides: Record<string, unknown> = {}) {
     snapshotCount: 10,
     // Default null = "unknown snapshot age", which never suppresses the new-ATL bypass.
     latestSnapshotAt: null as string | null,
+    notifiedLowPrice: null as number | null,
     // Default null = launch unknown, so the short-history check never fires unless a test sets both.
     releaseDate: null as string | null,
     earliestSnapshotDate: null as string | null,
@@ -481,6 +482,7 @@ describe('checkPriceAlerts', () => {
         snapshotCount: 1,
         // null = unknown snapshot age; alerts.ts:64 treats null and undefined alike.
         latestSnapshotAt: null as string | null,
+        notifiedLowPrice: null,
         releaseDate: null,
         earliestSnapshotDate: null,
       },
@@ -829,6 +831,7 @@ describe('checkPriceAlerts', () => {
         snapshotCount: 200,
         // null = unknown snapshot age; alerts.ts:64 treats null and undefined alike.
         latestSnapshotAt: null as string | null,
+        notifiedLowPrice: null,
         releaseDate: null,
         earliestSnapshotDate: null,
       },
@@ -851,6 +854,7 @@ describe('checkPriceAlerts', () => {
         snapshotCount: 200,
         // null = unknown snapshot age; alerts.ts:64 treats null and undefined alike.
         latestSnapshotAt: null as string | null,
+        notifiedLowPrice: null,
         releaseDate: null,
         earliestSnapshotDate: null,
       },
@@ -1390,6 +1394,7 @@ function makeCandidate(overrides: Record<string, unknown> = {}) {
     prevHistoricalLowPrice: null as number | null,
     snapshotCount: 10,
     latestSnapshotAt: null as string | null,
+    notifiedLowPrice: null as number | null,
     releaseDate: null as string | null,
     earliestSnapshotDate: null as string | null,
     ...overrides,

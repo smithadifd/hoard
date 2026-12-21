@@ -3573,7 +3573,8 @@ describe('one latest price', () => {
       store: 'gog',
       currentPrice: 12,
       prevHistoricalLowPrice: 20,
-      latestSnapshotAt: '2026-12-20 00:00:00',
+      latestSnapshotAt: '2026-12-20 18:00:00',
+      notifiedLowPrice: 4.99,
     });
     const evaluated = evaluateExplicitAlerts(alerts, 1, new Date('2026-12-21T15:00:00Z'), 24, true);
     expect(evaluated.notifications.filter((n) => n.type === 'individual')).toHaveLength(0);
@@ -3676,5 +3677,134 @@ describe('one latest price', () => {
     expect(steam?.observedAt).not.toBe('2020-01-01T00:00:00.000Z');
     expect(steam?.priceCurrent).toBe(9.99);
     expect(getLatestPriceSnapshots([gameId]).get(gameId)?.store).toBe('steam');
+  });
+
+  it('getLatestPriceSnapshots([1]) returns only game 1 when game 2 also has rows', () => {
+    const game1 = seedGame(testDb, { steamAppId: 1, title: 'Game One' });
+    const game2 = seedGame(testDb, { steamAppId: 2, title: 'Game Two' });
+    expect(game1).toBe(1);
+    expect(game2).toBe(2);
+    seedPriceSnapshot(testDb, game1, {
+      store: 'steam',
+      snapshotDate: NEWest,
+      priceCurrent: 3,
+      observedAt: LATER,
+    });
+    seedPriceSnapshot(testDb, game2, {
+      store: 'steam',
+      snapshotDate: NEWest,
+      priceCurrent: 9,
+      observedAt: LATER,
+    });
+
+    const snapshots = getLatestPriceSnapshots([1]);
+    expect([...snapshots.keys()]).toEqual([1]);
+    expect(snapshots.get(1)?.priceCurrent).toBe(3);
+  });
+
+  function seedNotifiedLow(steamAppId: number, title: string) {
+    const gameId = seedGame(testDb, { steamAppId, title, isReleased: true });
+    seedUserGame(testDb, gameId, { isWishlisted: true, isWatchlisted: true, isOwned: true });
+    seedPriceSnapshot(testDb, gameId, {
+      store: 'steam',
+      snapshotDate: '2026-12-19',
+      priceCurrent: 20,
+      priceRegular: 20,
+      discountPercent: 0,
+      historicalLowPrice: 20,
+      isHistoricalLow: false,
+      observedAt: '2026-12-19T12:00:00.000Z',
+      createdAt: '2026-12-19 12:00:00',
+    });
+    seedPriceSnapshot(testDb, gameId, {
+      store: 'steam',
+      snapshotDate: NEWest,
+      priceCurrent: 10,
+      priceRegular: 20,
+      discountPercent: 50,
+      dealScore: 80,
+      isHistoricalLow: true,
+      historicalLowPrice: 10,
+      observedAt: EARLIER,
+      createdAt: '2026-12-20 01:00:00',
+    });
+    seedPriceAlert(testDb, gameId, {
+      notifyOnThreshold: false,
+      notifyOnAllTimeLow: true,
+      targetPrice: null,
+      lastNotifiedAt: '2026-12-20T02:00:00.000Z',
+    });
+    return gameId;
+  }
+
+  function notificationsFor(gameId: number, digestSend: boolean) {
+    const evaluated = evaluateExplicitAlerts(
+      getActivePriceAlerts('default'),
+      1,
+      new Date('2026-12-20T19:00:00Z'),
+      24,
+      digestSend,
+    );
+    return evaluated.notifications.filter((n) => n.gameId === gameId);
+  }
+
+  it('notifies once for a $5 same-day low after a $10 notification', () => {
+    const gameId = seedNotifiedLow(601, 'New Low');
+    seedPriceSnapshot(testDb, gameId, {
+      store: 'gog',
+      snapshotDate: NEWest,
+      priceCurrent: 5,
+      priceRegular: 20,
+      discountPercent: 75,
+      isHistoricalLow: true,
+      historicalLowPrice: 5,
+      observedAt: LATER,
+      createdAt: '2026-12-20 18:00:00',
+    });
+
+    const first = notificationsFor(gameId, false);
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatchObject({ type: 'individual', alertPayload: { currentPrice: 5 } });
+
+    testDb
+      .update(schema.priceAlerts)
+      .set({ lastNotifiedAt: '2026-12-20T18:30:00.000Z' })
+      .where(eq(schema.priceAlerts.gameId, gameId))
+      .run();
+    expect(notificationsFor(gameId, false)).toHaveLength(0);
+  });
+
+  it('does not re-fire when the same $10 is picked again', () => {
+    const gameId = seedNotifiedLow(602, 'Same Ten');
+    seedPriceSnapshot(testDb, gameId, {
+      store: 'gog',
+      snapshotDate: NEWest,
+      priceCurrent: 10,
+      priceRegular: 20,
+      discountPercent: 50,
+      isHistoricalLow: true,
+      historicalLowPrice: 10,
+      observedAt: LATER,
+      createdAt: '2026-12-20 18:00:00',
+    });
+
+    expect(notificationsFor(gameId, false)).toHaveLength(0);
+  });
+
+  it('does not notify for a higher same-day price', () => {
+    const gameId = seedNotifiedLow(603, 'Higher');
+    seedPriceSnapshot(testDb, gameId, {
+      store: 'gog',
+      snapshotDate: NEWest,
+      priceCurrent: 15,
+      priceRegular: 20,
+      discountPercent: 25,
+      isHistoricalLow: true,
+      historicalLowPrice: 10,
+      observedAt: LATER,
+      createdAt: '2026-12-20 18:00:00',
+    });
+
+    expect(notificationsFor(gameId, false)).toHaveLength(0);
   });
 });
