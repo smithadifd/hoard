@@ -46,6 +46,7 @@ import {
   completeSyncLog,
   getRecentSyncLogs,
   insertPriceSnapshot,
+  bulkInsertPriceSnapshots,
   getLatestPriceSnapshots,
   getPriceHistory,
   getDealsCount,
@@ -1993,6 +1994,184 @@ describe('price snapshots', () => {
 
     const count = getDealsCount();
     expect(count).toBe(1);
+  });
+
+  it('keeps the second same-day live write for one game and store', () => {
+    const gameId = seedGame(testDb, { steamAppId: 440, title: 'TF2' });
+    insertPriceSnapshot({
+      gameId,
+      store: 'steam',
+      priceCurrent: 9.99,
+      priceRegular: 19.99,
+      discountPercent: 50,
+      currency: 'USD',
+      url: 'https://store.example/first',
+      isHistoricalLow: false,
+      historicalLowPrice: 8.99,
+      dealScore: 40,
+    });
+    const first = testDb.select().from(schema.priceSnapshots).all();
+    expect(first).toHaveLength(1);
+    testDb
+      .update(schema.priceSnapshots)
+      .set({ createdAt: '2020-01-01 00:00:00' })
+      .where(eq(schema.priceSnapshots.id, first[0].id))
+      .run();
+
+    insertPriceSnapshot({
+      gameId,
+      store: 'steam',
+      priceCurrent: 4.99,
+      priceRegular: 29.99,
+      discountPercent: 75,
+      currency: 'EUR',
+      url: 'https://store.example/second',
+      isHistoricalLow: true,
+      historicalLowPrice: 4.99,
+      dealScore: 90,
+    });
+
+    const rows = testDb.select().from(schema.priceSnapshots).all();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].id).toBe(first[0].id);
+    expect(rows[0].createdAt).toBe('2020-01-01 00:00:00');
+    expect(rows[0].gameId).toBe(gameId);
+    expect(rows[0].store).toBe('steam');
+    expect(rows[0].snapshotDate).toBe(first[0].snapshotDate);
+    expect(rows[0].priceCurrent).toBe(4.99);
+    expect(rows[0].priceRegular).toBe(29.99);
+    expect(rows[0].discountPercent).toBe(75);
+    expect(rows[0].currency).toBe('EUR');
+    expect(rows[0].url).toBe('https://store.example/second');
+    expect(rows[0].isHistoricalLow).toBe(true);
+    expect(rows[0].historicalLowPrice).toBe(4.99);
+    expect(rows[0].dealScore).toBe(90);
+  });
+
+  it('overwrites a same-day backfill row with the live write', () => {
+    const gameId = seedGame(testDb, { steamAppId: 570, title: 'Dota 2' });
+    const today = new Date().toISOString().split('T')[0];
+    const backfill = bulkInsertPriceSnapshots([
+      {
+        gameId,
+        store: 'steam',
+        priceCurrent: 12,
+        priceRegular: 20,
+        discountPercent: 40,
+        currency: 'GBP',
+        snapshotDate: today,
+      },
+    ]);
+    expect(backfill).toEqual({ inserted: 1, skipped: 0 });
+
+    insertPriceSnapshot({
+      gameId,
+      store: 'steam',
+      priceCurrent: 5,
+      priceRegular: 25,
+      discountPercent: 80,
+      currency: 'USD',
+      url: 'https://store.example/live',
+      isHistoricalLow: true,
+      historicalLowPrice: 5,
+      dealScore: 77,
+    });
+
+    const rows = testDb.select().from(schema.priceSnapshots).all();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].snapshotDate).toBe(today);
+    expect(rows[0].priceCurrent).toBe(5);
+    expect(rows[0].priceRegular).toBe(25);
+    expect(rows[0].discountPercent).toBe(80);
+    expect(rows[0].currency).toBe('USD');
+    expect(rows[0].url).toBe('https://store.example/live');
+    expect(rows[0].isHistoricalLow).toBe(true);
+    expect(rows[0].historicalLowPrice).toBe(5);
+    expect(rows[0].dealScore).toBe(77);
+  });
+
+  it('does not let a same-day backfill overwrite a live row', () => {
+    const gameId = seedGame(testDb, { steamAppId: 730, title: 'CS2' });
+    const today = new Date().toISOString().split('T')[0];
+    insertPriceSnapshot({
+      gameId,
+      store: 'steam',
+      priceCurrent: 14.99,
+      priceRegular: 19.99,
+      discountPercent: 25,
+      currency: 'USD',
+      url: 'https://store.example/live',
+      isHistoricalLow: true,
+      historicalLowPrice: 14.99,
+      dealScore: 61,
+    });
+    const before = testDb.select().from(schema.priceSnapshots).all();
+    expect(before).toHaveLength(1);
+
+    const backfill = bulkInsertPriceSnapshots([
+      {
+        gameId,
+        store: 'steam',
+        priceCurrent: 1,
+        priceRegular: 2,
+        discountPercent: 50,
+        currency: 'JPY',
+        snapshotDate: today,
+      },
+    ]);
+    expect(backfill).toEqual({ inserted: 0, skipped: 1 });
+
+    const after = testDb.select().from(schema.priceSnapshots).all();
+    expect(after).toEqual(before);
+  });
+
+  it('keeps same-day rows for different stores separate', () => {
+    const gameId = seedGame(testDb, { steamAppId: 620, title: 'Portal 2' });
+    insertPriceSnapshot({
+      gameId,
+      store: 'steam',
+      priceCurrent: 4.99,
+      priceRegular: 9.99,
+      discountPercent: 50,
+      currency: 'USD',
+      url: 'https://store.example/steam',
+      isHistoricalLow: true,
+      historicalLowPrice: 4.99,
+      dealScore: 80,
+    });
+    insertPriceSnapshot({
+      gameId,
+      store: 'gog',
+      priceCurrent: 7.49,
+      priceRegular: 9.99,
+      discountPercent: 25,
+      currency: 'EUR',
+      url: 'https://store.example/gog',
+      isHistoricalLow: false,
+      historicalLowPrice: 6.99,
+      dealScore: 55,
+    });
+
+    const rows = testDb.select().from(schema.priceSnapshots).all();
+    expect(rows).toHaveLength(2);
+    const steam = rows.find((row) => row.store === 'steam');
+    const gog = rows.find((row) => row.store === 'gog');
+    expect(steam?.priceCurrent).toBe(4.99);
+    expect(steam?.priceRegular).toBe(9.99);
+    expect(steam?.discountPercent).toBe(50);
+    expect(steam?.currency).toBe('USD');
+    expect(steam?.url).toBe('https://store.example/steam');
+    expect(steam?.isHistoricalLow).toBe(true);
+    expect(steam?.historicalLowPrice).toBe(4.99);
+    expect(steam?.dealScore).toBe(80);
+    expect(gog?.priceCurrent).toBe(7.49);
+    expect(gog?.priceRegular).toBe(9.99);
+    expect(gog?.discountPercent).toBe(25);
+    expect(gog?.currency).toBe('EUR');
+    expect(gog?.url).toBe('https://store.example/gog');
+    expect(gog?.isHistoricalLow).toBe(false);
+    expect(gog?.historicalLowPrice).toBe(6.99);
+    expect(gog?.dealScore).toBe(55);
   });
 });
 
