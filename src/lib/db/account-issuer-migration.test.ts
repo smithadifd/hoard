@@ -252,6 +252,18 @@ function markEarlierMigrations(db: BetterSqlite3.Database): void {
     if (entry.tag === TAG) break;
     insert.run(entry.tag, 1);
   }
+  // Account-only fixtures preapply the unrelated release repair using shipped SQL.
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'games'").get()) {
+    const gamesDdl = readFileSync(join(ROOT, 'drizzle', `${journal.entries[0].tag}.sql`), 'utf8')
+      .split('--> statement-breakpoint')
+      .find((statement) => statement.includes('CREATE TABLE `games`'));
+    if (!gamesDdl) throw new Error('Initial migration is missing the games table');
+    db.exec(gamesDdl);
+  }
+  if (!db.prepare("SELECT 1 FROM pragma_table_xinfo('games') WHERE name = 'is_released'").get()) {
+    db.exec(readFileSync(join(ROOT, 'drizzle', '0020_release_status.sql'), 'utf8'));
+  }
+  insert.run('0020_release_status', 1);
 }
 
 function tagCount(db: BetterSqlite3.Database): number {
