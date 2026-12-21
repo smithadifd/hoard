@@ -2919,7 +2919,7 @@ describe('getAutoAlertCandidates', () => {
     expect(candidates.map((c) => c.title).sort()).toEqual(['Above Threshold', 'Free Game']);
   });
 
-  it('(c) excludes games that already have a price_alerts row (NOT EXISTS guard)', () => {
+  it('(c) excludes games that have an active price alert', () => {
     const withAlert = seedCandidate({ title: 'Has Manual Alert', steamAppId: 1 });
     seedPriceAlert(testDb, withAlert, { userId: 'default' });
     seedCandidate({ title: 'No Alert', steamAppId: 2 });
@@ -2937,6 +2937,29 @@ describe('getAutoAlertCandidates', () => {
 
     const candidates = getAutoAlertCandidates('default', 50);
     expect(candidates.map((c) => c.title)).toEqual(['Shared Game']);
+  });
+
+  it('is a candidate again after unwatch deactivates its alert', () => {
+    const gameId = seedCandidate({
+      title: 'Unwatched Deal',
+      steamAppId: 11,
+      dealScore: 80,
+    });
+    // Wishlisted, released, at its low, deal score over the minimum.
+    expect(getAutoAlertCandidates('default', 50).map((c) => c.title)).toEqual(['Unwatched Deal']);
+
+    testDb
+      .update(schema.userGames)
+      .set({ isWatchlisted: true })
+      .where(eq(schema.userGames.gameId, gameId))
+      .run();
+    seedPriceAlert(testDb, gameId, { userId: 'default', isActive: true });
+    expect(getAutoAlertCandidates('default', 50)).toEqual([]);
+
+    // Real unwatch path: updateUserGame → setPriceAlertActive(gameId, userId, false).
+    expect(updateUserGame(gameId, { isWatchlisted: false }, 'default')).toBe(true);
+    expect(getPriceAlertForGame(gameId, 'default')?.isActive).toBe(false);
+    expect(getAutoAlertCandidates('default', 50).map((c) => c.title)).toEqual(['Unwatched Deal']);
   });
 
   it('(d) treats auto_alert_disabled = NULL as enabled', () => {
