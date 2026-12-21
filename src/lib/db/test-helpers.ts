@@ -120,7 +120,8 @@ const SCHEMA_SQL = `
     historical_low_price REAL,
     deal_score INTEGER,
     snapshot_date TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    observed_at TEXT
   );
 
   CREATE UNIQUE INDEX IF NOT EXISTS ps_game_store_snapshot_idx
@@ -373,6 +374,8 @@ export function seedPriceSnapshot(
       historicalLowPrice: overrides.historicalLowPrice,
       dealScore: overrides.dealScore,
       snapshotDate: overrides.snapshotDate ?? new Date().toISOString().split('T')[0],
+      observedAt: overrides.observedAt,
+      createdAt: overrides.createdAt,
     })
     .returning({ id: schema.priceSnapshots.id })
     .get();

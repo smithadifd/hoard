@@ -633,6 +633,38 @@ describe('checkPriceAlerts', () => {
     expect(result.stats.succeeded).toBe(1);
   });
 
+  it('does not re-fire when lastNotifiedAt equals the already-notified snapshot', async () => {
+    const at = '2026-12-20T18:00:00.000Z';
+    mockGetAlerts.mockReturnValue([
+      makeAlert({
+        currentPrice: 12,
+        regularPrice: 19.99,
+        discountPercent: 40,
+        targetPrice: null,
+        notifyOnThreshold: false,
+        notifyOnAllTimeLow: true,
+        isHistoricalLow: true,
+        historicalLowPrice: 9.99,
+        prevHistoricalLowPrice: 20,
+        lastNotifiedAt: at,
+        latestSnapshotAt: at,
+        snapshotCount: 4,
+        store: 'gog',
+      }),
+    ]);
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+
+    const result = await checkPriceAlerts();
+
+    expect(mockDiscord.sendPriceAlert).not.toHaveBeenCalled();
+    expect(mockDiscord.sendAtlDigest).toHaveBeenCalledTimes(1);
+    expect(mockDiscord.sendAtlDigest).toHaveBeenCalledWith([
+      expect.objectContaining({ title: 'Test Game', currentPrice: 12 }),
+    ], 'still');
+    expect(result.stats.succeeded).toBe(1);
+  });
+
   it('still fires a genuine new ATL recorded after the last notification', async () => {
     // Complement to the regression above: when the latest snapshot was recorded *after*
     // the last notification (a real new low landed this run), the bypass must still fire

@@ -164,6 +164,10 @@ export const priceSnapshots = sqliteTable('price_snapshots', {
   dealScore: integer('deal_score'), // Computed deal score (0-100) for SQL sorting
   snapshotDate: text('snapshot_date').notNull(), // ISO date
   createdAt: text('created_at').notNull().default(sql`(datetime('now'))`),
+  // Live observation time (ISO). NULL on history backfill and on rows that
+  // predate this column; the latest-price rule sorts those after any stamp.
+  // No default: a backfill insert must not inherit a clock time.
+  observedAt: text('observed_at'),
 }, (table) => ({
   gameSnapshotIdx: index('ps_game_snapshot_idx').on(table.gameId, table.snapshotDate),
   gameStoreSnapshotIdx: uniqueIndex('ps_game_store_snapshot_idx')

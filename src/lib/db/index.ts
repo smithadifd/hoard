@@ -308,7 +308,8 @@ export function ensureSchema(sqlite: BetterSqlite3.Database) {
       historical_low_price REAL,
       deal_score INTEGER,
       snapshot_date TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      observed_at TEXT
     );
 
     CREATE TABLE IF NOT EXISTS playtime_snapshots (
@@ -384,6 +385,15 @@ export function ensureSchema(sqlite: BetterSqlite3.Database) {
   // Schema migrations for existing databases
   try {
     sqlite.exec(`ALTER TABLE price_snapshots ADD COLUMN deal_score INTEGER`);
+  } catch {
+    // Column already exists — safe to ignore
+  }
+
+  try {
+    // Migration 0021. Fresh boots already have the column from CREATE TABLE;
+    // a dev DB created before that migration does not. Nullable, no default,
+    // so existing rows stay NULL.
+    sqlite.exec(`ALTER TABLE price_snapshots ADD COLUMN observed_at TEXT`);
   } catch {
     // Column already exists — safe to ignore
   }
