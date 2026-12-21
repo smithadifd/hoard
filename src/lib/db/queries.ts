@@ -51,6 +51,7 @@ import {
 // Re-exported so existing server callers can keep importing from '@/lib/db/queries'.
 export { STEAM_PLAYTIME_GIVE_UP_MISSES };
 import { calculateValueReceived, type ValueReceivedTier } from '@/lib/scoring/valueReceived';
+import { hoursToMeetValueTarget } from '@/lib/scoring/valueTargetHours';
 import type { DealOutcomeInput } from '@/lib/scoring/dealOutcomes';
 import { buildDphTargetSql } from '@/lib/scoring/reviewTierLadder';
 import type { ScoringWeights, ScoringThresholds } from '@/lib/scoring/types';
@@ -1532,20 +1533,35 @@ function applySnapshotToGame(
   game.storeUrl = snapshot.url ?? undefined;
   game.priceLastUpdated = snapshot.snapshotDate;
 
-  if (snapshot.priceCurrent > 0) {
+  const offerIsPriced = snapshot.priceCurrent > 0;
+  if (!game.isOwned || offerIsPriced) {
     const { weights, thresholds } = getScoringConfig();
-    const score = calculateDealScore({
-      currentPrice: snapshot.priceCurrent,
-      regularPrice: snapshot.priceRegular,
-      historicalLow: snapshot.historicalLowPrice ?? snapshot.priceCurrent,
-      reviewPercent: scoreInputs.reviewScore,
-      hltbMainHours: getEffectivePlaytimeHours({ ...scoreInputs, isReleased: game.isReleased ?? null }),
-      personalInterest: scoreInputs.personalInterest ?? 3,
-    }, weights, thresholds);
-    game.dealScore = score.overall;
-    game.dealRating = score.rating;
-    game.dealSummary = score.summary;
-    game.dollarsPerHour = score.dollarsPerHour ?? undefined;
+    if (!game.isOwned) {
+      const target = hoursToMeetValueTarget({
+        currentPrice: snapshot.priceCurrent,
+        reviewPercent: scoreInputs.reviewScore,
+        thresholds,
+      });
+      game.valueTargetState = target.state;
+      if (target.state === 'hours' && target.hours != null && target.hourlyTarget != null) {
+        game.valueTargetHours = target.hours;
+        game.valueTargetHourlyRate = target.hourlyTarget;
+      }
+    }
+    if (offerIsPriced) {
+      const score = calculateDealScore({
+        currentPrice: snapshot.priceCurrent,
+        regularPrice: snapshot.priceRegular,
+        historicalLow: snapshot.historicalLowPrice ?? snapshot.priceCurrent,
+        reviewPercent: scoreInputs.reviewScore,
+        hltbMainHours: getEffectivePlaytimeHours({ ...scoreInputs, isReleased: game.isReleased ?? null }),
+        personalInterest: scoreInputs.personalInterest ?? 3,
+      }, weights, thresholds);
+      game.dealScore = score.overall;
+      game.dealRating = score.rating;
+      game.dealSummary = score.summary;
+      game.dollarsPerHour = score.dollarsPerHour ?? undefined;
+    }
   }
 }
 

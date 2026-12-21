@@ -55,7 +55,7 @@ Each source covers a different axis:
 
 - **Steam** owns library, wishlist, playtime, and review data. You're already bought into Steam; there's no better source for what you own and how much you've played it.
 - **ITAD** (IsThereAnyDeal) aggregates prices from 30+ stores and maintains historical lows. No single store API covers this breadth.
-- **HowLongToBeat** provides community-averaged play-time estimates. Without this, the $/hour score doesn't exist.
+- **HowLongToBeat** provides community-averaged play-time estimates. Without an estimate (from HowLongToBeat, or the Steam reviewer median when that is the chosen basis), the $/hour **score** does not exist and stays neutral. A buyer can still see how long they would need to play for the current price to meet their target; that line is not a substitute for the estimate.
 
 Three external dependencies means three failure modes, and none of them are within Hoard's control. The architecture isolates failures at the sync level — each source has its own sync job, its own error handling, and writes independently to the DB. A Steam outage doesn't affect price data; an HLTB outage doesn't affect your library. The UI degrades gracefully when data is missing rather than breaking.
 

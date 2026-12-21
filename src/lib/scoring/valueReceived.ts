@@ -211,6 +211,9 @@ export function calculateValueReceived(
 
   // Break-even hours are informational and defined whenever a price is set,
   // independent of playtime (the hours you'd need to "earn out" what you paid).
+  // Price paid, on a game you own. The pre-purchase condition — hours the
+  // current offer needs at the buyer's $/hr target — is hoursToMeetValueTarget.
+  // That figure is never written here and is never the deal score's estimate.
   const tierThreshold = getMaxDollarsPerHour(input.reviewPercent, thresholds);
   const hoursToBreakEven = hasPrice ? round1((input.pricePaid as number) / tierThreshold) : null;
 

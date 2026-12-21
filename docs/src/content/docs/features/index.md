@@ -25,7 +25,7 @@ Every game card links to its detail page at `/games/[id]`, where you can see the
 
 Your Steam wishlist, sorted by [deal score](/architecture/scoring-engine/) (highest first) by default. The page filters out unreleased games and games with incomplete price/review data by default — the subtitle shows a count of what's hidden and links to toggle it back in. A separate link points to `/releases` for the unreleased games.
 
-Filter and sort controls are the same `GameListFilters` component as the library. Like the library, the grid is infinite-scrolling.
+Filter and sort controls are the same `GameListFilters` component as the library. Like the library, the grid is infinite-scrolling. A priced card also shows how many hours of play would meet your $/hr target at the current price, even when neither HowLongToBeat nor a Steam reviewer median is available. That figure is a condition on your play, not a predicted length; the game's detail page shows the same sentence. The deal score's value component still stays neutral when the length is unknown.
 
 ## Releases (`/releases`)
 

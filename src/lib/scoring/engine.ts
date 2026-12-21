@@ -165,7 +165,7 @@ function calculateValueScore(
   reviewPercent: number | null,
   thresholds: ScoringThresholds
 ): number {
-  if (!hltbHours || hltbHours <= 0) return 50; // Unknown = neutral
+  if (!hltbHours || hltbHours <= 0) return 50; // Unknown = neutral. Never substitute pre-purchase value-target hours.
   if (price <= 0) return 100; // Free game = perfect value
 
   const dollarsPerHour = price / hltbHours;
