@@ -11,16 +11,23 @@ import { Sparkles, Loader2, Check, Pencil, X } from 'lucide-react';
  * Honesty tenet: the estimate is only ever a suggestion. It becomes the recorded
  * pricePaid solely on an explicit Confirm/Update; "Not now" dismisses it for good
  * without writing a price. Rides PATCH /api/games/:id (already demo-blocked).
+ *
+ * The optional "Date bought" field is prefilled with the date the purchase was
+ * detected; whatever it holds on Confirm/Update is saved as the purchase date
+ * (empty = unknown).
  */
 interface PricePaidSuggestionPromptProps {
   gameId: number;
   suggested: number;
+  /** Detected purchase date (YYYY-MM-DD) used to prefill the date field. */
+  suggestedDate?: string;
 }
 
-export function PricePaidSuggestionPrompt({ gameId, suggested }: PricePaidSuggestionPromptProps) {
+export function PricePaidSuggestionPrompt({ gameId, suggested, suggestedDate }: PricePaidSuggestionPromptProps) {
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
+  const [date, setDate] = useState(suggestedDate ?? '');
   const inputRef = useRef<HTMLInputElement>(null);
 
   const patch = async (body: Record<string, unknown>) => {
@@ -42,7 +49,8 @@ export function PricePaidSuggestionPrompt({ gameId, suggested }: PricePaidSugges
     }
   };
 
-  const confirm = (value: number) => patch({ pricePaid: value });
+  // Empty date field = unknown.
+  const confirm = (value: number) => patch({ pricePaid: value, purchasedAt: date || null });
   const dismiss = () => patch({ dismissPriceSuggestion: true });
 
   const handleUpdate = () => {
@@ -62,6 +70,18 @@ export function PricePaidSuggestionPrompt({ gameId, suggested }: PricePaidSugges
         Estimated from the last price we tracked before this game entered your library — it&apos;s only a guess.
         Confirm or correct it to unlock your realized $/hr. Assumed USD.
       </p>
+
+      <label className="flex items-center gap-2 text-sm text-muted-foreground">
+        Date bought
+        <input
+          type="date"
+          aria-label="Date bought"
+          value={date}
+          onChange={(e) => setDate(e.target.value)}
+          disabled={busy}
+          className="flex-1 px-2 py-1.5 rounded-md bg-background border border-input text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+        />
+      </label>
 
       {editing ? (
         <div className="space-y-2">

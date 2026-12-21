@@ -79,9 +79,9 @@ export default async function DealOutcomesPage() {
             <Info className="h-4 w-4 shrink-0 mt-0.5 text-deal-okay" />
             <p>
               <span className="font-semibold text-foreground">Store, discount, and deal-score breakdowns are approximate.</span>{' '}
-              Hoard has no true purchase date, so purchase-time context is inferred from the price on
-              record when you saved what you paid — it can be off for a price entered well after you
-              bought the game. The per-game verdict and played-it-through rate compare realized vs{' '}
+              Purchase-time context comes from the price on record on the date you bought the game,
+              which uses only the purchase dates you&apos;ve confirmed — a game with no purchase date
+              is left unmatched rather than guessed. The per-game verdict and played-it-through rate compare realized vs{' '}
               predicted $/hour and don&apos;t depend on this, so they stay exact. Games with no matching price
               on record are shown as <span className="font-medium">Unknown</span>.
             </p>

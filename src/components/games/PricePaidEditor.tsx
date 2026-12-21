@@ -7,28 +7,38 @@ import { DollarSign, Loader2, Check, Pencil, X } from 'lucide-react';
  * PricePaidEditor - Inline editor for what the user paid for an owned game.
  * Optional; recording a price unlocks the realized-$/hr money lens on the
  * Value Received card. Rides PATCH /api/games/:id (already demo-blocked).
+ *
+ * "Date bought" sits beside the price: optional and editable (gifts and free
+ * claims look like purchases too). It is prefilled with the confirmed date, or
+ * else the date the library sync detected the purchase; an empty field saves as
+ * unknown. Only a saved date becomes the purchase date.
  */
 interface PricePaidEditorProps {
   gameId: number;
   pricePaid?: number;
+  /** Confirmed purchase date (YYYY-MM-DD). */
+  purchasedAt?: string;
+  /** Detected purchase date (YYYY-MM-DD) used to prefill the field. */
+  purchasedAtSuggested?: string;
 }
 
-export function PricePaidEditor({ gameId, pricePaid }: PricePaidEditorProps) {
+export function PricePaidEditor({ gameId, pricePaid, purchasedAt, purchasedAtSuggested }: PricePaidEditorProps) {
   const [isEditing, setIsEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const dateRef = useRef<HTMLInputElement>(null);
 
   const hasPrice = pricePaid !== undefined && pricePaid > 0;
 
-  const save = async (value: number | null) => {
+  const save = async (body: { pricePaid: number | null; purchasedAt?: string | null }) => {
     setSaving(true);
     setSaved(false);
     try {
       const resp = await fetch(`/api/games/${gameId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pricePaid: value }),
+        body: JSON.stringify(body),
       });
       if (resp.ok) {
         setSaved(true);
@@ -45,7 +55,9 @@ export function PricePaidEditor({ gameId, pricePaid }: PricePaidEditorProps) {
     const raw = inputRef.current?.value;
     const value = raw ? parseFloat(raw) : null;
     if (value !== null && (Number.isNaN(value) || value < 0)) return;
-    save(value);
+    // Empty date field = unknown.
+    const date = dateRef.current?.value || null;
+    save({ pricePaid: value, purchasedAt: date });
   };
 
   if (!isEditing) {
@@ -71,6 +83,9 @@ export function PricePaidEditor({ gameId, pricePaid }: PricePaidEditorProps) {
           </div>
         ) : (
           <p className="text-xs text-muted-foreground">Optional — unlocks realized $/hr. Assumed USD.</p>
+        )}
+        {purchasedAt && (
+          <p className="text-xs text-muted-foreground">Bought {purchasedAt}</p>
         )}
       </div>
     );
@@ -106,7 +121,17 @@ export function PricePaidEditor({ gameId, pricePaid }: PricePaidEditorProps) {
           className="flex-1 px-2 py-1.5 rounded-md bg-background border border-input text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
         />
       </div>
-      <p className="text-xs text-muted-foreground">Optional — unlocks realized $/hr. Assumed USD.</p>
+      <label className="flex items-center gap-2 text-sm text-muted-foreground">
+        Date bought
+        <input
+          ref={dateRef}
+          type="date"
+          aria-label="Date bought"
+          defaultValue={purchasedAt ?? purchasedAtSuggested ?? ''}
+          className="flex-1 px-2 py-1.5 rounded-md bg-background border border-input text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+        />
+      </label>
+      <p className="text-xs text-muted-foreground">Optional — unlocks realized $/hr. Assumed USD. Leave the date empty if you don&apos;t know it.</p>
 
       <div className="flex items-center gap-2">
         <button
@@ -119,7 +144,7 @@ export function PricePaidEditor({ gameId, pricePaid }: PricePaidEditorProps) {
         </button>
         {hasPrice && (
           <button
-            onClick={() => save(null)}
+            onClick={() => save({ pricePaid: null })}
             disabled={saving}
             className="flex items-center justify-center px-3 py-2 rounded-md bg-secondary text-sm text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors disabled:opacity-50 min-h-[44px]"
             title="Clear what you paid"
