@@ -6,7 +6,7 @@
  */
 
 import type { SyncStats } from './types';
-import { getRecentSyncStats, getSyncLogsSince, getSetting, setSetting, getFirstUserId } from '../db/queries';
+import { getRecentSyncStats, getSyncLogsSince, getSetting, setSetting, getSteamPlaytimeUserIds } from '../db/queries';
 import { getDiscordClient } from '../discord/client';
 import { emitNotification } from '../notifications/dispatch';
 
@@ -144,8 +144,9 @@ export async function sendWeeklyHealthSummary(): Promise<void> {
   for (const source of sources) {
     const logs = getSyncLogsSince(source, sinceDate);
     if (source === 'steam_playtime') {
-      const coverage = getSteamPlaytimeHealth(getFirstUserId());
-      if (coverage.warning) allHealthy = false;
+      const userId = getSteamPlaytimeUserIds()[0];
+      const coverage = userId ? getSteamPlaytimeHealth(userId) : null;
+      if (coverage?.warning) allHealthy = false;
       const totalAttempted = logs.reduce((sum, log) => sum + (log.itemsAttempted ?? 0), 0);
       const totalSamples = logs.reduce((sum, log) => sum + (log.itemsProcessed ?? 0), 0);
       const totalFailed = logs.reduce((sum, log) => sum + (log.itemsFailed ?? 0), 0);
@@ -154,10 +155,12 @@ export async function sendWeeklyHealthSummary(): Promise<void> {
       fields.push({
         name: source,
         value: [
-          `Sampling: ${coverage.state}; ${totalSamples} usable samples / ${totalAttempted} attempts; ${totalFailed} fetch failures`,
-          ...coverage.collections.map(collection => `${collection.collection}: ${collection.covered}/${collection.eligible} covered, ${collection.pending} pending, ${collection.smallSamples} small, ${collection.fetchFailures} fetch failures`),
-          `Last real sample: ${coverage.lastSampleAt ?? 'unknown'}`,
-          ...(coverage.warning ? [coverage.warning.message, coverage.warning.nextStep] : []),
+          `Sampling: ${coverage?.state ?? 'unknown'}; ${totalSamples} usable samples / ${totalAttempted} attempts; ${totalFailed} fetch failures`,
+          ...(coverage ? [
+            ...coverage.collections.map(collection => `${collection.collection}: ${collection.covered}/${collection.eligible} covered, ${collection.pending} pending, ${collection.smallSamples} small, ${collection.fetchFailures} fetch failures`),
+            `Last real sample: ${coverage.lastSampleAt ?? 'unknown'}`,
+            ...(coverage.warning ? [coverage.warning.message, coverage.warning.nextStep] : []),
+          ] : []),
         ].join(' | '),
         inline: false,
       });

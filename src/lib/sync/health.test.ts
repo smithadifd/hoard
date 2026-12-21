@@ -6,6 +6,7 @@ vi.mock('../db/queries', () => ({
   getSetting: vi.fn(),
   setSetting: vi.fn(),
   getFirstUserId: () => 'default',
+  getSteamPlaytimeUserIds: () => ['default'],
 }));
 
 vi.mock('../discord/client', () => ({

@@ -2928,9 +2928,7 @@ export function getSteamPlaytimeCoverageRows(userId: string) {
     isWishlisted: userGames.isWishlisted,
     isWatchlisted: userGames.isWatchlisted,
     wishlistRemovedAt: userGames.wishlistRemovedAt,
-    isIgnored: userGames.isIgnored,
-    completionStatus: userGames.completionStatus,
-    backlogState: userGames.backlogState,
+    isBacklog: sql<boolean>`(${and(...buildGameFilterConditions({ view: 'library', playtimeStatus: 'backlog' }, userId))})`.mapWith(Boolean),
     observation: settings.value,
   }).from(games)
     .innerJoin(userGames, eq(games.id, userGames.gameId))

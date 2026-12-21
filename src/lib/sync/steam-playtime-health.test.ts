@@ -20,7 +20,8 @@ vi.mock('../steam/client', () => ({
 vi.mock('@/lib/auth-helpers', () => ({ requireUserIdFromRequest: vi.fn() }));
 
 import { requireUserIdFromRequest } from '../auth-helpers';
-import { getSetting, setSetting, updateGameSteamPlaytime, recordSteamPlaytimeFailure, createSyncLog, completeSyncLog } from '../db/queries';
+import { countGames, getSetting, setSetting, updateGameSteamPlaytime, recordSteamPlaytimeFailure, createSyncLog, completeSyncLog } from '../db/queries';
+import * as queries from '../db/queries';
 import { registerTask, runTaskNow } from '../scheduler';
 import { skipWhileDraining } from '../scheduler/skip-while-draining';
 import { syncSteamPlaytime } from './steam-playtime';
@@ -88,6 +89,15 @@ describe('Steam reviewer-hour coverage', () => {
     for (const collection of health.collections.slice(1)) expect(collection).toMatchObject({ eligible: 1, covered: 1 });
     expect(health.lastSampleAt).toBe(NOW.toISOString());
     expect(getSteamPlaytimeHealth('bob').collections[0]).toMatchObject({ eligible: 1, covered: 1, pending: 0 });
+  });
+
+  it('matches smart-backlog collection membership for heavily and barely played games', () => {
+    game(1, { hltbMain: 10 }, { isOwned: true, playtimeMinutes: 6000 });
+    expect(countGames({ view: 'library', playtimeStatus: 'backlog' }, 'alice')).toBe(0);
+    expect(getSteamPlaytimeHealth('alice').collections[2].eligible).toBe(0);
+    game(2, { hltbMain: 10 }, { isOwned: true, playtimeMinutes: 30 });
+    expect(countGames({ view: 'library', playtimeStatus: 'backlog' }, 'alice')).toBe(1);
+    expect(getSteamPlaytimeHealth('alice').collections[2].eligible).toBe(1);
   });
 
   it('keeps unknown history unknown, small titles quiet, and idle queues quiet', async () => {
@@ -175,6 +185,26 @@ describe('Steam reviewer-hour coverage', () => {
     expect(getSteamPlaytimeHealth('alice').collections[0].covered).toBe(1);
   });
 
+  it('serializes sampler and independent monitor delivery for the same recipient', async () => {
+    game(1);
+    vi.spyOn(queries, 'getNotificationPreferences').mockReturnValue({ ...DEFAULT_PREFERENCES, categories: { ...DEFAULT_PREFERENCES.categories, system: { inApp: true, discord: true } } });
+    const { promise: delivery, resolve: finish } = Promise.withResolvers<boolean>();
+    const send = vi.fn(() => delivery);
+    vi.spyOn(discordClient, 'getDiscordClient').mockReturnValue({ sendOperationalAlert: send } as unknown as DiscordClient);
+    registerTask('steam-playtime', '30 2 * * *', skipWhileDraining(() => false, 'steam-playtime', () => syncSteamPlaytime()));
+    registerTask('steam-playtime-health', '0 * * * *', checkSteamPlaytimeHealth);
+    const sampler = runTaskNow('steam-playtime');
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    const monitor = runTaskNow('steam-playtime-health');
+    await vi.advanceTimersByTimeAsync(0);
+    finish(true);
+    await Promise.all([sampler, monitor]);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(notices()).toMatchObject([{ userId: 'alice', title: 'Steam playtime sampling needs attention' }]);
+    expect(notices()).toHaveLength(1);
+    expect(getSetting('sync_health_alerted_at:steam_playtime_coverage:alice')).not.toBeNull();
+  });
+
   it('retries undelivered warnings without starting cooldown, and respects system routing and demo restrictions', async () => {
     game(1, { steamPlaytimeMedian: 5, steamPlaytimeSampleSize: 20, steamPlaytimeMissCount: 2 });
     const create = vi.spyOn(notificationCreation, 'createNotification').mockReturnValue(null);
@@ -220,6 +250,18 @@ describe('Steam reviewer-hour coverage', () => {
     const publicBody = await (await publicHealthGet()).json();
     expect(publicBody.checks).not.toHaveProperty('collections');
     expect(JSON.stringify(publicBody)).not.toContain('eligible');
+  });
+
+  it('sends weekly run statistics before any user has been set up', async () => {
+    db.delete(schema.user).run();
+    completeSyncLog(createSyncLog('steam_playtime'), 'partial', 0, undefined, 1, 1, 1);
+    const send = vi.fn().mockResolvedValue(false);
+    vi.spyOn(discordClient, 'getDiscordClient').mockReturnValue({ sendOperationalAlert: send } as unknown as DiscordClient);
+    await sendWeeklyHealthSummary();
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ fields: expect.arrayContaining([
+      expect.objectContaining({ name: 'steam_playtime', value: 'Sampling: unknown; 0 usable samples / 1 attempts; 1 fetch failures' }),
+      expect.objectContaining({ name: 'steam_library' }),
+    ]) }));
   });
 
   it('makes the weekly summary show standing coverage warnings even without a run, rather than reporting healthy availability as useful yield', async () => {

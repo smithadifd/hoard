@@ -57,8 +57,7 @@ export function getSteamPlaytimeHealth(userId: string, now: Date = new Date()): 
     const membership = [
       game.isWishlisted && !game.wishlistRemovedAt,
       game.isOwned,
-      game.isOwned && !game.isIgnored && ['unplayed', 'playing'].includes(game.completionStatus) &&
-        game.backlogState !== 'dropped' && game.backlogState !== 'snoozed',
+      game.isBacklog,
       game.isWatchlisted,
     ];
     collections.forEach((collection, index) => {
@@ -96,6 +95,40 @@ export function getSteamPlaytimeHealth(userId: string, now: Date = new Date()): 
   return { state, collections, lastSampleAt, warning };
 }
 
+const warningDeliveries = new Map<string, Promise<void>>();
+
+/** Serialize the cooldown check, delivery and delivery-dependent stamp per recipient. */
+async function deliverPlaytimeWarning(userId: string, warning: NonNullable<SteamPlaytimeHealth['warning']>): Promise<void> {
+  const previous = warningDeliveries.get(userId) ?? Promise.resolve();
+  const deliver = async () => {
+    const key = `sync_health_alerted_at:steam_playtime_coverage:${userId}`;
+    const stamp = getSetting(key);
+    if (stamp && Date.now() - Date.parse(stamp) < ALERT_COOLDOWN_MS) return;
+    const discord = getDiscordClient();
+    const delivery = await emitNotification({
+      category: 'system', userId,
+      inApp: {
+        title: 'Steam playtime sampling needs attention',
+        body: `${warning.message} ${warning.nextStep}`,
+        link: '/settings/system',
+      },
+      discord: () => discord.sendOperationalAlert({
+        title: 'Steam playtime sampling needs attention',
+        description: `${warning.message} ${warning.nextStep}`,
+        color: 0xf59e0b,
+      }),
+    });
+    if (delivery.inAppDelivered || delivery.discordDelivered) setSetting(key, new Date().toISOString());
+  };
+  const pending = previous.then(deliver, deliver);
+  warningDeliveries.set(userId, pending);
+  try {
+    await pending;
+  } finally {
+    if (warningDeliveries.get(userId) === pending) warningDeliveries.delete(userId);
+  }
+}
+
 /** Independent of sampling: a stopped sampler cannot suppress its own warning. */
 export async function checkSteamPlaytimeHealth(): Promise<void> {
   if (process.env.DEMO_MODE === 'true') return;
@@ -112,24 +145,7 @@ export async function checkSteamPlaytimeHealth(): Promise<void> {
     if (schedule && !schedule.missedAt && Date.now() > Date.parse(schedule.expectedAt) + PLAYTIME_SCHEDULE_GRACE_MS && wishlist.due > 0) {
       setSetting(PLAYTIME_SCHEDULE_KEY, JSON.stringify({ ...schedule, missedAt: schedule.expectedAt }));
     }
-    const key = `sync_health_alerted_at:steam_playtime_coverage:${userId}`;
-    const stamp = getSetting(key);
-    if (stamp && Date.now() - Date.parse(stamp) < ALERT_COOLDOWN_MS) continue;
-    const discord = getDiscordClient();
-    const delivery = await emitNotification({
-      category: 'system', userId,
-      inApp: {
-        title: 'Steam playtime sampling needs attention',
-        body: `${health.warning.message} ${health.warning.nextStep}`,
-        link: '/settings/system',
-      },
-      discord: () => discord.sendOperationalAlert({
-        title: 'Steam playtime sampling needs attention',
-        description: `${health.warning!.message} ${health.warning!.nextStep}`,
-        color: 0xf59e0b,
-      }),
-    });
-    if (delivery.inAppDelivered || delivery.discordDelivered) setSetting(key, new Date().toISOString());
+    await deliverPlaytimeWarning(userId, health.warning);
   }
   if (!hasScheduledWork && !hasWarning) {
     const expectedAt = getTaskStatus().find(task => task.name === 'steam-playtime')?.nextRun?.toISOString();
