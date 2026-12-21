@@ -100,6 +100,14 @@ export const SYNC_SOURCES: SyncSourceDef[] = [
     manualRunType: 'reviews',
   },
   {
+    key: 'steam_playtime',
+    label: 'Steam Playtime',
+    description: 'Reviewer-hour coverage and nightly wishlist sampling',
+    service: 'steam',
+    taskName: 'steam-playtime',
+    supportsManualRun: false,
+  },
+  {
     key: 'metadata_refresh',
     label: 'Steam Metadata',
     description: 'Nightly Steam store metadata refresh (EA flag, release dates, etc.)',

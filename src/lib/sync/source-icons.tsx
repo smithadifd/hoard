@@ -31,6 +31,7 @@ export const SOURCE_ICONS: Record<string, LucideIcon> = {
   'price-history-prime': Zap,
   hltb: Clock,
   reviews: Star,
+  steam_playtime: Clock,
   metadata_refresh: RefreshCw,
   release_check: Rocket,
   alert_check: Bell,

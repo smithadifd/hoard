@@ -5,12 +5,19 @@ vi.mock('../db/queries', () => ({
   getSyncLogsSince: vi.fn(),
   getSetting: vi.fn(),
   setSetting: vi.fn(),
+  getFirstUserId: () => 'default',
 }));
 
 vi.mock('../discord/client', () => ({
   getDiscordClient: vi.fn(),
 }));
 
+vi.mock('../notifications/create', () => ({
+  createNotification: vi.fn().mockReturnValue(null),
+}));
+vi.mock('./steam-playtime-health', () => ({
+  getSteamPlaytimeHealth: () => ({ state: 'unknown', collections: [], lastSampleAt: null, warning: null }),
+}));
 import { evaluateSyncHealth, sendWeeklyHealthSummary } from './health';
 import { getRecentSyncStats, getSyncLogsSince, getSetting, setSetting } from '../db/queries';
 import { getDiscordClient } from '../discord/client';

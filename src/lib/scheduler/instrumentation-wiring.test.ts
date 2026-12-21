@@ -13,6 +13,10 @@ const isDraining = vi.fn().mockReturnValue(false);
 
 vi.mock('@/lib/sync/health', () => ({ evaluateSyncHealth: (...a: unknown[]) => evaluateSyncHealth(...a) }));
 vi.mock('@/lib/sync/hltb', () => ({ syncHltb: () => syncHltb() }));
+vi.mock('@/lib/sync/steam-playtime-health', () => ({
+  checkSteamPlaytimeHealth: vi.fn(),
+  initializeSteamPlaytimeSchedule: vi.fn(),
+}));
 vi.mock('@/lib/sync/drain', () => ({ isDraining: () => isDraining() }));
 vi.mock('@/lib/config', () => ({
   getEffectiveConfig: () => ({
