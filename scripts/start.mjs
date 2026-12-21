@@ -22,6 +22,48 @@ const MIGRATIONS_DIR = join(ROOT, 'drizzle');
 const DEMO_MODE = process.env.DEMO_MODE === 'true';
 const DEMO_SEED_PATH = join(ROOT, 'data', 'demo', 'demo-seed.db');
 
+const RELEASE_STATUS_MIGRATION_TAG = '0020_release_status';
+
+/**
+ * Inspect and alter under the same write lock, then journal in that transaction.
+ * A stopped or failed attempt rolls back both; another starter must reread the
+ * journal after acquiring the lock rather than trust its earlier applied set.
+ */
+function migrateReleaseStatus(db, sqlContent) {
+  return db.transaction(() => {
+    const alreadyApplied = db
+      .prepare('SELECT 1 FROM __drizzle_migrations WHERE hash = ? LIMIT 1')
+      .get(RELEASE_STATUS_MIGRATION_TAG) !== undefined;
+    const columns = db.prepare('PRAGMA table_xinfo(games)').all();
+    if (columns.length === 0) throw new Error('Missing games table for release-status migration');
+    let column = columns.find((candidate) => candidate.name.toLowerCase() === 'is_released');
+    if (!column) {
+      if (alreadyApplied) {
+        throw new Error('Applied release-status migration is missing games.is_released');
+      }
+      db.exec(sqlContent);
+      column = db.prepare('PRAGMA table_xinfo(games)').all()
+        .find((candidate) => candidate.name.toLowerCase() === 'is_released');
+    }
+    if (
+      !column ||
+      column.type.toUpperCase() !== 'INTEGER' ||
+      column.notnull !== 0 ||
+      (column.dflt_value !== null && column.dflt_value.toUpperCase() !== 'NULL') ||
+      column.pk !== 0 ||
+      column.hidden !== 0
+    ) {
+      throw new Error('Incompatible games.is_released schema: expected a nullable INTEGER with no non-NULL default');
+    }
+    if (alreadyApplied) return false;
+    db.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)').run(
+      RELEASE_STATUS_MIGRATION_TAG,
+      Date.now(),
+    );
+    return true;
+  }).immediate();
+}
+
 function seedDemoData() {
   if (!DEMO_MODE) return;
 
@@ -95,7 +137,8 @@ export async function runMigrations({
     let migrationsRan = 0;
     for (const entry of journal.entries) {
       const tag = entry.tag;
-      if (applied.has(tag)) continue;
+      // Revalidate the release column even when a journal marker already exists.
+      if (applied.has(tag) && tag !== RELEASE_STATUS_MIGRATION_TAG) continue;
 
       if (tag === ACCOUNT_ISSUER_MIGRATION_TAG) {
         console.log(`[startup] Applying migration: ${tag}`);
@@ -121,6 +164,11 @@ export async function runMigrations({
         throw new Error(`Migration file missing: ${tag}.sql`);
       }
       const sqlContent = readFileSync(sqlPath, 'utf-8');
+
+      if (tag === RELEASE_STATUS_MIGRATION_TAG) {
+        if (migrateReleaseStatus(db, sqlContent)) migrationsRan++;
+        continue;
+      }
 
       if (entry.idx === 0) {
         const tableExists = db
