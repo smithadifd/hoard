@@ -186,6 +186,50 @@ describe('PATCH /api/games/:id', () => {
     expect(mockUpdateGame).toHaveBeenCalledWith(1, { enjoymentRating: null }, 'test-user-id');
   });
 
+  it('passes a purchase date through to updateUserGame', async () => {
+    mockUpdateGame.mockReturnValue(true);
+    const request = new Request('http://localhost/api/games/1', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pricePaid: 19.99, purchasedAt: '2015-03-02' }),
+    });
+
+    const res = await PATCH(request, makeParams('1'));
+    expect(res.status).toBe(200);
+    expect(mockUpdateGame).toHaveBeenCalledWith(1, { pricePaid: 19.99, purchasedAt: '2015-03-02' }, 'test-user-id');
+  });
+
+  it('accepts null as an unknown purchase date', async () => {
+    mockUpdateGame.mockReturnValue(true);
+    const request = new Request('http://localhost/api/games/1', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ purchasedAt: null }),
+    });
+
+    const res = await PATCH(request, makeParams('1'));
+    expect(res.status).toBe(200);
+    expect(mockUpdateGame).toHaveBeenCalledWith(1, { purchasedAt: null }, 'test-user-id');
+  });
+
+  it.each([
+    ['a full timestamp', '2015-03-02T00:00:00.000Z'],
+    ['slashes', '2015/03/02'],
+    ['an empty string', ''],
+    ['an impossible date', '2015-13-01'],
+    ['a number', 20150302],
+  ])('returns 400 for a malformed purchase date (%s)', async (_label, purchasedAt) => {
+    const request = new Request('http://localhost/api/games/1', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pricePaid: 19.99, purchasedAt }),
+    });
+
+    const res = await PATCH(request, makeParams('1'));
+    expect(res.status).toBe(400);
+    expect(mockUpdateGame).not.toHaveBeenCalled();
+  });
+
   it('returns 400 for enjoyment rating out of range', async () => {
     const request = new Request('http://localhost/api/games/1', {
       method: 'PATCH',

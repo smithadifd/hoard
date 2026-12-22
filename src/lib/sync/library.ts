@@ -18,6 +18,7 @@ import {
   cascadePurchaseCleanup,
   reconcileOwnership,
   capturePricePaidSuggestions,
+  capturePurchaseDateSuggestions,
   countOwnedGames,
   getSetting,
   insertPlaytimeSnapshot,
@@ -192,6 +193,8 @@ export async function syncLibrary(onProgress?: ProgressCallback, signal?: AbortS
         cascadePurchaseCleanup(processedPurchasedIds, effectiveUserId);
         if (suggestPrices) {
           capturedSuggestions = capturePricePaidSuggestions(processedPurchasedIds, effectiveUserId);
+          // Today's detection date, kept as a suggestion to prefill beside the price.
+          capturePurchaseDateSuggestions(processedPurchasedIds, effectiveUserId);
         }
         newlyPurchasedCount = processedPurchasedIds.length;
       }
@@ -226,7 +229,11 @@ export async function syncLibrary(onProgress?: ProgressCallback, signal?: AbortS
       // Hand the net-new non-wishlist owned adds out of the txn (scoped to
       // processed games). Their price fetch + suggestion capture happens
       // post-commit (needs async ITAD calls).
-      if (suggestPrices) netNewOwnedIds = netNewNonWishlistIds.filter((id) => processedGameIds.has(id));
+      if (suggestPrices) {
+        netNewOwnedIds = netNewNonWishlistIds.filter((id) => processedGameIds.has(id));
+        // The detection date is known now, whether or not ITAD later yields a price.
+        capturePurchaseDateSuggestions(netNewOwnedIds, effectiveUserId);
+      }
     });
     runSync();
 

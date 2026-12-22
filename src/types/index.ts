@@ -93,6 +93,10 @@ export interface EnrichedGame {
   pricePaidSuggested?: number;
   /** True when an un-dismissed price-paid suggestion exists and no real price is recorded yet. */
   hasPricePaidSuggestion?: boolean;
+  /** YYYY-MM-DD the user bought the game (confirmed). Undefined = unknown. Detail view only. */
+  purchasedAt?: string;
+  /** YYYY-MM-DD the library sync detected the purchase; prefills the date field only. Detail view only. */
+  purchasedAtSuggested?: string;
   valueReceivedTier?: ValueReceivedTier;
   valueReceivedLens?: ValueReceivedLens;
   completionRatio?: number;

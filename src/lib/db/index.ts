@@ -424,6 +424,9 @@ export function ensureSchema(sqlite: BetterSqlite3.Database) {
     `ALTER TABLE user_games ADD COLUMN priority INTEGER`,
     `ALTER TABLE user_games ADD COLUMN started_at TEXT`,
     `ALTER TABLE user_games ADD COLUMN abandoned_at TEXT`,
+    // Purchase date (migration 0021).
+    `ALTER TABLE user_games ADD COLUMN purchased_at TEXT`,
+    `ALTER TABLE user_games ADD COLUMN purchased_at_suggested TEXT`,
   ];
   for (const stmt of USER_GAMES_BACKFILL_COLUMNS) {
     try {
