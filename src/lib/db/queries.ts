@@ -3920,8 +3920,10 @@ export function getPriceRecurrenceInputs(gameIds: number[], asOf: string): Map<n
     isLive: number;
   }
 
+  // MATERIALIZED keeps the latest-price pick at one run per game. Without it SQLite
+  // merges cur into the join and runs the pick again for every history row.
   const rows = db.all(sql`
-    WITH cur AS (
+    WITH cur AS MATERIALIZED (
       SELECT
         g.id AS game_id,
         g.release_date AS release_date,

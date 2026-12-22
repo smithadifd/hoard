@@ -17,6 +17,7 @@ vi.mock('./index', async () => {
 import {
   getDealsCount,
   getLatestPriceSnapshots,
+  getPriceRecurrenceInputs,
   getRecentAtlEvents,
   latestSnapshotIdSql,
   noEarlierRowAtOrUnderSql,
@@ -91,6 +92,47 @@ function recentAtlEventsPerPriceRow(daysBack = 14, limit = 10) {
   }));
 }
 
+interface RecurrenceRowSent {
+  gameId: number;
+  currentId: number | null;
+  id: number;
+  snapshotDate: string;
+}
+
+/** The merged-list form getPriceRecurrenceInputs used before; kept only as the reference answer. */
+function recurrenceRowsPerPriceRow(gameIds: number[], asOf: string): RecurrenceRowSent[] {
+  return testDb.all(sql`
+    WITH cur AS (
+      SELECT
+        g.id AS game_id,
+        g.release_date AS release_date,
+        g.price_history_backfilled_at AS backfilled_at,
+        COALESCE(g.price_history_miss_count, 0) AS backfill_miss_count,
+        ${latestSnapshotIdSql(sql`g.id`, asOf)} AS current_id
+      FROM games g
+      WHERE g.id IN (${sql.join(gameIds.map((id) => sql`${id}`), sql`, `)})
+    )
+    SELECT
+      cur.game_id AS gameId,
+      cur.release_date AS releaseDate,
+      cur.backfilled_at AS backfilledAt,
+      cur.backfill_miss_count AS backfillMissCount,
+      cur.current_id AS currentId,
+      ps.id,
+      ps.store,
+      ps.price_current AS priceCurrent,
+      ps.price_regular AS priceRegular,
+      ps.discount_percent AS discountPercent,
+      ps.currency,
+      ps.snapshot_date AS snapshotDate,
+      CASE WHEN ps.observed_at IS NOT NULL OR date(ps.created_at) = ps.snapshot_date THEN 1 ELSE 0 END AS isLive
+    FROM cur
+    INNER JOIN price_snapshots ps
+      ON ps.game_id = cur.game_id AND ps.snapshot_date <= ${asOf}
+    ORDER BY cur.game_id, ps.snapshot_date, ps.id
+  `) as RecurrenceRowSent[];
+}
+
 interface PlanRow {
   id: number;
   parent: number;
@@ -153,12 +195,22 @@ describe('each price pick runs once per game, not once per price row', () => {
     ]);
   });
 
+  it('getPriceRecurrenceInputs', () => {
+    // The merge does not depend on the number of games, so check one game and several.
+    for (const ids of [[1], [1, 2, 3]]) {
+      expect(pricePicks(() => getPriceRecurrenceInputs(ids, '2026-12-20'))).toEqual(ONCE_PER_GAME);
+    }
+  });
+
   it('the plan check recognises the per-price-row form', () => {
     const perPriceRow = [{ drivenBy: ['price_snapshots'], nestedInCorrelated: false }];
     expect(pricePicks(() => latestRowsPerPriceRow([1, 2, 3]))).toEqual(perPriceRow);
     expect(pricePicks(() => dealsCountPerPriceRow())).toEqual(perPriceRow);
     expect(pricePicks(() => recentAtlEventsPerPriceRow())).toEqual([
       { drivenBy: ['ug', 'g', 'ps'], nestedInCorrelated: false },
+    ]);
+    expect(pricePicks(() => recurrenceRowsPerPriceRow([1, 2, 3], '2026-12-20'))).toEqual([
+      { drivenBy: ['g', 'ps'], nestedInCorrelated: false },
     ]);
   });
 });
@@ -245,6 +297,56 @@ describe('the per-game reads return the same rows as the per-price-row form', ()
     expect(getDealsCount()).toBe(dealsCountPerPriceRow());
     // Every priced game but the one whose sale is over.
     expect(getDealsCount()).toBe(winners.size - 1);
+  });
+
+  it('getPriceRecurrenceInputs', () => {
+    const { winners, single, noPrices } = seedCases();
+
+    // Newest row in another currency: it is the latest row, but it is no USD price.
+    const foreignLatest = game('Latest row in another currency');
+    price(foreignLatest, 'steam', { snapshotDate: '2026-12-10', priceCurrent: 15 });
+    winners.set(foreignLatest, price(foreignLatest, 'gog', { priceCurrent: 5, currency: 'EUR' }));
+
+    // Its only row is newer than the early dates below, so it has no entry there.
+    const upcoming = game('Prices only after the early dates');
+    winners.set(upcoming, price(upcoming, 'steam', { priceCurrent: 7 }));
+
+    const all = [...winners.keys(), noPrices];
+
+    /** Runs the function, then the exact statement it sent, so the raw rows can be compared. */
+    const read = (ids: number[], asOf: string) => {
+      let inputs: ReturnType<typeof getPriceRecurrenceInputs> = new Map();
+      const { query, params } = priceStatement(() => {
+        inputs = getPriceRecurrenceInputs(ids, asOf);
+      });
+      return { inputs, rows: testDb.$client.prepare(query).all(...params) as RecurrenceRowSent[] };
+    };
+
+    // After every row, on the newest day, before it, and before any row.
+    for (const asOf of ['2026-12-31', DAY, '2026-12-10', '2025-01-01']) {
+      for (const ids of [all, [single], [single, single], [noPrices], [9999]]) {
+        const { inputs, rows } = read(ids, asOf);
+        const reference = recurrenceRowsPerPriceRow(ids, asOf);
+        expect(rows).toEqual(reference);
+        expect([...inputs.keys()]).toEqual([...new Set(reference.map(({ gameId }) => gameId))]);
+      }
+    }
+
+    const latest = read(all, DAY);
+    expect(new Map(latest.rows.map(({ gameId, currentId }) => [gameId, currentId]))).toEqual(winners);
+    expect(latest.inputs.get(foreignLatest)).toMatchObject({ current: null, snapshotCount: 2 });
+    expect(latest.inputs.get(foreignLatest)?.rows.map(({ priceCurrent }) => priceCurrent)).toEqual([15]);
+
+    const [byDate] = winners.keys();
+    const early = read(all, '2026-12-10').inputs;
+    expect(early.get(byDate)).toMatchObject({
+      current: { store: 'steam', date: '2026-12-10', priceCurrent: 10 },
+      snapshotCount: 20,
+    });
+    expect(early.get(foreignLatest)?.current?.priceCurrent).toBe(15);
+    expect(early.has(upcoming)).toBe(false);
+
+    expect(getPriceRecurrenceInputs([], DAY).size).toBe(0);
   });
 });
 
