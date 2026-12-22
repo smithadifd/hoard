@@ -8,6 +8,7 @@ import { __resetSecretsCryptoStateForTests } from '@/lib/settings/secrets';
 import { calculateValueReceived } from '../scoring/valueReceived';
 import { getEffectivePlaytimeHours } from '../scoring/engine';
 import { computeDealOutcome } from '../scoring/dealOutcomes';
+import { analyzePriceRecurrence } from '../scoring/priceRecurrence';
 
 // Mock getDb to return our test database
 let testDb: TestDb;
@@ -88,6 +89,12 @@ import {
   setPlaytimeSource,
   recomputeLatestSnapshotDealScore,
   recomputeAllLatestDealScores,
+  getPriceRecurrence,
+  getPriceRecurrenceInputs,
+  noEarlierRowAtOrUnderSql,
+  getRecentAtlEvents,
+  markPriceHistoryBackfilled,
+  incrementPriceHistoryMissCount,
 } from './queries';
 import { evaluateExplicitAlerts, evaluateAutoAlertCandidates } from '@/lib/sync/alerts';
 
@@ -3924,8 +3931,8 @@ describe('persisted notification prices', () => {
     }
     function evaluate() {
       return kind === 'explicit'
-        ? evaluateExplicitAlerts(getActivePriceAlerts('default'), 1, new Date(), 24, false)
-        : evaluateAutoAlertCandidates(getAutoAlertCandidates('default', 50), 1, new Date(), 24, false, 'default');
+        ? evaluateExplicitAlerts(getActivePriceAlerts('default', new Date()), 1, new Date(), 24, false)
+        : evaluateAutoAlertCandidates(getAutoAlertCandidates('default', 50, new Date()), 1, new Date(), 24, false, 'default');
     }
     function stamp() {
       return kind === 'explicit'
@@ -3990,6 +3997,287 @@ describe('persisted notification prices', () => {
       expect(evaluate().notifications.map((n) => n.alertPayload?.currentPrice)).toEqual([5]);
     });
   }
+});
+
+// ============================================
+// Price recurrence (new low vs repeat)
+// ============================================
+
+describe('price recurrence', () => {
+  const RDAY_MS = 86_400_000;
+  const RBASE = Date.UTC(2026, 0, 1);
+  /** YYYY-MM-DD for day `n` after 2026-01-01. */
+  const rday = (n: number): string => new Date(RBASE + n * RDAY_MS).toISOString().slice(0, 10);
+  /** YYYY-MM-DD for `n` days before today (UTC). */
+  const ago = (n: number): string => new Date(Date.now() - n * RDAY_MS).toISOString().slice(0, 10);
+
+  interface FixtureRow {
+    store: string;
+    date: string;
+    price: number;
+    regular: number;
+    live: boolean;
+  }
+  const fill = (date: string, store: string, price: number, regular = 20): FixtureRow =>
+    ({ store, date, price, regular, live: false });
+  const live = (date: string, store: string, price: number, regular = 20): FixtureRow =>
+    ({ store, date, price, regular, live: true });
+
+  interface Fixture {
+    name: string;
+    rows: FixtureRow[];
+    kind: string;
+    releaseDate?: string;
+  }
+
+  // The same shapes the pure tests drive, stored as real rows.
+  const FIXTURES: Fixture[] = [
+    { name: 'one row', rows: [live(rday(0), 'A', 10)], kind: 'unknown' },
+    {
+      name: 'several stores on one day',
+      rows: [fill(rday(0), 'A', 20), fill(rday(0), 'B', 12), fill(rday(1), 'B', 25), live(rday(40), 'A', 15, 30)],
+      kind: 'repeat',
+    },
+    {
+      name: 'a held low carries past a higher store',
+      rows: [fill(rday(0), 'A', 10), fill(rday(20), 'B', 25), live(rday(100), 'B', 10)],
+      kind: 'first-recorded',
+    },
+    {
+      name: 'a live row ends the carried price',
+      rows: [fill(rday(0), 'A', 10), live(rday(30), 'B', 25), live(rday(60), 'B', 10)],
+      kind: 'repeat',
+    },
+    {
+      name: 'exactly 2 percent joins',
+      rows: [fill(rday(0), 'A', 10), fill(rday(1), 'A', 20), fill(rday(50), 'A', 10.2), fill(rday(51), 'A', 20), live(rday(100), 'A', 10)],
+      kind: 'repeat',
+    },
+    {
+      name: 'same-day backfill yields to live prices',
+      rows: [fill(rday(0), 'A', 20), fill(rday(20), 'A', 8), live(rday(20), 'B', 25), live(rday(60), 'B', 10)],
+      kind: 'repeat',
+    },
+    {
+      name: 'a flash low yesterday stays in the record',
+      rows: [fill(rday(0), 'A', 10), fill(rday(98), 'A', 8), live(rday(99), 'A', 2), live(rday(100), 'A', 8)],
+      kind: 'repeat',
+    },
+    {
+      name: 'one cent over 2 percent does not',
+      rows: [fill(rday(0), 'A', 10), fill(rday(1), 'A', 20), fill(rday(50), 'A', 10.21), fill(rday(51), 'A', 20), live(rday(100), 'A', 10)],
+      kind: 'repeat',
+    },
+    {
+      name: '13 days above is one episode',
+      rows: [fill(rday(0), 'A', 10), fill(rday(1), 'A', 20), fill(rday(86), 'A', 10), fill(rday(87), 'A', 20), live(rday(100), 'A', 10)],
+      kind: 'repeat',
+    },
+    {
+      name: '14 days above is two episodes',
+      rows: [fill(rday(0), 'A', 10), fill(rday(1), 'A', 20), fill(rday(85), 'A', 10), fill(rday(86), 'A', 20), live(rday(100), 'A', 10)],
+      kind: 'repeat',
+    },
+    {
+      name: 'one cent under the record is new',
+      rows: [fill(rday(0), 'A', 10), fill(rday(1), 'A', 20), live(rday(100), 'A', 9.99)],
+      kind: 'new',
+    },
+    {
+      name: 'equal to the record is a repeat',
+      rows: [fill(rday(0), 'A', 10), fill(rday(1), 'A', 20), live(rday(100), 'A', 10)],
+      kind: 'repeat',
+    },
+    {
+      name: 'no earlier day',
+      rows: [live(rday(98), 'A', 10), live(rday(99), 'A', 10), live(rday(100), 'A', 10)],
+      kind: 'first-recorded',
+      releaseDate: 'Apr 9, 2026',
+    },
+    {
+      name: 'unchanged regular price',
+      rows: [fill(rday(0), 'A', 10), live(rday(1), 'A', 20), live(rday(2), 'A', 20)],
+      kind: 'none',
+    },
+    {
+      name: 'regular price cut',
+      rows: [fill(rday(0), 'A', 10, 30), live(rday(1), 'A', 30, 30), live(rday(2), 'A', 20, 20)],
+      kind: 'regular-reduced',
+    },
+    {
+      name: 'a free row is ignored',
+      rows: [fill(rday(0), 'A', 20), fill(rday(30), 'A', 0, 20), fill(rday(31), 'A', 20), live(rday(100), 'A', 15)],
+      kind: 'new',
+    },
+    {
+      name: 'short reach',
+      rows: [fill(rday(0), 'A', 20), fill(rday(1), 'A', 25), live(rday(100), 'A', 5)],
+      kind: 'unknown',
+      releaseDate: 'Jan 1, 2020',
+    },
+  ];
+
+  function seedRows(gameId: number, rows: FixtureRow[]): void {
+    for (const r of rows) {
+      seedPriceSnapshot(testDb, gameId, {
+        store: r.store,
+        priceCurrent: r.price,
+        priceRegular: r.regular,
+        discountPercent: r.price < r.regular ? Math.round((1 - r.price / r.regular) * 100) : 0,
+        snapshotDate: r.date,
+        // Live: stamped observation. Backfill: no stamp, created on a later day.
+        observedAt: r.live ? `${r.date}T12:00:00.000Z` : undefined,
+        createdAt: r.live ? undefined : '2020-01-01 00:00:00',
+      });
+    }
+  }
+
+  function seedFixtures(): Map<string, number> {
+    const ids = new Map<string, number>();
+    FIXTURES.forEach((f, i) => {
+      const id = seedGame(testDb, {
+        steamAppId: 90_000 + i,
+        title: f.name,
+        releaseDate: f.releaseDate ?? 'Dec 1, 2025',
+        priceHistoryBackfilledAt: new Date('2026-06-01T00:00:00Z'),
+      });
+      seedRows(id, f.rows);
+      ids.set(f.name, id);
+    });
+    return ids;
+  }
+
+  function noEarlierRow(gameId: number, beforeDate: string, price: number): boolean {
+    const rows = testDb.all(
+      sql`SELECT ${noEarlierRowAtOrUnderSql(sql`${gameId}`, sql`${beforeDate}`, sql`${price}`)} AS ok`,
+    ) as { ok: number }[];
+    return rows[0].ok === 1;
+  }
+
+  it('classifies every fixture from stored rows, in one batched read', () => {
+    const ids = seedFixtures();
+    const allSpy = vi.spyOn(testDb, 'all');
+    const result = getPriceRecurrence([...ids.values()], rday(100));
+    expect(allSpy).toHaveBeenCalledTimes(1);
+    allSpy.mockRestore();
+
+    for (const f of FIXTURES) {
+      expect({ name: f.name, kind: result.get(ids.get(f.name)!)?.kind }).toEqual({ name: f.name, kind: f.kind });
+    }
+    expect(result.get(ids.get('several stores on one day')!)).toMatchObject({ previousLow: 12, priorEpisodes: 1, lastSeen: rday(0) });
+    expect(result.get(ids.get('exactly 2 percent joins')!)).toMatchObject({ priorEpisodes: 2, lastSeen: rday(50) });
+    expect(result.get(ids.get('one cent over 2 percent does not')!)).toMatchObject({ priorEpisodes: 1, lastSeen: rday(0) });
+    expect(result.get(ids.get('14 days above is two episodes')!)).toMatchObject({ priorEpisodes: 2, lastSeen: rday(85) });
+    expect(result.get(ids.get('one row')!)?.trackingSince).toBe(rday(0));
+  });
+
+  it('the new verdict agrees with the new-atls predicate on every fixture', () => {
+    const ids = seedFixtures();
+    const inputs = getPriceRecurrenceInputs([...ids.values()], rday(100));
+    for (const f of FIXTURES) {
+      const id = ids.get(f.name)!;
+      const input = inputs.get(id)!;
+      const { recurrence, episodeStart } = analyzePriceRecurrence(input);
+      const judged = recurrence.kind === 'new' || recurrence.kind === 'repeat' || recurrence.kind === 'first-recorded';
+      if (!judged) {
+        expect({ name: f.name, kind: recurrence.kind }).not.toEqual({ name: f.name, kind: 'new' });
+        continue;
+      }
+      const predicate = noEarlierRow(id, episodeStart!, input.current!.priceCurrent);
+      // No earlier usable row at or under the price <=> not a repeat.
+      expect({ name: f.name, predicate }).toEqual({ name: f.name, predicate: recurrence.kind !== 'repeat' });
+    }
+  });
+
+  it('reads the current price from the shared latest-price row', () => {
+    const id = seedGame(testDb, { steamAppId: 91_000, title: 'Tie', releaseDate: 'Dec 1, 2025', priceHistoryBackfilledAt: new Date() });
+    seedRows(id, [fill(rday(0), 'A', 10), fill(rday(1), 'A', 20)]);
+    // Same day: a backfill row at 8 and a live row at 12. The live row is the latest price.
+    seedRows(id, [fill(rday(100), 'B', 8), live(rday(100), 'A', 12)]);
+    const input = getPriceRecurrenceInputs([id], rday(100)).get(id)!;
+    expect(input.current?.priceCurrent).toBe(12);
+    expect(input.current?.isLive).toBe(true);
+    expect(input.rows.find((r) => r.store === 'B')?.isLive).toBe(false);
+  });
+
+  it('honours the min_snapshots_for_atl_alert setting', () => {
+    seedSetting(testDb, 'min_snapshots_for_atl_alert', '4');
+    const id = seedGame(testDb, { steamAppId: 91_001, title: 'Floor', releaseDate: 'Dec 1, 2025', priceHistoryBackfilledAt: new Date() });
+    seedRows(id, [fill(rday(0), 'A', 10), fill(rday(1), 'A', 20), live(rday(100), 'A', 9)]);
+    expect(getPriceRecurrence([id], rday(100)).get(id)?.kind).toBe('unknown');
+  });
+
+  it('only a successful backfill with launch-reaching rows bypasses continuity', () => {
+    const cases = [
+      { title: 'Unstamped', stamped: false, misses: 0, backfill: true, releaseDate: 'Dec 1, 2025', kind: 'unknown' },
+      { title: 'Give-up', stamped: false, misses: 3, backfill: true, releaseDate: 'Dec 1, 2025', kind: 'unknown' },
+      { title: 'No link or launch', stamped: false, misses: 3, backfill: false, releaseDate: null, kind: 'unknown' },
+      { title: 'Empty success', stamped: true, misses: 0, backfill: false, releaseDate: 'Dec 1, 2025', kind: 'unknown' },
+      { title: 'Unknown launch', stamped: true, misses: 0, backfill: true, releaseDate: null, kind: 'unknown' },
+      { title: 'Full success', stamped: true, misses: 0, backfill: true, releaseDate: 'Dec 1, 2025', kind: 'new' },
+    ];
+    const ids = cases.map((c, i) => {
+      const id = seedGame(testDb, { steamAppId: 92_000 + i, title: c.title, releaseDate: c.releaseDate });
+      const row = c.backfill ? fill : live;
+      seedRows(id, [row(rday(0), 'A', 10), row(rday(1), 'A', 20), live(rday(62), 'A', 8)]);
+      if (c.stamped) markPriceHistoryBackfilled(id);
+      for (let miss = 0; miss < c.misses; miss++) incrementPriceHistoryMissCount(id);
+      return id;
+    });
+    const results = getPriceRecurrence(ids, rday(62));
+    expect(cases.map((c, i) => ({ name: c.title, kind: results.get(ids[i])?.kind })))
+      .toEqual(cases.map((c) => ({ name: c.title, kind: c.kind })));
+  });
+
+  it('without a full backfill, a long gap with no row is unknown', () => {
+    const id = seedGame(testDb, { steamAppId: 91_002, title: 'Gap', releaseDate: 'Dec 1, 2025' });
+    seedRows(id, [fill(rday(0), 'A', 10), fill(rday(1), 'A', 20), live(rday(100), 'A', 9)]);
+    expect(getPriceRecurrence([id], rday(100)).get(id)?.kind).toBe('unknown');
+  });
+
+  it('leaves out games with no price rows and rows after asOf', () => {
+    const empty = seedGame(testDb, { steamAppId: 91_003, title: 'Empty' });
+    const later = seedGame(testDb, { steamAppId: 91_004, title: 'Later', releaseDate: 'Dec 1, 2025', priceHistoryBackfilledAt: new Date() });
+    seedRows(later, [fill(rday(0), 'A', 10), fill(rday(1), 'A', 20), fill(rday(2), 'A', 20), live(rday(100), 'A', 9)]);
+    const result = getPriceRecurrence([empty, later], rday(50));
+    expect(result.has(empty)).toBe(false);
+    // As of day 50 the day-100 row does not exist yet: current is the day-2 price.
+    expect(result.get(later)?.kind).toBe('none');
+    expect(getPriceRecurrence([], rday(50)).size).toBe(0);
+  });
+
+  it('cards and the detail response carry priceRecurrence', () => {
+    // Backfill rows reach a known launch, so the gaps do not hide missing history.
+    const id = seedGame(testDb, { steamAppId: 91_005, title: 'Carried', releaseDate: ago(40), priceHistoryBackfilledAt: new Date() });
+    seedUserGame(testDb, id, { isWishlisted: true });
+    seedRows(id, [fill(ago(40), 'A', 10), fill(ago(39), 'A', 20), live(ago(0), 'A', 9.99)]);
+    const card = getEnrichedGames({ view: 'wishlist' }, 1, 24, 'default').games.find((g) => g.id === id);
+    expect(card?.priceRecurrence).toMatchObject({ kind: 'new', previousLow: 10 });
+    expect(getEnrichedGameById(id, 'default')?.priceRecurrence).toMatchObject({ kind: 'new', previousLow: 10 });
+  });
+
+  it('the new-atls view and the activity feed use the shared predicate', () => {
+    const first = seedGame(testDb, { steamAppId: 91_006, title: 'First' });
+    const again = seedGame(testDb, { steamAppId: 91_007, title: 'Again' });
+    const afterFree = seedGame(testDb, { steamAppId: 91_008, title: 'After free' });
+    for (const id of [first, again, afterFree]) seedUserGame(testDb, id, { isWishlisted: true });
+    seedPriceSnapshot(testDb, first, { snapshotDate: ago(30), priceCurrent: 20, priceRegular: 20 });
+    seedPriceSnapshot(testDb, first, { snapshotDate: ago(1), priceCurrent: 10, priceRegular: 20, isHistoricalLow: true });
+    seedPriceSnapshot(testDb, again, { snapshotDate: ago(30), priceCurrent: 10, priceRegular: 20 });
+    seedPriceSnapshot(testDb, again, { snapshotDate: ago(1), priceCurrent: 10, priceRegular: 20, isHistoricalLow: true });
+    // A giveaway is not a price: it does not block the first hit at 10.
+    seedPriceSnapshot(testDb, afterFree, { snapshotDate: ago(30), priceCurrent: 0, priceRegular: 20 });
+    seedPriceSnapshot(testDb, afterFree, { snapshotDate: ago(1), priceCurrent: 10, priceRegular: 20, isHistoricalLow: true });
+
+    const view = getEnrichedGames({ view: 'new-atls', sortBy: 'atlHitDate' }, 1, 24, 'default').games;
+    expect(view.map((g) => g.title).sort()).toEqual(['After free', 'First']);
+    expect(view.every((g) => g.atlHitDate === ago(1))).toBe(true);
+
+    // The activity feed's new-low events read the same predicate.
+    const events = getRecentAtlEvents('default');
+    expect(events.map((e) => e.title).sort()).toEqual(['After free', 'First']);
+    expect(events.every((e) => e.date === ago(1))).toBe(true);
+  });
 });
 
 describe('same-day baseline when price history begins today', () => {
