@@ -3596,8 +3596,8 @@ describe('one latest price', () => {
 
     const autos = getAutoAlertCandidates('default', 50);
     expect(autos).toHaveLength(1);
-    // Baseline: the steam row observed EARLIER the same day, not the 12-01 row.
-    expect(autos[0]).toMatchObject({ gameId: tieId, store: 'gog', currentPrice: 12, dealScore: 70, prevHistoricalLowPrice: 4.99 });
+    // Earlier-date history takes precedence over any same-day observation.
+    expect(autos[0]).toMatchObject({ gameId: tieId, store: 'gog', currentPrice: 12, dealScore: 70, prevHistoricalLowPrice: 20 });
 
     const alertId = upsertPriceAlert(tieId, { notifyOnThreshold: false, notifyOnAllTimeLow: true }, 'default');
     testDb.update(schema.priceAlerts).set({ lastNotifiedAt: '2026-12-20T02:00:00.000Z' }).where(eq(schema.priceAlerts.id, alertId)).run();
@@ -3607,7 +3607,7 @@ describe('one latest price', () => {
       gameId: tieId,
       store: 'gog',
       currentPrice: 12,
-      prevHistoricalLowPrice: 4.99,
+      prevHistoricalLowPrice: 20,
       latestSnapshotAt: '2026-12-20 18:00:00',
       notifiedLowPrice: 4.99,
     });
@@ -3951,11 +3951,11 @@ describe('same-day baseline when price history begins today', () => {
     return kind === 'explicit' ? getActivePriceAlerts('default') : getAutoAlertCandidates('default', 50);
   }
 
-  function evaluateRun(kind: Kind) {
+  function evaluateRun(kind: Kind, minSnapshots = 1) {
     const now = new Date('2026-12-21T19:00:00.000Z');
     return kind === 'explicit'
-      ? evaluateExplicitAlerts(getActivePriceAlerts('default'), 1, now, 24, false)
-      : evaluateAutoAlertCandidates(getAutoAlertCandidates('default', 50), 1, now, 24, false, 'default');
+      ? evaluateExplicitAlerts(getActivePriceAlerts('default'), minSnapshots, now, 24, false)
+      : evaluateAutoAlertCandidates(getAutoAlertCandidates('default', 50), minSnapshots, now, 24, false, 'default');
   }
 
   function seedWatchedGame(kind: Kind, steamAppId: number, title: string) {
@@ -3996,6 +3996,67 @@ describe('same-day baseline when price history begins today', () => {
   }
 
   for (const kind of kinds) {
+    it(`${kind}: an unannounced $4 low survives a same-day store change`, () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-21T19:00:00.000Z'));
+      const gameId = seedWatchedGame(kind, 1005, 'Unannounced Store Change');
+      seedPriceSnapshot(testDb, gameId, {
+        store: 'steam', snapshotDate: '2026-12-20', priceCurrent: 10, priceRegular: 20,
+        discountPercent: 50, historicalLowPrice: 10, isHistoricalLow: true, dealScore: 90,
+        observedAt: '2026-12-20T12:00:00.000Z', createdAt: '2026-12-20 12:00:00',
+      });
+      seedPriceSnapshot(testDb, gameId, {
+        store: 'gog', snapshotDate: '2026-12-21', priceCurrent: 4, priceRegular: 20,
+        discountPercent: 80, historicalLowPrice: 4, isHistoricalLow: true, dealScore: 90,
+        observedAt: '2026-12-21T01:00:00.000Z', createdAt: '2026-12-21 01:00:00',
+      });
+      const minSnapshots = kind === 'explicit' ? 3 : 1;
+      const first = evaluateRun(kind, minSnapshots);
+      if (kind === 'explicit') {
+        expect(first.insufficientHistory).toBe(1);
+        expect(first.notifications).toEqual([]);
+      } else {
+        expect(first.notifications.map((n) => n.alertPayload?.currentPrice)).toEqual([4]);
+        // Failed delivery: do not call onSent, so the low remains unannounced.
+        expect(getAutoAlertCandidates('default', 50)[0].lastAutoAlertAt).toBeNull();
+      }
+      seedPriceSnapshot(testDb, gameId, {
+        store: 'steam', snapshotDate: '2026-12-21', priceCurrent: 4, priceRegular: 20,
+        discountPercent: 80, historicalLowPrice: 4, isHistoricalLow: true, dealScore: 90,
+        observedAt: '2026-12-21T13:00:00.000Z', createdAt: '2026-12-21 13:00:00',
+      });
+
+      const sent = evaluateRun(kind, minSnapshots).notifications;
+      expect(sent.map((n) => n.alertPayload?.currentPrice)).toEqual([4]);
+      expect(readRows(kind)[0]).toMatchObject({ store: 'steam', prevHistoricalLowPrice: 10, snapshotCount: 3 });
+      sent[0].onSent();
+      expect(evaluateRun(kind, minSnapshots).notifications).toEqual([]);
+    });
+
+    it.each([true, false])(`${kind}: a NULL-low same-day row cannot mask a known baseline (earlier date: %s)`, (earlierDate) => {
+      const gameId = seedWatchedGame(kind, 1006, 'Unknown Intermediate Low');
+      seedPriceSnapshot(testDb, gameId, {
+        store: 'steam', snapshotDate: earlierDate ? '2026-12-20' : '2026-12-21',
+        priceCurrent: 10, priceRegular: 20, discountPercent: 50,
+        historicalLowPrice: 10, isHistoricalLow: true, dealScore: 90,
+        observedAt: earlierDate ? '2026-12-20T12:00:00.000Z' : '2026-12-21T00:00:00.000Z',
+      });
+      seedPriceSnapshot(testDb, gameId, {
+        store: 'gog', snapshotDate: '2026-12-21', priceCurrent: 8, priceRegular: 20,
+        discountPercent: 60, historicalLowPrice: null, dealScore: 90,
+        observedAt: '2026-12-21T01:00:00.000Z',
+      });
+      seedPriceSnapshot(testDb, gameId, {
+        store: 'humble', snapshotDate: '2026-12-21', priceCurrent: 5, priceRegular: 20,
+        discountPercent: 75, historicalLowPrice: 5, isHistoricalLow: true, dealScore: 90,
+        observedAt: '2026-12-21T13:00:00.000Z',
+      });
+
+      const sent = evaluateRun(kind).notifications;
+      expect(sent.map((n) => n.alertPayload?.currentPrice)).toEqual([5]);
+      expect(readRows(kind)[0]).toMatchObject({ currentPrice: 5, prevHistoricalLowPrice: 10 });
+    });
+
     it(`${kind}: a $5 low after $20 and $15 earlier the same day alerts exactly once`, () => {
       const gameId = threeSameDayObservations(kind);
 

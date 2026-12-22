@@ -852,30 +852,30 @@ export function latestSnapshotIdSql(
 }
 
 /**
- * Id of the row observed just before the current row of `gameIdExpr`, whose
- * snapshot_date and observed_at are `currentDateExpr` and
- * `currentObservedAtExpr`. This is the new-all-time-low baseline.
+ * Id of the new-all-time-low baseline for `gameIdExpr`.
  *
- * A row counts when its snapshot_date is earlier, or when it has the same
- * snapshot_date and an observed_at strictly earlier than the current row's.
- * The pick among those follows the latest-price order. A same-date row with
- * NULL observed_at never counts (a comparison with NULL is never true), nor
- * does a same-date row observed at or after the current row. No such row
- * yields no id, so a game's first observation has no baseline.
+ * Prefer the latest-price row dated before `currentDateExpr`, even when its
+ * historical low is NULL. This keeps an unannounced same-day low eligible
+ * after a store change. Only games with no earlier-date row fall back to the
+ * latest same-date row with a known historical low and observed_at strictly
+ * earlier than `currentObservedAtExpr`. NULL or equal/later observation times
+ * never qualify for that fallback. No qualifying row yields no id.
  */
 export function previousSnapshotIdSql(
   gameIdExpr: SQLWrapper,
   currentDateExpr: SQLWrapper,
   currentObservedAtExpr: SQLWrapper,
 ): SQL {
-  return sql`(
-    SELECT ps_pick.id FROM price_snapshots ps_pick
+  return sql`COALESCE(
+    ${latestSnapshotIdSql(gameIdExpr, sql`date(${currentDateExpr}, '-1 day')`)},
+    (SELECT ps_pick.id FROM price_snapshots ps_pick
     WHERE ps_pick.game_id = ${gameIdExpr}
-      AND (ps_pick.snapshot_date < ${currentDateExpr}
-        OR (ps_pick.snapshot_date = ${currentDateExpr}
-          AND ps_pick.observed_at < ${currentObservedAtExpr}))
+      AND ps_pick.snapshot_date = ${currentDateExpr}
+      AND ps_pick.observed_at < ${currentObservedAtExpr}
+      AND ps_pick.historical_low_price IS NOT NULL
     ORDER BY ${LATEST_PRICE_ORDER}
     LIMIT 1
+    )
   )`;
 }
 
