@@ -89,36 +89,6 @@ export function applyCompletionTransition(
   return { completionStatus: next, startedAt, abandonedAt };
 }
 
-/**
- * Auto-detection hint (issue #12 "nice-to-have"). Suggests a status from
- * observed play signals but NEVER decides — the honesty non-goal means the user
- * confirms. Only nudges from `unplayed`/`playing`; terminal user decisions
- * (beaten/completed/abandoned) are left alone.
- *
- * - played past its effective main length → 'beaten'
- * - some playtime and touched within the last fortnight → 'playing'
- * - otherwise no suggestion (returns null)
- */
-export function suggestCompletionStatus(input: {
-  current: CompletionStatus;
-  playtimeMinutes: number;
-  effectiveHours: number | null;
-  lastPlayedDaysAgo: number | null;
-}): CompletionStatus | null {
-  if (input.current !== 'unplayed' && input.current !== 'playing') return null;
-  if (input.playtimeMinutes <= 0) return null;
-
-  const playedHours = input.playtimeMinutes / 60;
-  if (input.effectiveHours != null && input.effectiveHours > 0 && playedHours >= input.effectiveHours) {
-    return 'beaten';
-  }
-
-  const recentlyPlayed = input.lastPlayedDaysAgo != null && input.lastPlayedDaysAgo <= 14;
-  if (recentlyPlayed && input.current !== 'playing') return 'playing';
-
-  return null;
-}
-
 /** Explicit Up-Next queue intents (overrides the derived bucket). */
 export type BacklogState = 'shortlisted' | 'snoozed' | 'dropped';
 

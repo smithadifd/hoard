@@ -66,10 +66,26 @@ describe('calculateValueReceived', () => {
       expect(r.summary).toBe('Never played — value unrealized');
     });
 
-    it('summarizes completion as a percent of main story', () => {
-      // 1860 min = 31h, /20h main = 155%
+    it('summarizes hours played against the estimate, never as a percent', () => {
+      // 1860 min = 31h against a 20h estimate
       const r = calculateValueReceived(makeInput({ playtimeMinutes: 1860, hltbMainHours: 20 }));
-      expect(r.summary).toBe('155% of main story — value exceeded');
+      expect(r.summary).toBe('31h played of ~20h estimated — value exceeded');
+    });
+
+    it('reads 390 minutes against a 12h estimate as hours played and the estimate, with no percent', () => {
+      const r = calculateValueReceived(makeInput({ playtimeMinutes: 390, hltbMainHours: 12 }));
+      expect(r.summary).toBe('6.5h played of ~12h estimated — value building');
+      expect(r.summary).not.toContain('%');
+      expect(r.estimatedHours).toBe(12);
+      expect(r.tier).toBe('approaching');
+    });
+
+    it('with no estimate reads the no-baseline text and carries no estimated hours', () => {
+      const r = calculateValueReceived(makeInput({ playtimeMinutes: 390, hltbMainHours: null }));
+      expect(r.lens).toBe('none');
+      expect(r.summary).toBe('6.5 hours played — add a duration or price to grade value');
+      expect(r.summary).not.toContain('%');
+      expect(r.estimatedHours).toBeNull();
     });
   });
 
