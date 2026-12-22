@@ -439,4 +439,20 @@ describe('a switch is not price news', () => {
     expect(JSON.parse(alerts[0].metadata!)).toMatchObject({ currentPrice: 30 });
     expect(db.select().from(priceAlerts).all()).toMatchObject([{ targetPrice: 40, notifiedPrice: 30 }]);
   });
+
+  it('A13: no price is held for a game at its low that stays below the alert score', async () => {
+    // An 8h median instead of 12h: 54 on Automatic, one point short.
+    const id = seedOlderGame(db, { ...CROSSES_55, game: { ...CROSSES_55.game, steamPlaytimeMedian: 8 } });
+    seedNewLowHistory(db, id);
+    // Differs only in its median, so the score after the switch is what decides.
+    const crossing = seedCrossing();
+    expect(previewRow(id)).toMatchObject({
+      isWishlisted: true, priceCurrent: 30, current: { score: 50 }, automatic: { score: 54 },
+    });
+    expect(storedNow(id)).toBe(50);
+    await confirm(id, crossing);
+    expect([storedNow(id), storedNow(crossing)]).toEqual([54, 60]);
+    expect(membership(db, id).lastAutoAlertPrice).toBeNull();
+    expect(membership(db, crossing).lastAutoAlertPrice).toBe(30);
+  });
 });

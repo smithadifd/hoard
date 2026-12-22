@@ -41,7 +41,9 @@ const buttonBase =
 const primaryButton = `${buttonBase} bg-primary text-primary-foreground hover:bg-primary/90`;
 const secondaryButton = `${buttonBase} bg-secondary text-secondary-foreground hover:bg-secondary/80`;
 // The action bar covers the bottom of the scroll area; keep a focused control above it.
-const clearOfBar = 'scroll-mb-36';
+// 224px covers the tab bar, the phone's bottom safe area (about 34px) and an action bar
+// whose text wraps above its buttons, with one spare line. Its own buttons do not need it.
+const clearOfBar = 'scroll-mb-56';
 
 function games(count: number): string {
   return `${count} game${count === 1 ? '' : 's'}`;
@@ -421,7 +423,7 @@ export function BasisSwitchPreview({ initialPreview }: { initialPreview: BasisPr
         {/* After a confirm, "nothing was changed" could be untrue. */}
         <span>{notice ? 'Could not load the preview.' : 'Could not load the preview. Nothing was changed.'}</span>
       </p>
-      <button type="button" onClick={refresh} disabled={refreshing} className={secondaryButton}>
+      <button type="button" onClick={refresh} disabled={refreshing} className={`${secondaryButton} ${clearOfBar}`}>
         {refreshing && <Loader2 className="h-4 w-4 animate-spin" />}
         Try again
       </button>
@@ -473,7 +475,7 @@ export function BasisSwitchPreview({ initialPreview }: { initialPreview: BasisPr
             type="button"
             onClick={() => submit(notice.entries, notice.games, true)}
             disabled={submitting}
-            className={secondaryButton}
+            className={`${secondaryButton} ${clearOfBar}`}
           >
             {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
             Try again
@@ -526,7 +528,7 @@ export function BasisSwitchPreview({ initialPreview }: { initialPreview: BasisPr
             value={search}
             onChange={(e) => showFiltered({ search: e.target.value })}
             placeholder="Search titles"
-            className="w-full min-h-[44px] rounded-md border border-input bg-background pl-9 pr-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+            className={`w-full min-h-[44px] rounded-md border border-input bg-background pl-9 pr-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring ${clearOfBar}`}
           />
         </label>
         <div role="group" aria-label="Show" className="flex flex-wrap gap-2">
@@ -536,7 +538,7 @@ export function BasisSwitchPreview({ initialPreview }: { initialPreview: BasisPr
               type="button"
               aria-pressed={filter === value}
               onClick={() => showFiltered({ filter: value })}
-              className={filter === value ? primaryButton : secondaryButton}
+              className={`${filter === value ? primaryButton : secondaryButton} ${clearOfBar}`}
             >
               {label} ({byFilter[value].length})
             </button>
@@ -544,7 +546,7 @@ export function BasisSwitchPreview({ initialPreview }: { initialPreview: BasisPr
         </div>
         {matching.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <button type="button" onClick={selectMatching} disabled={locked || atLimit} className={secondaryButton}>
+            <button type="button" onClick={selectMatching} disabled={locked || atLimit} className={`${secondaryButton} ${clearOfBar}`}>
               Select all {matching.length} matching
             </button>
             <p className="text-xs text-muted-foreground">Positions assume only that game changes.</p>
@@ -572,14 +574,14 @@ export function BasisSwitchPreview({ initialPreview }: { initialPreview: BasisPr
         ) : filter === 'changes' && search.trim() === '' ? (
           <div className="rounded-xl bg-card p-6 space-y-3 text-sm">
             <p>Nothing would change today. These games can still be switched for when a median arrives.</p>
-            <button type="button" onClick={() => showFiltered({ filter: 'same' })} className={secondaryButton}>
+            <button type="button" onClick={() => showFiltered({ filter: 'same' })} className={`${secondaryButton} ${clearOfBar}`}>
               Show &quot;No change yet&quot;
             </button>
           </div>
         ) : (
           <div className="rounded-xl bg-card p-6 space-y-3 text-sm">
             <p>No games match</p>
-            <button type="button" onClick={() => showFiltered({ search: '', filter: 'all' })} className={secondaryButton}>
+            <button type="button" onClick={() => showFiltered({ search: '', filter: 'all' })} className={`${secondaryButton} ${clearOfBar}`}>
               Show all
             </button>
           </div>

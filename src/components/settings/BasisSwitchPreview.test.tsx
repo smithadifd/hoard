@@ -6,8 +6,9 @@ import type { BasisFigures, BasisPreview, BasisPreviewRow } from '@/lib/scoring/
 import { BasisSwitchPreview } from './BasisSwitchPreview';
 
 vi.mock('next/link', () => ({
-  default: ({ children, href, className }: { children?: ReactNode; href: string; className?: string }) =>
-    createElement('a', { href, className }, children),
+  // Pass every prop on, so a tabIndex set on a link reaches the element.
+  default: ({ children, href, ...rest }: { children?: ReactNode; href: string; className?: string; tabIndex?: number }) =>
+    createElement('a', { href, ...rest }, children),
 }));
 
 const STALE = 'Some of these games changed since you opened this page. This request switched nothing.';
@@ -68,6 +69,32 @@ const checkbox = (gameId: number) =>
 const button = (name: string | RegExp) => screen.getByRole('button', { name }) as HTMLButtonElement;
 const click = (name: string | RegExp) => fireEvent.click(button(name));
 const settle = (action: () => void) => act(async () => { action(); });
+
+/** Every native control, in document order. */
+const nativeControls = () => [...document.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea')];
+
+/** "kind name", for example "button Cancel". */
+function describeControl(el: HTMLElement): string {
+  const kind = el instanceof HTMLInputElement ? el.type : el.localName;
+  const name = el.getAttribute('aria-label') ?? el.closest('label')?.textContent ?? el.textContent ?? '';
+  return `${kind} ${name.trim()}`;
+}
+
+/**
+ * Every native control that Tab reaches. One that is disabled, or that sets a
+ * tabindex other than 0, is left out.
+ */
+function tabStops(): string[] {
+  return nativeControls().filter((el) => el.tabIndex === 0 && !el.matches(':disabled')).map(describeControl);
+}
+
+/** Controls outside the action bar that could stop underneath it when focused. */
+function underBar(): string[] {
+  const bar = screen.getByTestId('basis-action-bar');
+  return nativeControls()
+    .filter((el) => !bar.contains(el) && !el.classList.contains('scroll-mb-56'))
+    .map(describeControl);
+}
 
 /** Bodies of every POST sent so far. */
 function posts(): Array<{ entries: Array<{ gameId: number; token: string }> }> {
@@ -140,21 +167,33 @@ describe('choosing games', () => {
     expect(posts()[0].entries.map((entry) => entry.gameId)).toEqual([1, 2]);
   });
 
-  it('U17: every control is a native, named element', () => {
-    open(rows(2));
+  it('U17: every list and confirm control is a native, named tab stop, in document order', () => {
+    // One row past the first page, so "Show 50 more" is there too.
+    open(rows(51));
     fireEvent.click(checkbox(1));
+    const list = [
+      'search Search titles',
+      'button Changes now (51)',
+      'button No change yet (0)',
+      'button All (51)',
+      'button Select all 51 matching',
+      ...rows(50).flatMap(({ title }) => [`checkbox Switch ${title} to Automatic`, `a ${title}`]),
+      'button Show 50 more',
+    ];
+    const actionBar = ['button Clear', 'button Review 1 game'];
+    expect(tabStops()).toEqual([...list, ...actionBar]);
     click('Review 1 game');
-    expect(screen.getByRole('checkbox', { name: 'Switch Game 001 to Automatic' }).tagName).toBe('INPUT');
+    expect(tabStops()).toEqual([...list, 'button Switch 1 game', 'button Cancel', ...actionBar]);
     expect(screen.getByRole('link', { name: 'Game 001' }).getAttribute('href')).toBe('/games/1');
-    for (const name of ['Changes now (2)', 'Select all 2 matching', 'Review 1 game', 'Switch 1 game', 'Cancel']) {
-      expect(button(name).tabIndex).toBe(0);
-    }
   });
 
-  it('U18: the list is padded clear of the fixed action bar on small screens', () => {
+  it('U18: the small-screen classes fix the action bar above the tab bar and pad the list', () => {
     open(rows(50));
-    expect(screen.getByTestId('basis-action-bar').className).toMatch(/(^| )fixed /);
-    expect(screen.getByTestId('basis-list').className).toMatch(/(^| )pb-36( |$)/);
+    const bar = screen.getByTestId('basis-action-bar').classList;
+    expect(bar.contains('fixed')).toBe(true);
+    // 4rem is the height of the mobile tab bar.
+    expect(bar.contains('bottom-[calc(4rem+env(safe-area-inset-bottom))]')).toBe(true);
+    expect(screen.getByTestId('basis-list').classList.contains('pb-36')).toBe(true);
   });
 
   // jsdom has no layout, so these two check the classes that a browser needs.
@@ -174,10 +213,33 @@ describe('choosing games', () => {
     fireEvent.click(checkbox(1));
     click('Review 1 game');
     expect(screen.getByRole('heading', { name: 'Review 1 game' }).className).toContain('scroll-mb-96');
-    const controls = [
-      checkbox(1), screen.getByRole('link', { name: 'Game 001' }), button('Show 50 more'), button('Switch 1 game'), button('Cancel'),
-    ];
-    for (const control of controls) expect(control.className).toContain('scroll-mb-36');
+    // U17 lists what this state holds: search, filters, "Select all", rows, "Show 50 more", Switch and Cancel.
+    expect(button('Cancel')).toBeTruthy();
+    expect(underBar()).toEqual([]);
+    fireEvent.change(screen.getByLabelText('Search titles'), { target: { value: 'no such game' } });
+    expect(button('Show all')).toBeTruthy();
+    expect(underBar()).toEqual([]);
+    cleanup();
+
+    open([row(1, { automatic: story, changesNow: false })]);
+    expect(button('Show "No change yet"')).toBeTruthy();
+    expect(underBar()).toEqual([]);
+  });
+
+  it('focus on either "Try again" scrolls clear of the action bar', async () => {
+    open(rows(1));
+    fetchMock.mockRejectedValueOnce(new TypeError('offline'));
+    await selectAndSwitch(1);
+    expect(button('Try again')).toBeTruthy();
+    expect(underBar()).toEqual([]);
+    // A stale retry whose refresh fails swaps it for the load error's own button.
+    fetchMock
+      .mockResolvedValueOnce(json({ data: { rejected: [1] }, error: STALE }, 409))
+      .mockRejectedValueOnce(new TypeError('offline'));
+    await settle(() => click('Try again'));
+    expect(screen.getByText('Could not load the preview.')).toBeTruthy();
+    expect(button('Try again')).toBeTruthy();
+    expect(underBar()).toEqual([]);
   });
 });
 
@@ -305,6 +367,37 @@ describe('confirming', () => {
     expect(text).toContain('This request switched nothing.');
     expect(text).toContain('Some games are no longer listed. They may already have been switched.');
     expect(document.body.textContent).not.toContain('Nothing was switched');
+  });
+
+  it('U23: a refused retry after a lost reply speaks only for that attempt', async () => {
+    open(rows(2));
+    fetchMock.mockRejectedValueOnce(new TypeError('offline'));
+    await selectAndSwitch(1);
+    fetchMock.mockResolvedValueOnce(json({ error: 'Authentication required' }, 401));
+    await settle(() => click('Try again'));
+    expect(posts()).toHaveLength(2);
+    const text = screen.getByRole('alert').textContent;
+    expect(text).toContain('Authentication required');
+    expect(text).toContain('This attempt switched nothing.');
+    expect(document.body.textContent).not.toContain('Nothing was switched');
+  });
+
+  it('U24: selection and Review stay disabled while the result is unknown', async () => {
+    open(rows(2));
+    expect([checkbox(1).disabled, checkbox(2).disabled]).toEqual([false, false]);
+    fetchMock.mockRejectedValueOnce(new TypeError('offline'));
+    await selectAndSwitch(1);
+    expect(screen.getByText('Could not confirm whether the switch was saved.')).toBeTruthy();
+    // Not still sending, refreshing or failing to load, which disable them too.
+    expect(button('Try again').disabled).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/^Could not load the preview/)).toBeNull();
+
+    expect(screen.getAllByTestId('basis-row')).toHaveLength(2);
+    // Still selected, so an empty selection is not what disables Review.
+    expect([checkbox(1).checked, checkbox(2).checked]).toEqual([true, false]);
+    const controls = [checkbox(1), checkbox(2), button('Select all 2 matching'), button('Clear'), button('Review 1 game')];
+    expect(controls.map((control) => control.disabled)).toEqual([true, true, true, true, true]);
   });
 
   it('a stale alert keeps focus when the fresh list is empty', async () => {
