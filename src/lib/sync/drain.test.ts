@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { OnboardingState } from '@/lib/onboarding/types';
+import type { DrainProgress, OnboardingState } from '@/lib/onboarding/types';
 
 vi.mock('@/lib/demo', () => ({
   isDemoMode: vi.fn().mockReturnValue(false),
@@ -19,6 +19,10 @@ vi.mock('./hltb', () => ({
 
 vi.mock('./reviews', () => ({
   syncReviews: vi.fn(),
+}));
+
+vi.mock('./steam-playtime', () => ({
+  syncSteamPlaytime: vi.fn(),
 }));
 
 // In-memory state store so updateOnboardingState writes round-trip back to
@@ -58,6 +62,7 @@ import { primePriceHistory } from './price-history-backfill';
 import { refreshMetadata } from './metadata';
 import { syncHltb } from './hltb';
 import { syncReviews } from './reviews';
+import { syncSteamPlaytime } from './steam-playtime';
 import { updateOnboardingState } from '@/lib/onboarding/state';
 import { isDemoMode } from '@/lib/demo';
 import type { SyncResult } from './types';
@@ -66,6 +71,7 @@ const mockPrime = vi.mocked(primePriceHistory);
 const mockMetadata = vi.mocked(refreshMetadata);
 const mockHltb = vi.mocked(syncHltb);
 const mockReviews = vi.mocked(syncReviews);
+const mockPlaytime = vi.mocked(syncSteamPlaytime);
 const mockUpdate = vi.mocked(updateOnboardingState);
 const mockDemo = vi.mocked(isDemoMode);
 
@@ -108,6 +114,7 @@ describe('startDrain', () => {
     vi.clearAllMocks();
     mockDemo.mockReturnValue(false);
     mockState = makeDefaultState();
+    mockPlaytime.mockReset().mockResolvedValue(emptyResult());
   });
 
   it('refuses when demo mode is on', () => {
@@ -171,6 +178,7 @@ describe('startDrain', () => {
     expect(mockMetadata).toHaveBeenCalled();
     expect(mockHltb).not.toHaveBeenCalled();
     expect(mockReviews).not.toHaveBeenCalled();
+    expect(mockPlaytime).not.toHaveBeenCalled();
 
     const completeCall = mockUpdate.mock.calls.find(
       ([, patch]) => patch.drainCompletedAt !== undefined && patch.drainCompletedAt !== null,
@@ -179,7 +187,7 @@ describe('startDrain', () => {
     expect(isDraining()).toBe(false);
   });
 
-  it('runs full mode stages in order (price-history, metadata, hltb, reviews)', async () => {
+  it('runs full mode stages in order (price-history, metadata, hltb, reviews, steam-playtime)', async () => {
     const seenOrder: string[] = [];
     mockPrime.mockImplementation(async () => {
       seenOrder.push('price-history');
@@ -197,11 +205,19 @@ describe('startDrain', () => {
       seenOrder.push('reviews');
       return emptyResult();
     });
+    mockPlaytime.mockImplementation(async () => {
+      seenOrder.push('steam-playtime');
+      return emptyResult();
+    });
 
     startDrain({ mode: 'full', userId: 'user-1' });
     await waitForDrain();
 
-    expect(seenOrder).toEqual(['price-history', 'metadata', 'hltb', 'reviews']);
+    expect(seenOrder).toEqual(['price-history', 'metadata', 'hltb', 'reviews', 'steam-playtime']);
+    // One batch through the nightly job's own entry point, with a progress
+    // callback and the drain's abort signal.
+    expect(mockPlaytime).toHaveBeenCalledTimes(1);
+    expect(mockPlaytime).toHaveBeenCalledWith(expect.any(Function), expect.any(AbortSignal));
   });
 
   it('halts on rate-limit and pauses the drain for 24h', async () => {
@@ -222,6 +238,7 @@ describe('startDrain', () => {
     // Reviews should never run because metadata halted the drain
     expect(mockHltb).not.toHaveBeenCalled();
     expect(mockReviews).not.toHaveBeenCalled();
+    expect(mockPlaytime).not.toHaveBeenCalled();
 
     // No drainCompletedAt was stamped
     const completeCall = mockUpdate.mock.calls.find(
@@ -303,5 +320,91 @@ describe('startDrain', () => {
     cancelDrain();
     resolvePrime(emptyResult());
     await waitForDrain();
+  });
+
+  describe('Steam playtime stage', () => {
+    function stubEarlierStagesEmpty(): void {
+      mockPrime.mockResolvedValue(emptyResult());
+      mockMetadata.mockResolvedValue(emptyResult());
+      mockHltb.mockResolvedValue(emptyResult());
+      mockReviews.mockResolvedValue(emptyResult());
+    }
+
+    function findPause() {
+      return mockUpdate.mock.calls.find(([, patch]) => patch.drainPauseReason === 'rate-limit');
+    }
+
+    function findComplete() {
+      return mockUpdate.mock.calls.find(
+        ([, patch]) => patch.drainCompletedAt !== undefined && patch.drainCompletedAt !== null,
+      );
+    }
+
+    it('reports the stage progress while a batch runs', async () => {
+      stubEarlierStagesEmpty();
+      const seen: DrainProgress[] = [];
+      mockPlaytime
+        .mockImplementationOnce(async (onProgress) => {
+          onProgress?.(2, 4, { gameName: 'Hades', status: 'matched' });
+          seen.push(getDrainProgress());
+          return makeResult({ attempted: 4, succeeded: 3, skipped: 1 });
+        })
+        .mockResolvedValueOnce(emptyResult());
+
+      startDrain({ mode: 'full', userId: 'user-1' });
+      await waitForDrain();
+
+      expect(seen).toHaveLength(1);
+      expect(seen[0].stage).toBe('steam-playtime');
+      expect(seen[0].stages['steam-playtime']).toMatchObject({ processed: 2, total: 4 });
+      // The stage keeps taking batches until the queue is empty.
+      expect(mockPlaytime).toHaveBeenCalledTimes(2);
+      expect(getDrainProgress().stages['steam-playtime'].processed).toBe(4);
+      expect(findComplete()).toBeDefined();
+    });
+
+    it('ends the stage on a throttled batch without pausing the drain', async () => {
+      stubEarlierStagesEmpty();
+      mockPlaytime
+        .mockResolvedValueOnce({ ...makeResult({ attempted: 3, succeeded: 2, failed: 1 }), throttled: true })
+        // Any further batch would be another round of Steam reads after a throttle.
+        .mockResolvedValue(makeResult({ attempted: 5, succeeded: 5 }));
+
+      startDrain({ mode: 'full', userId: 'user-1' });
+      await waitForDrain();
+
+      expect(mockPlaytime).toHaveBeenCalledTimes(1);
+      expect(findPause()).toBeUndefined();
+      expect(findComplete()).toBeDefined();
+      expect(isDraining()).toBe(false);
+    });
+
+    it('ends the stage when every read in a batch failed', async () => {
+      stubEarlierStagesEmpty();
+      // Failed games stay due, so the next batch would read the same games again.
+      mockPlaytime
+        .mockResolvedValueOnce(makeResult({ attempted: 3, failed: 3 }))
+        .mockResolvedValue(makeResult({ attempted: 5, succeeded: 5 }));
+
+      startDrain({ mode: 'full', userId: 'user-1' });
+      await waitForDrain();
+
+      expect(mockPlaytime).toHaveBeenCalledTimes(1);
+      expect(findPause()).toBeUndefined();
+      expect(findComplete()).toBeDefined();
+    });
+
+    it('leaves the reviews stage looping past a batch in which every game failed', async () => {
+      stubEarlierStagesEmpty();
+      mockReviews
+        .mockResolvedValueOnce(makeResult({ attempted: 3, failed: 3 }))
+        .mockResolvedValueOnce(emptyResult());
+
+      startDrain({ mode: 'full', userId: 'user-1' });
+      await waitForDrain();
+
+      expect(mockReviews).toHaveBeenCalledTimes(2);
+      expect(mockPlaytime).toHaveBeenCalledTimes(1);
+    });
   });
 });

@@ -12,6 +12,7 @@ const STAGE_LABELS: Record<DrainStage, string> = {
   metadata: 'Metadata',
   hltb: 'HowLongToBeat',
   reviews: 'Reviews',
+  'steam-playtime': 'Steam reviewer hours',
 };
 
 interface DrainStatusCardProps {

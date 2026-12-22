@@ -35,7 +35,7 @@ export interface OnboardingState {
 
 export type OnboardingStatePatch = Partial<OnboardingState>;
 
-export type DrainStage = 'price-history' | 'metadata' | 'hltb' | 'reviews';
+export type DrainStage = 'price-history' | 'metadata' | 'hltb' | 'reviews' | 'steam-playtime';
 
 export interface DrainStageProgress {
   stage: DrainStage;

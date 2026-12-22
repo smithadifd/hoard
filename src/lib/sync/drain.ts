@@ -9,9 +9,10 @@
  *   2. metadata      (refreshMetadata)    — full library, ~3s per game (Steam)
  *   3. hltb          (syncHltb)           — capped at 300 games (HLTB scraper)
  *   4. reviews       (syncReviews)        — full library, ~3s per game (Steam)
+ *   5. steam-playtime (syncSteamPlaytime) — reviewer-hours batches, ~3s per game (Steam)
  *
  * Drain modes:
- *   - 'full'      : all 4 stages
+ *   - 'full'      : all 5 stages
  *   - 'lite'      : price-history + metadata only
  *   - 'cron-only' : drain nothing — the wizard step just stamps state and exits
  *
@@ -28,6 +29,7 @@ import { primePriceHistory } from './price-history-backfill';
 import { refreshMetadata } from './metadata';
 import { syncHltb } from './hltb';
 import { syncReviews } from './reviews';
+import { syncSteamPlaytime } from './steam-playtime';
 import { updateOnboardingState, getOnboardingState } from '@/lib/onboarding/state';
 import { milestones } from '@/lib/onboarding/milestones';
 import { createNotification } from '@/lib/notifications/create';
@@ -53,10 +55,11 @@ const BUDGETS: Record<DrainStage, number> = {
   metadata: 750, // ~1500 Steam calls (2 per game)
   hltb: HLTB_CAP,
   reviews: 500, // ~1000 Steam calls (2 per game)
+  'steam-playtime': 500, // up to ~1000 Steam calls (at most 2 review pages per game)
 };
 
 const STAGES_BY_MODE: Record<DrainMode, DrainStage[]> = {
-  full: ['price-history', 'metadata', 'hltb', 'reviews'],
+  full: ['price-history', 'metadata', 'hltb', 'reviews', 'steam-playtime'],
   lite: ['price-history', 'metadata'],
   'cron-only': [],
 };
@@ -66,6 +69,7 @@ const STAGE_LABELS: Record<DrainStage, string> = {
   metadata: 'Metadata',
   hltb: 'HowLongToBeat',
   reviews: 'Reviews',
+  'steam-playtime': 'Steam reviewer hours',
 };
 
 // Module-level state. The orchestrator is single-instance — Hoard runs as one
@@ -87,6 +91,7 @@ function makeEmptyStageStats(): Record<DrainStage, DrainStageProgress> {
     metadata: { stage: 'metadata', processed: 0, total: 0, apiCalls: 0 },
     hltb: { stage: 'hltb', processed: 0, total: 0, apiCalls: 0 },
     reviews: { stage: 'reviews', processed: 0, total: 0, apiCalls: 0 },
+    'steam-playtime': { stage: 'steam-playtime', processed: 0, total: 0, apiCalls: 0 },
   };
 }
 
@@ -119,7 +124,17 @@ const STAGE_SYNC_FNS: Record<DrainStage, SyncFn> = {
   // syncHltb/syncReviews don't take a userId — they enrich the shared queue
   hltb: (onProgress, signal) => syncHltb(onProgress, signal),
   reviews: (onProgress, signal) => syncReviews(onProgress, signal),
+  // Same batch rule as the nightly job (getGamesForSteamPlaytimeSync), and the
+  // same per-game lock the game page uses.
+  'steam-playtime': (onProgress, signal) => syncSteamPlaytime(onProgress, signal),
 };
+
+/**
+ * Stages whose batches leave a failed game due, so a batch in which every read
+ * failed would only be followed by a batch of the same games. Such a batch
+ * ends the stage; the nightly job retries those games on its own schedule.
+ */
+const STOP_WHEN_NOTHING_RESOLVED: ReadonlySet<DrainStage> = new Set<DrainStage>(['steam-playtime']);
 
 interface StageRunResult {
   attempted: number;
@@ -191,6 +206,19 @@ async function runStage(
         };
       }
 
+      // The upstream throttled this batch and the sync stopped there, as the
+      // nightly job does. End the stage without pausing the drain: the games
+      // the batch did not reach stay due for the next scheduled run.
+      if (result.throttled) {
+        return {
+          attempted: cumAttempted,
+          succeeded: cumSucceeded,
+          failed: cumFailed,
+          cancelled: false,
+          rateLimited: false,
+        };
+      }
+
       // Probable rate-limit signal: enough attempts to be confident, almost
       // all failing. Upstream sync functions swallow per-game errors so they
       // never throw 429s at us — we infer it from the failure ratio.
@@ -204,6 +232,19 @@ async function runStage(
           failed: cumFailed,
           cancelled: false,
           rateLimited: true,
+        };
+      }
+
+      if (
+        STOP_WHEN_NOTHING_RESOLVED.has(stage) &&
+        result.stats.succeeded + result.stats.skipped === 0
+      ) {
+        return {
+          attempted: cumAttempted,
+          succeeded: cumSucceeded,
+          failed: cumFailed,
+          cancelled: false,
+          rateLimited: false,
         };
       }
     } catch (err) {
