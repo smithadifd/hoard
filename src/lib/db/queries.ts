@@ -1829,6 +1829,7 @@ function applySnapshotToGame(
           isReleased: game.isReleased ?? null,
         }).hours,
         personalInterest: scoreInputs.personalInterest ?? 3,
+        priceRecurrence: game.priceRecurrence,
       }, weights, thresholds);
       game.dealScore = score.overall;
       game.dealRating = score.rating;

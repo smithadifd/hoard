@@ -6,6 +6,15 @@
  */
 
 import { getEffectiveConfig } from '../config';
+import type { PriceRecurrence } from '../scoring/priceRecurrence';
+import {
+  LOW_DIGEST_GROUPS,
+  LOW_DIGEST_GROUP_HEADINGS,
+  formatRecurrenceLine,
+  lowDigestHeading,
+  recurrenceLineText,
+  type LowDigestGroup,
+} from '../scoring/recurrenceText';
 
 interface DiscordEmbed {
   title: string;
@@ -26,8 +35,25 @@ interface DiscordEmbed {
   timestamp?: string;
 }
 
-/** Framing for a condensed multi-game embed. */
-export type AtlDigestKind = 'new' | 'still' | 'short-history';
+/**
+ * Framing for a condensed multi-game embed: 'new' for a sale-day burst of
+ * immediate new lows, 'daily' for the once-daily "Today's low prices" digest.
+ */
+export type AtlDigestKind = 'new' | 'daily';
+
+/** One game line in a condensed digest embed. */
+export interface DigestEmbedGame {
+  title: string;
+  currentPrice: number;
+  regularPrice: number;
+  discountPercent: number;
+  store: string;
+  storeUrl: string;
+  /** Daily digest group; a missing group counts as too-short history. */
+  group?: LowDigestGroup;
+  /** Text after the price: "New low · was $X.XX", "2nd time near this price, last in Nov 2025", ... */
+  detail?: string;
+}
 
 export class DiscordClient {
   /**
@@ -114,18 +140,27 @@ export class DiscordClient {
     dollarsPerHourBasis?: string;
     reviewDescription?: string;
     dealScore?: number;
+    /** New low, repeat or not judgeable (priceRecurrence.ts), for the run's date. */
+    recurrence?: PriceRecurrence | null;
+    /** The snapshot's at-its-low flag; defaults to current price at or under the historical low. */
+    atLow?: boolean;
   }): Promise<boolean> {
     const isFree = game.currentPrice === 0;
-    const isAllTimeLow = game.currentPrice <= game.historicalLow;
+    // Only the shared classification may call a price new; a repeat or an
+    // unjudgeable history never gets the new-low framing.
+    const isNewLow = game.recurrence?.kind === 'new';
+    const lowLine = isFree
+      ? null
+      : recurrenceLineText(formatRecurrenceLine(game.recurrence, game.atLow ?? game.currentPrice <= game.historicalLow));
 
     let prefix: string;
     let color: number;
     if (isFree) {
       prefix = '🎁 FREE GAME';
       color = 0x9333ea; // Purple for free
-    } else if (isAllTimeLow) {
-      prefix = '🏆 ALL-TIME LOW';
-      color = 0x22c55e; // Green for ATL
+    } else if (isNewLow) {
+      prefix = '🏆 New low';
+      color = 0x22c55e; // Green for a new low
     } else {
       prefix = '💰 Deal Alert';
       color = 0xeab308; // Yellow otherwise
@@ -133,6 +168,7 @@ export class DiscordClient {
 
     const embed: DiscordEmbed = {
       title: `${prefix}: ${game.title}`,
+      description: lowLine ?? undefined,
       url: game.storeUrl,
       color,
       fields: [
@@ -191,40 +227,36 @@ export class DiscordClient {
   }
 
   /**
-   * Condense multiple ATL games into compact embeds. `kind` selects the framing:
-   * 'new' for a sale-day burst of games that just hit a new low, 'still' (default) for the
-   * once-daily roundup of games sitting at a previously-known low, 'short-history' for
-   * games at a low whose stored price history starts too long after launch to back an
-   * all-time-low claim (each line then carries the history start and the launch).
+   * Condense multiple games into compact embeds. `kind` selects the framing:
+   * 'new' for a sale-day burst of immediate new lows, 'daily' (default) for the
+   * once-daily "Today's low prices (N games)" digest, whose lines run in three
+   * groups: new lows, then repeats, then games whose history is too short to judge.
    * Each embed is one message: Discord rejects a message over 10 embeds or 6,000
    * total embed characters, so a large digest is not sent as a single payload.
    * Returns true only when every chunk was accepted. A rejected chunk does not
    * stop the later chunks.
    */
-  async sendAtlDigest(games: Array<{
-    title: string;
-    currentPrice: number;
-    regularPrice: number;
-    discountPercent: number;
-    store: string;
-    storeUrl: string;
-    /** 'short-history' only: earliest stored snapshot day and the launch as Steam reports it. */
-    historySince?: string;
-    launchLabel?: string;
-  }>, kind: AtlDigestKind = 'still'): Promise<boolean> {
+  async sendAtlDigest(games: DigestEmbedGame[], kind: AtlDigestKind = 'daily'): Promise<boolean> {
     if (games.length === 0) return true;
 
     const MAX_DESCRIPTION_LENGTH = 4000;
-    const lines: string[] = [];
-    for (const game of games) {
+    const gameLine = (game: DigestEmbedGame): string => {
       const price = game.currentPrice === 0
         ? '**FREE**'
         : `~~$${game.regularPrice.toFixed(2)}~~ **$${game.currentPrice.toFixed(2)}** (-${game.discountPercent}%)`;
-      const span =
-        kind === 'short-history' && game.historySince && game.launchLabel
-          ? ` · history since ${game.historySince}, launched ${game.launchLabel}`
-          : '';
-      lines.push(`[${game.title}](${game.storeUrl}) — ${price} @ ${game.store}${span}`);
+      const detail = game.detail ? ` · ${game.detail}` : '';
+      return `[${game.title}](${game.storeUrl}) — ${price} @ ${game.store}${detail}`;
+    };
+    const lines: string[] = [];
+    if (kind === 'daily') {
+      for (const group of LOW_DIGEST_GROUPS) {
+        const inGroup = games.filter((g) => (g.group ?? 'too-short') === group);
+        if (inGroup.length === 0) continue;
+        lines.push(`**${LOW_DIGEST_GROUP_HEADINGS[group]}**`);
+        for (const game of inGroup) lines.push(gameLine(game));
+      }
+    } else {
+      for (const game of games) lines.push(gameLine(game));
     }
 
     // Chunk lines so each embed description stays within Discord's safe limit.
@@ -265,30 +297,22 @@ export class DiscordClient {
 
   private buildDigestEmbed(lines: string[], totalCount: number, kind: AtlDigestKind, part?: number, totalParts?: number): DiscordEmbed {
     const suffix = part && totalParts ? ` (part ${part}/${totalParts})` : '';
-    const games = `${totalCount} game${totalCount === 1 ? '' : 's'}`;
-    if (kind === 'short-history') {
+    if (kind === 'new') {
       return {
-        title: `Low price, history too short to trust (${games})${suffix}`,
+        title: `New lows (${totalCount} game${totalCount === 1 ? '' : 's'})${suffix}`,
         description: lines.join('\n'),
-        // Amber: a caution about the data, not a deal accent.
-        color: 0xf59e0b,
-        footer: {
-          text: 'Hoard — Price history for these games starts long after launch; the all-time low is unverified until it backfills',
-        },
+        // Green matches the new-low accent in sendPriceAlert.
+        color: 0x22c55e,
+        footer: { text: 'Hoard — Each of these games just dropped below every earlier tracked price' },
         timestamp: new Date().toISOString(),
       };
     }
-    const isNew = kind === 'new';
     return {
-      title: `${isNew ? 'Just Hit' : 'Still at'} All-Time Low (${games})${suffix}`,
+      title: `${lowDigestHeading(totalCount)}${suffix}`,
       description: lines.join('\n'),
-      // Green matches the "new ATL" accent in sendPriceAlert; gray marks the lower-signal roundup.
-      color: isNew ? 0x22c55e : 0x6b7280,
-      footer: {
-        text: isNew
-          ? 'Hoard — These games just hit their lowest tracked price'
-          : 'Hoard — These games remain at their historical low price',
-      },
+      // Gray marks the lower-signal daily roundup.
+      color: 0x6b7280,
+      footer: { text: 'Hoard — New lows first, then repeats, then games whose history is too short to judge' },
       timestamp: new Date().toISOString(),
     };
   }

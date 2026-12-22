@@ -24,6 +24,8 @@ import {
   type PlaytimePreference,
   type PlaytimeSource,
 } from '@/lib/playtimeSource';
+import type { PriceRecurrence } from './priceRecurrence';
+import { formatRecurrenceLine } from './recurrenceText';
 
 export type { PlaytimeSource, PlaytimePreference };
 
@@ -35,6 +37,11 @@ interface ScoringInput {
   reviewDescription?: string;
   hltbMainHours: number | null;
   personalInterest: number;        // 1-5
+  /**
+   * New low, repeat or not judgeable (priceRecurrence.ts). Supplies the
+   * summary's wording at the low; absent, the summary says nothing about a low.
+   */
+  priceRecurrence?: PriceRecurrence | null;
 }
 
 export interface EffectivePlaytimeInput {
@@ -306,7 +313,7 @@ export function calculateDealScore(
     valueScore,
     interestScore,
     rating: getScoreRating(overall),
-    summary: generateSummary(priceScore, reviewScore, valueScore, isAtHistoricalLow, dollarsPerHour),
+    summary: generateSummary(priceScore, reviewScore, valueScore, isAtHistoricalLow, dollarsPerHour, input.priceRecurrence),
     dollarsPerHour,
     currentPrice: input.currentPrice,
     historicalLow: input.historicalLow,
@@ -377,12 +384,17 @@ function generateSummary(
   reviewScore: number,
   valueScore: number,
   isATL: boolean,
-  dollarsPerHour: number | null
+  dollarsPerHour: number | null,
+  recurrence?: PriceRecurrence | null,
 ): string {
   const parts: string[] = [];
 
-  if (isATL) parts.push('All-time low price');
-  else if (priceScore >= 80) parts.push('Near historical low');
+  if (isATL) {
+    // At the low, the shared classification picks the words ("New low", "Back
+    // at its low", ...). Without one, say nothing about a low.
+    const low = formatRecurrenceLine(recurrence, true);
+    if (low) parts.push(low.label);
+  } else if (priceScore >= 80) parts.push('Near historical low');
   else if (priceScore >= 60) parts.push('Good discount');
 
   if (reviewScore >= 90) parts.push('stellar reviews');

@@ -1,28 +1,14 @@
 import Link from 'next/link';
-import { Clock, Star, DollarSign, Sparkles, TrendingDown, Users } from 'lucide-react';
+import { Clock, Star, DollarSign, TrendingDown, Users } from 'lucide-react';
 import type { EnrichedGame } from '@/types';
 import { purchaseBasisLabel, resolvePurchaseBasis } from '@/lib/scoring/engine';
 import { DealIndicator } from '@/components/prices/DealIndicator';
 import { ValueReceivedIndicator } from '@/components/prices/ValueReceivedIndicator';
 import { ValueTargetNote } from '@/components/prices/ValueTargetNote';
 import { StalePriceLabel } from '@/components/prices/StalePriceLabel';
+import { PriceRecurrenceLine } from '@/components/prices/PriceRecurrenceLine';
 import { gameDetailHref, type GameDetailOrigin } from '@/lib/utils/backNav';
 import { GameImage } from './GameImage';
-
-/** Relative-time label for ATL badges. */
-function formatAtlAge(atlHitDate: string): string {
-  const hit = new Date(atlHitDate + 'T00:00:00Z').getTime();
-  if (Number.isNaN(hit)) return 'recently';
-  const today = new Date();
-  const todayUtc = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
-  const days = Math.max(0, Math.round((todayUtc - hit) / (1000 * 60 * 60 * 24)));
-  if (days <= 0) return 'today';
-  if (days === 1) return 'yesterday';
-  if (days < 7) return `${days} days ago`;
-  if (days < 14) return 'last week';
-  if (days < 30) return `${Math.floor(days / 7)} weeks ago`;
-  return `${Math.floor(days / 30)} months ago`;
-}
 
 /**
  * GameCard - Displays a game in the grid view with key info at a glance.
@@ -204,6 +190,15 @@ export function GameCard({ game, from }: GameCardProps) {
           <div className="text-[10px] text-muted-foreground/60">No price data</div>
         )}
 
+        {/* New low, repeat or not judgeable — the one shared classification */}
+        {game.currentPrice !== undefined && (
+          <PriceRecurrenceLine
+            recurrence={game.priceRecurrence}
+            atLow={game.isAtHistoricalLow === true}
+            className="text-[10px]"
+          />
+        )}
+
         {!game.isOwned && (
           <ValueTargetNote
             compact
@@ -225,23 +220,10 @@ export function GameCard({ game, from }: GameCardProps) {
         )}
 
         {/* Deal-section badge — set by /deals page sections */}
-        {game.dealBadge === 'new-atl' && game.atlHitDate && (
-          <div className="flex items-center gap-1 text-[10px] font-label uppercase tracking-wide text-teal/80">
-            <Sparkles className="h-3 w-3" />
-            New ATL {formatAtlAge(game.atlHitDate)}
-          </div>
-        )}
         {game.dealBadge === 'below-avg' && game.belowAvgPercent !== undefined && game.belowAvgPercent > 0 && (
           <div className="flex items-center gap-1 text-[10px] font-label uppercase tracking-wide text-teal/80">
             <TrendingDown className="h-3 w-3" />
             {Math.round(game.belowAvgPercent)}% below 90d avg
-          </div>
-        )}
-        {/* Backward-compat for the legacy recent-deals view (no dealBadge set) */}
-        {!game.dealBadge && game.atlHitDate && (
-          <div className="flex items-center gap-1 text-[10px] font-label uppercase tracking-wide text-teal/80">
-            <Sparkles className="h-3 w-3" />
-            Hit ATL {formatAtlAge(game.atlHitDate)}
           </div>
         )}
       </div>
