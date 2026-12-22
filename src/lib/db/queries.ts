@@ -23,7 +23,7 @@ import {
   recommendationEvents,
 } from './schema';
 import type { EnrichedGame, GameFilters } from '@/types';
-import { calculateDealScore, getEffectivePlaytimeHours } from '@/lib/scoring/engine';
+import { calculateDealScore, getEffectivePlaytimeHours, resolveEffectivePlaytime, resolvePurchaseBasis } from '@/lib/scoring/engine';
 import {
   applyCompletionTransition,
   canTransition,
@@ -53,7 +53,14 @@ import {
   type ShelfInputs,
   type ShelfReason,
 } from '@/lib/backlog/shelf';
-import { STEAM_PLAYTIME_GIVE_UP_MISSES, STEAM_PLAYTIME_MIN_SAMPLE, type PlaytimeSource } from '@/lib/playtimeSource';
+import {
+  NEW_MEMBERSHIP_PLAYTIME_PREFERENCE,
+  STEAM_PLAYTIME_GIVE_UP_MISSES,
+  STEAM_PLAYTIME_MIN_SAMPLE,
+  normalizePlaytimePreference,
+  storyHours,
+  type PlaytimePreference,
+} from '@/lib/playtimeSource';
 import {
   prioritizeMetadataRefresh,
   planSteamPlaytimeBatch,
@@ -518,14 +525,32 @@ export interface UpsertUserGameData {
   notes?: string;
 }
 
+/**
+ * True when the user already has a membership row for the game. Insert sites
+ * read it first so a newly created row (and only that) gets its stored deal
+ * score refreshed: a snapshot cached before the row existed may have been
+ * scored on another basis.
+ */
+function hasUserGameRow(gameId: number, userId: string): boolean {
+  return getDb()
+    .select({ id: userGames.id })
+    .from(userGames)
+    .where(and(eq(userGames.gameId, gameId), eq(userGames.userId, userId)))
+    .get() !== undefined;
+}
+
 export function upsertUserGame(gameId: number, data: UpsertUserGameData, userId: string): void {
   const db = getDb();
   const now = new Date().toISOString();
+  const isNewMembership = !hasUserGameRow(gameId, userId);
 
   db.insert(userGames)
     .values({
       userId,
       gameId,
+      // New membership only. Never in the conflict `set` below: a re-import or
+      // repeat sync keeps the existing row's preference.
+      playtimeSource: NEW_MEMBERSHIP_PLAYTIME_PREFERENCE,
       isOwned: data.isOwned ?? false,
       isWishlisted: data.isWishlisted ?? false,
       isWatchlisted: data.isWatchlisted ?? false,
@@ -566,9 +591,10 @@ export function upsertUserGame(gameId: number, data: UpsertUserGameData, userId:
 
   // Personal interest feeds the deal score's interest component. When the user
   // (re)rates it, refresh the stored snapshot score so deal-score sorts match
-  // the live badge. Bulk sync upserts don't pass personalInterest, so they skip
-  // this.
-  if (data.personalInterest !== undefined) recomputeLatestSnapshotDealScore(gameId);
+  // the live badge. A newly created row refreshes too: its automatic purchase
+  // basis may differ from the basis a snapshot cached before the row existed
+  // was scored on. Repeat syncs of existing rows skip this.
+  if (isNewMembership || data.personalInterest !== undefined) recomputeLatestSnapshotDealScore(gameId);
 }
 
 export interface SetCompletionStatusResult {
@@ -622,6 +648,7 @@ export function setCompletionStatus(
     .values({
       userId,
       gameId,
+      playtimeSource: NEW_MEMBERSHIP_PLAYTIME_PREFERENCE,
       isOwned: true,
       completionStatus: next.completionStatus,
       startedAt: next.startedAt,
@@ -639,6 +666,7 @@ export function setCompletionStatus(
     })
     .run();
 
+  if (!existing) recomputeLatestSnapshotDealScore(gameId);
   return { ok: true, state: next };
 }
 
@@ -654,13 +682,22 @@ export function setBacklogState(
   if (state !== null && !isBacklogState(state)) return false;
   const db = getDb();
   const now = new Date().toISOString();
+  const isNewMembership = !hasUserGameRow(gameId, userId);
   db.insert(userGames)
-    .values({ userId, gameId, isOwned: true, backlogState: state, updatedAt: now })
+    .values({
+      userId,
+      gameId,
+      playtimeSource: NEW_MEMBERSHIP_PLAYTIME_PREFERENCE,
+      isOwned: true,
+      backlogState: state,
+      updatedAt: now,
+    })
     .onConflictDoUpdate({
       target: [userGames.userId, userGames.gameId],
       set: { backlogState: state, updatedAt: now },
     })
     .run();
+  if (isNewMembership) recomputeLatestSnapshotDealScore(gameId);
   return true;
 }
 
@@ -671,13 +708,22 @@ export function setPriority(gameId: number, priority: number | null, userId: str
   if (priority !== null && (!Number.isFinite(priority) || priority < 0)) return false;
   const db = getDb();
   const now = new Date().toISOString();
+  const isNewMembership = !hasUserGameRow(gameId, userId);
   db.insert(userGames)
-    .values({ userId, gameId, isOwned: true, priority, updatedAt: now })
+    .values({
+      userId,
+      gameId,
+      playtimeSource: NEW_MEMBERSHIP_PLAYTIME_PREFERENCE,
+      isOwned: true,
+      priority,
+      updatedAt: now,
+    })
     .onConflictDoUpdate({
       target: [userGames.userId, userGames.gameId],
       set: { priority, updatedAt: now },
     })
     .run();
+  if (isNewMembership) recomputeLatestSnapshotDealScore(gameId);
   return true;
 }
 
@@ -1645,7 +1691,9 @@ interface BaseEnrichedRow {
   hltbCompletionist: number | null;
   steamPlaytimeMedian: number | null;
   steamPlaytimeSampleSize: number | null;
+  hltbManual: boolean | null;
   playtimeSource: string | null;
+  playtimeSourceChosenAt: string | null;
   isOwned: boolean | null;
   isWishlisted: boolean | null;
   isWatchlisted: boolean | null;
@@ -1689,7 +1737,11 @@ function mapBaseEnrichedGame(r: BaseEnrichedRow, bucket: TagBucket): EnrichedGam
     hltbCompletionist: r.hltbCompletionist ?? undefined,
     steamPlaytimeMedian: r.steamPlaytimeMedian ?? undefined,
     steamPlaytimeSampleSize: r.steamPlaytimeSampleSize ?? undefined,
-    playtimeSource: r.playtimeSource === 'steam_reviews' ? 'steam_reviews' : 'hltb',
+    hltbManual: r.hltbManual ?? undefined,
+    // Normalized, not collapsed: 'auto' reaches the card and detail labels, and
+    // no row (a lookup) reads as 'auto' — the basis joining would create.
+    playtimeSource: normalizePlaytimePreference(r.playtimeSource),
+    playtimeSourceChosenAt: r.playtimeSourceChosenAt ?? undefined,
     isOwned: r.isOwned ?? false,
     isWishlisted: r.isWishlisted ?? false,
     isWatchlisted: r.isWatchlisted ?? false,
@@ -1726,7 +1778,9 @@ function applySnapshotToGame(
   scoreInputs: {
     reviewScore: number | null;
     hltbMain: number | null;
+    hltbManual: boolean | null;
     steamPlaytimeMedian: number | null;
+    steamPlaytimeSampleSize: number | null;
     playtimeSource: string | null;
     personalInterest: number | null;
   },
@@ -1766,7 +1820,14 @@ function applySnapshotToGame(
         regularPrice: snapshot.priceRegular,
         historicalLow: snapshot.historicalLowPrice ?? snapshot.priceCurrent,
         reviewPercent: scoreInputs.reviewScore,
-        hltbMainHours: getEffectivePlaytimeHours({ ...scoreInputs, isReleased: game.isReleased ?? null }),
+        hltbMainHours: resolvePurchaseBasis({
+          playtimePreference: scoreInputs.playtimeSource,
+          hltbMain: scoreInputs.hltbMain,
+          hltbManual: scoreInputs.hltbManual,
+          steamPlaytimeMedian: scoreInputs.steamPlaytimeMedian,
+          steamPlaytimeSampleSize: scoreInputs.steamPlaytimeSampleSize,
+          isReleased: game.isReleased ?? null,
+        }).hours,
         personalInterest: scoreInputs.personalInterest ?? 3,
       }, weights, thresholds);
       game.dealScore = score.overall;
@@ -1799,11 +1860,23 @@ function applySnapshotToGame(
 export function recomputeLatestSnapshotDealScore(gameId: number): boolean {
   const db = getDb();
 
+  // Most callers (every new membership among them) hit games with no price
+  // yet; skip the scoring reads entirely then.
+  const anySnapshot = db
+    .select({ id: priceSnapshots.id })
+    .from(priceSnapshots)
+    .where(eq(priceSnapshots.gameId, gameId))
+    .limit(1)
+    .get();
+  if (!anySnapshot) return false;
+
   const game = db
     .select({
       reviewScore: games.reviewScore,
       hltbMain: games.hltbMain,
+      hltbManual: games.hltbManual,
       steamPlaytimeMedian: games.steamPlaytimeMedian,
+      steamPlaytimeSampleSize: games.steamPlaytimeSampleSize,
       isReleased: games.isReleased,
     })
     .from(games)
@@ -1820,12 +1893,16 @@ export function recomputeLatestSnapshotDealScore(gameId: number): boolean {
     .where(eq(userGames.gameId, gameId))
     .get();
   const personalInterest = interestRow?.personalInterest ?? 3;
-  const effectiveHours = getEffectivePlaytimeHours({
-    playtimeSource: interestRow?.playtimeSource ?? 'hltb',
+  // No membership row → null → the automatic basis, the same one a lookup's
+  // live badge shows and a new row is created with.
+  const effectiveHours = resolvePurchaseBasis({
+    playtimePreference: interestRow?.playtimeSource ?? null,
     hltbMain: game.hltbMain,
+    hltbManual: game.hltbManual,
     steamPlaytimeMedian: game.steamPlaytimeMedian,
+    steamPlaytimeSampleSize: game.steamPlaytimeSampleSize,
     isReleased: game.isReleased,
-  });
+  }).hours;
 
   const latest = db
     .select()
@@ -1909,10 +1986,12 @@ function applyValueReceivedToGame(
   },
 ): void {
   const { thresholds } = getScoringConfig();
+  const baseline = resolveEffectivePlaytime({ ...r, isReleased: r.isReleased ?? null });
   const vr = calculateValueReceived(
     {
       playtimeMinutes: r.playtimeMinutes ?? 0,
-      hltbMainHours: getEffectivePlaytimeHours({ ...r, isReleased: r.isReleased ?? null }),
+      hltbMainHours: baseline.hours,
+      baselineSource: baseline.source,
       reviewPercent: r.reviewScore,
       pricePaid: r.pricePaid,
       enjoymentRating: r.enjoymentRating,
@@ -2148,6 +2227,7 @@ export function getEnrichedGames(
       playtimeMinutes: userGames.playtimeMinutes,
       personalInterest: userGames.personalInterest,
       playtimeSource: userGames.playtimeSource,
+      playtimeSourceChosenAt: userGames.playtimeSourceChosenAt,
       interestRatedAt: userGames.interestRatedAt,
       enjoymentRating: userGames.enjoymentRating,
       lastPlayed: userGames.lastPlayed,
@@ -2261,7 +2341,9 @@ export function getEnrichedGames(
       applySnapshotToGame(base, snapshot, {
         reviewScore: r.reviewScore,
         hltbMain: r.hltbMain,
+        hltbManual: r.hltbManual,
         steamPlaytimeMedian: r.steamPlaytimeMedian,
+        steamPlaytimeSampleSize: r.steamPlaytimeSampleSize,
         playtimeSource: r.playtimeSource,
         personalInterest: r.personalInterest,
       });
@@ -2339,6 +2421,7 @@ export function getEnrichedGameById(gameId: number, userId: string): EnrichedGam
       playtimeMinutes: userGames.playtimeMinutes,
       personalInterest: userGames.personalInterest,
       playtimeSource: userGames.playtimeSource,
+      playtimeSourceChosenAt: userGames.playtimeSourceChosenAt,
       interestRatedAt: userGames.interestRatedAt,
       enjoymentRating: userGames.enjoymentRating,
       lastPlayed: userGames.lastPlayed,
@@ -2394,7 +2477,9 @@ export function getEnrichedGameById(gameId: number, userId: string): EnrichedGam
     applySnapshotToGame(game, snapshot, {
       reviewScore: row.reviewScore,
       hltbMain: row.hltbMain,
+      hltbManual: row.hltbManual,
       steamPlaytimeMedian: row.steamPlaytimeMedian,
+      steamPlaytimeSampleSize: row.steamPlaytimeSampleSize,
       playtimeSource: row.playtimeSource,
       personalInterest: row.personalInterest,
     });
@@ -2728,7 +2813,9 @@ export function getGamesForPriceSync(userId: string): Array<{
   itadGameId: string | null;
   reviewScore: number | null;
   hltbMain: number | null;
+  hltbManual: boolean | null;
   steamPlaytimeMedian: number | null;
+  steamPlaytimeSampleSize: number | null;
   isReleased: boolean | null;
   playtimeSource: string | null;
   personalInterest: number | null;
@@ -2743,7 +2830,9 @@ export function getGamesForPriceSync(userId: string): Array<{
       itadGameId: games.itadGameId,
       reviewScore: games.reviewScore,
       hltbMain: games.hltbMain,
+      hltbManual: games.hltbManual,
       steamPlaytimeMedian: games.steamPlaytimeMedian,
+      steamPlaytimeSampleSize: games.steamPlaytimeSampleSize,
       isReleased: games.isReleased,
       playtimeSource: userGames.playtimeSource,
       personalInterest: userGames.personalInterest,
@@ -2793,7 +2882,9 @@ export function getGamesByIdsForPriceFetch(gameIds: number[]): Array<{
   itadGameId: string | null;
   reviewScore: number | null;
   hltbMain: number | null;
+  hltbManual: boolean | null;
   steamPlaytimeMedian: number | null;
+  steamPlaytimeSampleSize: number | null;
   isReleased: boolean | null;
   playtimeSource: string | null;
   personalInterest: number | null;
@@ -2808,7 +2899,9 @@ export function getGamesByIdsForPriceFetch(gameIds: number[]): Array<{
       itadGameId: games.itadGameId,
       reviewScore: games.reviewScore,
       hltbMain: games.hltbMain,
+      hltbManual: games.hltbManual,
       steamPlaytimeMedian: games.steamPlaytimeMedian,
+      steamPlaytimeSampleSize: games.steamPlaytimeSampleSize,
       isReleased: games.isReleased,
       playtimeSource: userGames.playtimeSource,
       // personalInterest isn't user-scoped here (single-user price fetch); the
@@ -3145,15 +3238,18 @@ export function updateGameSteamPlaytime(
 }
 
 /**
- * Set which playtime basis ('hltb' | 'steam_reviews') feeds $/hour scoring for a
- * game, then refresh the stored deal score so the sort key tracks the badge —
- * exactly as {@link updateManualHltbData} does for a manual HLTB edit.
+ * Record an explicit purchase-basis selection ('auto' | 'hltb' |
+ * 'steam_reviews') and stamp when it was made, then refresh the stored deal
+ * score so the sort key tracks the badge — exactly as
+ * {@link updateManualHltbData} does for a manual HLTB edit. The stamp is what
+ * tells a deliberate choice from a legacy default; no insert, conflict update
+ * or sync ever writes it.
  */
-export function setPlaytimeSource(gameId: number, source: PlaytimeSource, userId: string): boolean {
+export function setPlaytimeSource(gameId: number, source: PlaytimePreference, userId: string): boolean {
   const db = getDb();
   const result = db
     .update(userGames)
-    .set({ playtimeSource: source })
+    .set({ playtimeSource: source, playtimeSourceChosenAt: new Date().toISOString() })
     .where(and(eq(userGames.gameId, gameId), eq(userGames.userId, userId)))
     .run();
 
@@ -4148,8 +4244,8 @@ export interface UpNextComputed {
 }
 
 /**
- * Assemble the per-game facts the Up-Next surface needs: effective playtime
- * basis (never raw hltbMain), snapshot-derived momentum + recency deltas,
+ * Assemble the per-game facts the Up-Next surface needs: story hours (never
+ * the reviewer median), snapshot-derived momentum + recency deltas,
  * and dormancy. Score is filled in by the caller so both the baseline
  * and the learned ranker can reuse this exact candidate assembly.
  */
@@ -4206,12 +4302,9 @@ function computeUpNextFacts(userId: string): UpNextComputed[] {
       totalMinutes,
       recentMinutes,
     );
-    const effectiveHours = getEffectivePlaytimeHours({
-      playtimeSource: r.playtimeSource,
-      hltbMain: r.hltbMain,
-      steamPlaytimeMedian: r.steamPlaytimeMedian,
-      isReleased: r.isReleased,
-    });
+    // Story hours only: completion ratio, "finish soon" and the remaining-hours
+    // reason are story-progress claims, and reviewer playtime never makes one.
+    const effectiveHours = storyHours(r);
     // Guard against a malformed lastPlayed: an unparseable date yields NaN,
     // which would otherwise flow into the ranker and poison the whole score.
     const parsedLastPlayed = r.lastPlayed ? Date.parse(r.lastPlayed) : NaN;
@@ -4975,6 +5068,7 @@ export function getUnreleasedWishlistGames(userId: string): EnrichedGame[] {
       playtimeMinutes: userGames.playtimeMinutes,
       personalInterest: userGames.personalInterest,
       playtimeSource: userGames.playtimeSource,
+      playtimeSourceChosenAt: userGames.playtimeSourceChosenAt,
       lastPlayed: userGames.lastPlayed,
       completionStatus: userGames.completionStatus,
       backlogState: userGames.backlogState,
@@ -5111,6 +5205,9 @@ export function markGameAsReleased(gameId: number): void {
     .set({ isReleased: true, updatedAt: new Date().toISOString() })
     .where(eq(games.id, gameId))
     .run();
+  // Launch can move the purchase basis (the automatic basis may take the
+  // reviewer median from now on), so keep the stored sort key in step.
+  recomputeLatestSnapshotDealScore(gameId);
 }
 
 /**
@@ -5146,6 +5243,8 @@ export function updateReleaseStatus(
     .set(set)
     .where(eq(games.id, gameId))
     .run();
+  // Launch alone can move the purchase basis; refresh the stored sort key.
+  if (patch.isReleased) recomputeLatestSnapshotDealScore(gameId);
 }
 
 // ============================================
@@ -5259,9 +5358,10 @@ export function updateGameMetadata(
   }
   db.update(games).set(set).where(eq(games.id, gameId)).run();
 
-  // A new review % shifts the review component of the deal score; keep the
-  // stored sort key in step with the live badge (as updateGameReviewData does).
-  if (patch.reviewScore !== undefined && patch.reviewScore !== null) {
+  // A new review % shifts the review component of the deal score, and launch
+  // can move the purchase basis; keep the stored sort key in step with the live
+  // badge (as updateGameReviewData does).
+  if ((patch.reviewScore !== undefined && patch.reviewScore !== null) || patch.isReleased === true) {
     recomputeLatestSnapshotDealScore(gameId);
   }
 }
@@ -5285,7 +5385,8 @@ export interface TriageGame {
   steamPlaytimeMedian: number | null;
   steamPlaytimeSampleSize: number | null;
   steamPlaytimeMissCount: number | null;
-  playtimeSource: 'hltb' | 'steam_reviews';
+  playtimeSource: PlaytimePreference;
+  playtimeSourceChosenAt: string | null;
   currentPrice: number | null;
   personalInterest: number;
   interestRatedAt: string | null;
@@ -5312,6 +5413,7 @@ export function getGamesForTriage(view: 'library' | 'wishlist' | 'missing-hltb' 
     steamPlaytimeSampleSize: number | null;
     steamPlaytimeMissCount: number | null;
     playtimeSource: string | null;
+    playtimeSourceChosenAt: string | null;
     personalInterest: number;
     interestRatedAt: string | null;
     enjoymentRating: number | null;
@@ -5350,6 +5452,7 @@ export function getGamesForTriage(view: 'library' | 'wishlist' | 'missing-hltb' 
       g.steam_playtime_sample_size as steamPlaytimeSampleSize,
       g.steam_playtime_miss_count as steamPlaytimeMissCount,
       ug.playtime_source as playtimeSource,
+      ug.playtime_source_chosen_at as playtimeSourceChosenAt,
       ug.personal_interest as personalInterest,
       ug.interest_rated_at as interestRatedAt,
       ug.enjoyment_rating as enjoymentRating,
@@ -5381,7 +5484,8 @@ export function getGamesForTriage(view: 'library' | 'wishlist' | 'missing-hltb' 
     steamPlaytimeMedian: r.steamPlaytimeMedian,
     steamPlaytimeSampleSize: r.steamPlaytimeSampleSize,
     steamPlaytimeMissCount: r.steamPlaytimeMissCount,
-    playtimeSource: r.playtimeSource === 'steam_reviews' ? 'steam_reviews' : 'hltb',
+    playtimeSource: normalizePlaytimePreference(r.playtimeSource),
+    playtimeSourceChosenAt: r.playtimeSourceChosenAt,
     currentPrice: r.currentPrice,
     personalInterest: r.personalInterest ?? 3,
     interestRatedAt: r.interestRatedAt,
@@ -5423,6 +5527,12 @@ export interface ActiveAlertRow extends PriceAlertRow {
   steamAppId: number;
   reviewDescription: string | null;
   hltbMain: number | null;
+  // Purchase-basis inputs: the alert's $/hr uses the same basis as its score.
+  hltbManual: boolean | null;
+  steamPlaytimeMedian: number | null;
+  steamPlaytimeSampleSize: number | null;
+  playtimeSource: string | null;
+  isReleased: boolean | null;
   // Latest price snapshot
   currentPrice: number;
   regularPrice: number;
@@ -5552,6 +5662,11 @@ export function getActivePriceAlerts(userId: string, now: Date = new Date()): Ac
     steamAppId: number;
     reviewDescription: string | null;
     hltbMain: number | null;
+    hltbManual: number | null;
+    steamPlaytimeMedian: number | null;
+    steamPlaytimeSampleSize: number | null;
+    playtimeSource: string | null;
+    isReleased: number | null;
     currentPrice: number;
     regularPrice: number;
     discountPercent: number;
@@ -5581,6 +5696,11 @@ export function getActivePriceAlerts(userId: string, now: Date = new Date()): Ac
       g.steam_app_id as steamAppId,
       g.review_description as reviewDescription,
       g.hltb_main as hltbMain,
+      g.hltb_manual as hltbManual,
+      g.steam_playtime_median as steamPlaytimeMedian,
+      g.steam_playtime_sample_size as steamPlaytimeSampleSize,
+      ug.playtime_source as playtimeSource,
+      g.is_released as isReleased,
       ps.price_current as currentPrice,
       ps.price_regular as regularPrice,
       ps.discount_percent as discountPercent,
@@ -5621,6 +5741,11 @@ export function getActivePriceAlerts(userId: string, now: Date = new Date()): Ac
     steamAppId: r.steamAppId,
     reviewDescription: r.reviewDescription,
     hltbMain: r.hltbMain,
+    hltbManual: r.hltbManual === null ? null : Boolean(r.hltbManual),
+    steamPlaytimeMedian: r.steamPlaytimeMedian,
+    steamPlaytimeSampleSize: r.steamPlaytimeSampleSize,
+    playtimeSource: r.playtimeSource,
+    isReleased: r.isReleased === null ? null : Boolean(r.isReleased),
     currentPrice: r.currentPrice,
     regularPrice: r.regularPrice,
     discountPercent: r.discountPercent,
@@ -5787,6 +5912,12 @@ export interface AutoAlertCandidate {
   steamAppId: number;
   reviewDescription: string | null;
   hltbMain: number | null;
+  // Purchase-basis inputs: the alert's $/hr uses the same basis as its score.
+  hltbManual: boolean | null;
+  steamPlaytimeMedian: number | null;
+  steamPlaytimeSampleSize: number | null;
+  playtimeSource: string | null;
+  isReleased: boolean | null;
   currentPrice: number;
   regularPrice: number;
   discountPercent: number;
@@ -5827,6 +5958,11 @@ export function getAutoAlertCandidates(userId: string, minDealScore: number, now
     steamAppId: number;
     reviewDescription: string | null;
     hltbMain: number | null;
+    hltbManual: number | null;
+    steamPlaytimeMedian: number | null;
+    steamPlaytimeSampleSize: number | null;
+    playtimeSource: string | null;
+    isReleased: number | null;
     currentPrice: number;
     regularPrice: number;
     discountPercent: number;
@@ -5851,6 +5987,11 @@ export function getAutoAlertCandidates(userId: string, minDealScore: number, now
       g.steam_app_id as steamAppId,
       g.review_description as reviewDescription,
       g.hltb_main as hltbMain,
+      g.hltb_manual as hltbManual,
+      g.steam_playtime_median as steamPlaytimeMedian,
+      g.steam_playtime_sample_size as steamPlaytimeSampleSize,
+      ug.playtime_source as playtimeSource,
+      g.is_released as isReleased,
       ps.price_current as currentPrice,
       ps.price_regular as regularPrice,
       ps.discount_percent as discountPercent,
@@ -5884,7 +6025,11 @@ export function getAutoAlertCandidates(userId: string, minDealScore: number, now
       )
   `) as RawRow[];
 
-  return rows;
+  return rows.map((r) => ({
+    ...r,
+    hltbManual: r.hltbManual === null ? null : Boolean(r.hltbManual),
+    isReleased: r.isReleased === null ? null : Boolean(r.isReleased),
+  }));
 }
 
 export function updateAutoAlertLastNotified(gameId: number, userId: string, notifiedPrice?: number): void {
@@ -5934,7 +6079,9 @@ export function getDealScoreDistribution(userId: string): Array<{ bucket: string
     SELECT ug.game_id as gameId, ug.personal_interest as personalInterest,
            ug.playtime_source as playtimeSource,
            g.review_score as reviewScore, g.hltb_main as hltbMain,
+           g.hltb_manual as hltbManual,
            g.steam_playtime_median as steamPlaytimeMedian,
+           g.steam_playtime_sample_size as steamPlaytimeSampleSize,
            g.is_released as isReleased
     FROM user_games ug
     JOIN games g ON g.id = ug.game_id
@@ -5946,7 +6093,9 @@ export function getDealScoreDistribution(userId: string): Array<{ bucket: string
     playtimeSource: string | null;
     reviewScore: number | null;
     hltbMain: number | null;
+    hltbManual: number | null;
     steamPlaytimeMedian: number | null;
+    steamPlaytimeSampleSize: number | null;
     isReleased: number | null;
   }>;
 
@@ -5969,10 +6118,14 @@ export function getDealScoreDistribution(userId: string): Array<{ bucket: string
       regularPrice: snapshot.priceRegular,
       historicalLow: snapshot.historicalLowPrice ?? snapshot.priceCurrent,
       reviewPercent: gameData.reviewScore,
-      hltbMainHours: getEffectivePlaytimeHours({
-        ...gameData,
+      hltbMainHours: resolvePurchaseBasis({
+        playtimePreference: gameData.playtimeSource,
+        hltbMain: gameData.hltbMain,
+        hltbManual: gameData.hltbManual == null ? null : gameData.hltbManual === 1,
+        steamPlaytimeMedian: gameData.steamPlaytimeMedian,
+        steamPlaytimeSampleSize: gameData.steamPlaytimeSampleSize,
         isReleased: gameData.isReleased == null ? null : gameData.isReleased === 1,
-      }),
+      }).hours,
       personalInterest: gameData.personalInterest ?? 3,
     }, weights, thresholds);
 
@@ -6141,7 +6294,9 @@ export function getDealOutcomeInputs(userId: string): DealOutcomeInput[] {
            ug.playtime_minutes as playtimeMinutes,
            ug.playtime_source as playtimeSource,
            g.hltb_main as hltbMain,
+           g.hltb_manual as hltbManual,
            g.steam_playtime_median as steamPlaytimeMedian,
+           g.steam_playtime_sample_size as steamPlaytimeSampleSize,
            g.review_score as reviewScore,
            ug.enjoyment_rating as enjoymentRating,
            ug.completion_status as completionStatus,
@@ -6158,7 +6313,9 @@ export function getDealOutcomeInputs(userId: string): DealOutcomeInput[] {
     playtimeMinutes: number | null;
     playtimeSource: string | null;
     hltbMain: number | null;
+    hltbManual: number | null;
     steamPlaytimeMedian: number | null;
+    steamPlaytimeSampleSize: number | null;
     reviewScore: number | null;
     enjoymentRating: number | null;
     completionStatus: string;
@@ -6223,7 +6380,9 @@ export function getDealOutcomeInputs(userId: string): DealOutcomeInput[] {
       playtimeMinutes: r.playtimeMinutes ?? 0,
       playtimeSource: r.playtimeSource,
       hltbMain: r.hltbMain,
+      hltbManual: r.hltbManual === null ? null : r.hltbManual === 1,
       steamPlaytimeMedian: r.steamPlaytimeMedian,
+      steamPlaytimeSampleSize: r.steamPlaytimeSampleSize,
       reviewPercent: r.reviewScore,
       enjoymentRating: r.enjoymentRating,
       completionStatus: r.completionStatus,

@@ -115,15 +115,16 @@ describe('selectShelf — Wanted order', () => {
     expect(result.cards.find((c) => c.gameId === 2)).toBeUndefined();
   });
 
-  it('counts Wanted games and those of 10 estimated hours or fewer', () => {
+  it('counts Wanted games and those of 10 story hours or fewer; reviewer time never counts as short', () => {
     const result = shelf([
       wanted(1, 5, { hltbMain: 10 }),
       wanted(2, 4, { hltbMain: 10.5 }),
       wanted(3, 4, { hltbMain: null }),
       wanted(4, 4, { steamPlaytimeMedian: 3 }),
+      wanted(5, 4, { steamPlaytimeMedian: 5, playtimeSource: 'auto' }),
     ]);
-    expect(result.wantedCount).toBe(4);
-    expect(result.wantedShortCount).toBe(2);
+    expect(result.wantedCount).toBe(5);
+    expect(result.wantedShortCount).toBe(1);
     const fromReviews = shelf([wanted(4, 4, { steamPlaytimeMedian: 3 })]).cards[0];
     expect(fromReviews.estimatedHours).toBe(3);
     expect(fromReviews.hoursSource).toBe('steam_reviews');

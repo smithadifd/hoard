@@ -107,7 +107,7 @@ describe('demo export privacy', () => {
         expect(db.prepare(`SELECT * FROM "${table}"`).all(), `private rows survived in ${table}`).toEqual([]);
       }
       const demoGames = db.prepare('SELECT * FROM user_games').all() as Record<string, unknown>[];
-      expect(demoGames).toEqual([expect.objectContaining({ user_id: 'demo', game_id: 1, is_owned: 1 })]);
+      expect(demoGames).toEqual([expect.objectContaining({ user_id: 'demo', game_id: 1, is_owned: 1, playtime_source: 'auto' })]);
       const tables = Object.values(schema).filter(isTable).map(getTableName);
       for (const table of tables) {
         for (const row of db.prepare(`SELECT * FROM "${table}"`).all() as Record<string, unknown>[]) {

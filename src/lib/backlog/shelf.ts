@@ -15,6 +15,7 @@
  */
 
 import { resolveEffectivePlaytime } from '@/lib/scoring/engine';
+import { storyHours } from '@/lib/playtimeSource';
 
 /** Cards in the wanted row. */
 export const SHELF_WANTED_SLOTS = 3;
@@ -26,7 +27,7 @@ export const SHELF_SKIP_DAYS = 7;
 export const SHELF_RESUME_WINDOW_DAYS = 60;
 /** Review score (percent) a default-interest game needs for the highly-reviewed tier. */
 export const SHELF_HIGHLY_REVIEWED_MIN = 85;
-/** A wanted game is "short" (footer count) at this many estimated hours or fewer. */
+/** A wanted game is "short" (footer count) at this many story hours or fewer. */
 export const SHELF_SHORT_HOURS = 10;
 
 export const SHELF_BUCKETS = ['shelf-wanted', 'shelf-resume'] as const;
@@ -119,7 +120,7 @@ export interface Shelf {
   cards: ShelfCard[];
   /** Size of the Wanted tier (explicit interest 4 or 5) among eligible games. */
   wantedCount: number;
-  /** Of the Wanted tier, games with known estimated hours of SHELF_SHORT_HOURS or fewer. */
+  /** Of the Wanted tier, games with known story hours of SHELF_SHORT_HOURS or fewer (never reviewer time). */
   wantedShortCount: number;
 }
 
@@ -405,6 +406,9 @@ export function selectShelf(opts: SelectShelfOptions): Shelf {
   return {
     cards,
     wantedCount: wantedTier.length,
-    wantedShortCount: wantedTier.filter((r) => r.hours !== null && r.hours <= SHELF_SHORT_HOURS).length,
+    wantedShortCount: wantedTier.filter((r) => {
+      const story = storyHours(r.candidate);
+      return story !== null && story <= SHELF_SHORT_HOURS;
+    }).length,
   };
 }

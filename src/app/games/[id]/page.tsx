@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { ArrowLeft, Star, Clock, Gamepad2, DollarSign, ExternalLink, Users } from 'lucide-react';
 import { getEnrichedGameById, getPriceAlertForGame, getScoringConfig } from '@/lib/db/queries';
 import { getSession } from '@/lib/auth-helpers';
-import { calculateDealScore, resolveEffectivePlaytime } from '@/lib/scoring/engine';
+import { calculateDealScore, purchaseBasisLabel, resolvePurchaseBasis } from '@/lib/scoring/engine';
 import { GameImage } from '@/components/games/GameImage';
 import { GameUserControls } from '@/components/games/GameUserControls';
 import { PriceBadge } from '@/components/prices/PriceBadge';
@@ -50,15 +50,19 @@ export default async function GameDetailPage({
   const game = getEnrichedGameById(gameId, session.user.id);
   if (!game) notFound();
 
-  // The source that ACTUALLY drives $/hour (may differ from the stored preference
-  // when an HLTB-less released game falls back to the review median). Used to
-  // label the basis honestly in the UI.
-  const { source: effectivePlaytimeSource, hours: effectivePlaytimeHours } = resolveEffectivePlaytime({
-    playtimeSource: game.playtimeSource,
+  // The purchase basis that ACTUALLY drives $/hour (may differ from the stored
+  // preference, e.g. Automatic with no usable median uses story hours). One
+  // resolution drives the breakdown, the chip, the toggle and the label.
+  const purchaseBasis = resolvePurchaseBasis({
+    playtimePreference: game.playtimeSource ?? null,
     hltbMain: game.hltbMain ?? null,
+    hltbManual: game.hltbManual ?? null,
     steamPlaytimeMedian: game.steamPlaytimeMedian ?? null,
+    steamPlaytimeSampleSize: game.steamPlaytimeSampleSize ?? null,
     isReleased: game.isReleased ?? null,
   });
+  const { source: effectivePlaytimeSource, hours: effectivePlaytimeHours } = purchaseBasis;
+  const purchaseBasisText = purchaseBasisLabel(purchaseBasis, game.playtimeSourceChosenAt);
 
   // Lookup mode: game exists in DB from a search lookup but not yet in user's library/wishlist.
   // lastViewedAt is stamped by /api/games/lookup on click (both insert and existing-row paths),
@@ -193,7 +197,7 @@ export default async function GameDetailPage({
                 <Users className="h-4 w-4 text-muted-foreground" />
                 <div>
                   <div className="text-sm font-medium">
-                    ~{game.steamPlaytimeMedian}h median play
+                    ~{game.steamPlaytimeMedian}h reviewers&apos; median playtime
                     {effectivePlaytimeSource === 'steam_reviews' && (
                       <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded text-[10px] bg-primary/10 text-primary align-middle">
                         $/hr basis
@@ -312,9 +316,12 @@ export default async function GameDetailPage({
                   hourlyRate={game.valueTargetHourlyRate}
                   estimateSource={effectivePlaytimeSource}
                   estimateHours={effectivePlaytimeHours}
-                  estimateManual={game.hltbManual === true}
+                  estimateManual={purchaseBasis.storyOrigin === 'manual'}
                 />
               )}
+              <p className="text-xs text-muted-foreground" data-testid="purchase-basis">
+                $/hr basis: {purchaseBasisText}
+              </p>
             </>
           )}
 
@@ -445,13 +452,15 @@ export default async function GameDetailPage({
             />
           )}
 
-          {/* Playtime-source toggle — pick which playtime drives $/hour. Shown once
-              a Steam-review median exists, so there's a genuine choice to make. */}
-          {!isLookupMode && game.steamPlaytimeMedian !== undefined && (
+          {/* Purchase-basis toggle (Automatic · Story · Reviews). Always offered
+              outside lookup mode: Automatic is a choice even before any median
+              or story hours exist. */}
+          {!isLookupMode && (
             <PlaytimeSourceToggle
               gameId={game.id}
-              source={game.playtimeSource ?? 'hltb'}
-              effectiveSource={effectivePlaytimeSource}
+              preference={purchaseBasis.preference}
+              chosenAt={game.playtimeSourceChosenAt}
+              basis={purchaseBasis}
               hltbMain={game.hltbMain}
               steamPlaytimeMedian={game.steamPlaytimeMedian}
             />

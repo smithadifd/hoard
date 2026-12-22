@@ -169,6 +169,13 @@
       "when": 1797892801026,
       "tag": "0023_notification_prices",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "6",
+      "when": 1797979201024,
+      "tag": "0024_playtime_source_chosen_at",
+      "breakpoints": true
     }
   ]
 }

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { calculateDealScore } from '@/lib/scoring/engine';
 
 const { getGame, scoringConfig } = vi.hoisted(() => {
@@ -119,6 +119,61 @@ it('distinguishes a length estimate from the target by source on the detail view
   )).toBeTruthy();
   expect(screen.getByText('12h main')).toBeTruthy();
   expect(screen.getByText('Value ($/hr)').parentElement?.textContent).not.toContain('No data');
+});
+
+describe('purchase basis on the detail view', () => {
+  const both = { hltbMain: 20, steamPlaytimeMedian: 50, steamPlaytimeSampleSize: 120, isReleased: true };
+  const prices = { currentPrice: 30, regularPrice: 60, historicalLow: 30, reviewScore: 85 };
+
+  async function renderPage(game: Record<string, unknown>) {
+    getGame.mockReturnValue(pricedWishlist({ ...prices, ...game }));
+    render(await GameDetailPage({ params: Promise.resolve({ id: '1' }), searchParams: Promise.resolve({}) }));
+  }
+
+  it('D1: an automatic row scores, chips and labels the reviewers\' median', async () => {
+    await renderPage({ ...both, playtimeSource: 'auto' });
+    const onMedian = calculateDealScore({
+      currentPrice: 30, regularPrice: 60, historicalLow: 30, reviewPercent: 85, hltbMainHours: 50, personalInterest: 3,
+    }, scoringConfig.weights, scoringConfig.thresholds);
+    const onStory = calculateDealScore({
+      currentPrice: 30, regularPrice: 60, historicalLow: 30, reviewPercent: 85, hltbMainHours: 5, personalInterest: 3,
+    }, scoringConfig.weights, scoringConfig.thresholds);
+    expect(onMedian.overall).not.toBe(onStory.overall);
+    expect(screen.getByText(new RegExp(`${onMedian.overall} —`))).toBeTruthy();
+    const tile = screen.getByText(/reviewers' median playtime$/);
+    expect(tile.textContent).toContain('$/hr basis');
+    expect(screen.getByTestId('purchase-basis').textContent)
+      .toBe("$/hr basis: Automatic: ~50h reviewers' median playtime (from 120 reviews)");
+  });
+
+  it('D4: the toggle shows Automatic selected and says which source it resolved to', async () => {
+    await renderPage({ ...both, playtimeSource: 'auto' });
+    expect(screen.getByRole('button', { name: /Automatic/ }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: /Story/ }).getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByText(/^Automatic: using Steam reviewers' median playtime/)).toBeTruthy();
+  });
+
+  it('E2: an explicit story choice with no story hours stays selected and says it is using the median', async () => {
+    await renderPage({ ...both, hltbMain: undefined, playtimeSource: 'hltb', playtimeSourceChosenAt: '2026-12-01T00:00:00.000Z' });
+    expect(screen.getByRole('button', { name: /Story/ }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByText(/^No story hours — \$\/hour is using Steam reviewers' median playtime/)).toBeTruthy();
+    expect(screen.getByTestId('purchase-basis').textContent).toMatch(/^\$\/hr basis: Your choice: ~50h reviewers' median/);
+  });
+
+  it('E3: an automatic row with no median and no story still offers the toggle', async () => {
+    await renderPage({ playtimeSource: 'auto' });
+    expect(screen.getByRole('button', { name: /Automatic/ }).getAttribute('aria-pressed')).toBe('true');
+    expect((screen.getByRole('button', { name: /Story/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: /Reviews/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/no estimate, so value is scored neutral/)).toBeTruthy();
+  });
+
+  it('D8: a free offer has no deal breakdown or $/hr but still names its basis', async () => {
+    await renderPage({ ...both, playtimeSource: 'auto', currentPrice: 0, valueTargetState: 'free' });
+    expect(screen.queryByText('Value ($/hr)')).toBeNull();
+    expect(screen.queryByText(/\/hr$/)).toBeNull();
+    expect(screen.getByTestId('purchase-basis').textContent).toContain("reviewers' median playtime");
+  });
 });
 
 it('keeps a free offer and an invalid target as separate detail-view states', async () => {

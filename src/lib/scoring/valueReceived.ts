@@ -17,7 +17,7 @@
 
 import type { ScoringThresholds } from './types';
 import { DEFAULT_THRESHOLDS } from './types';
-import { getMaxDollarsPerHour, getEffectivePlaytimeHours } from './engine';
+import { getMaxDollarsPerHour, resolveEffectivePlaytime, type PlaytimeSource } from './engine';
 
 export type ValueReceivedTier = 'unrealized' | 'approaching' | 'realized' | 'exceeded';
 // 'none' = no honest baseline to grade against (played, but no HLTB estimate and no price).
@@ -25,7 +25,10 @@ export type ValueReceivedLens = 'time' | 'money' | 'none';
 
 export interface ValueReceivedInput {
   playtimeMinutes: number;       // user_games.playtimeMinutes (0 = never played)
-  hltbMainHours: number | null;  // games.hltbMain (HOURS)
+  hltbMainHours: number | null;  // baseline hours (resolveEffectivePlaytime), HOURS
+  // What supplied the baseline hours. 'steam_reviews' words the summary as a
+  // comparison with reviewers' median playtime, never as story progress.
+  baselineSource?: PlaytimeSource | null;
   reviewPercent: number | null;  // games.reviewScore (0-100) — selects the $/hr tier
   pricePaid: number | null;      // user_games.pricePaid (USD); null/<=0 → time lens only
   // Post-play enjoyment ("the payoff", 1-5). When set, it LEADS the verdict and the
@@ -99,24 +102,36 @@ const MONEY_PHRASE: Record<ValueReceivedTier, string> = {
   unrealized: 'below a fair rate so far',
 };
 
-/**
- * Hours that size an owned game's completion/value baseline: the same effective
- * playtime (HLTB, or the Steam review median when HLTB is missing) that drives
- * the tier itself. Null when there is no positive baseline to show.
- */
-export function getValueReceivedBaselineHours(game: {
+interface BaselineGame {
   playtimeSource?: string | null;
   hltbMain?: number | null;
   steamPlaytimeMedian?: number | null;
   isReleased?: boolean | null;
-}): number | null {
-  const hours = getEffectivePlaytimeHours({
+}
+
+/**
+ * The owned-game baseline and what supplied it: the same effective playtime
+ * (HLTB, or the Steam review median when HLTB is missing) that drives the tier
+ * itself. Deliberately not the purchase basis: the tier math and its SQL twin
+ * stay unchanged, and 'auto' reads like 'hltb' here. Null hours when there is
+ * no positive baseline to show.
+ */
+export function resolveValueReceivedBaseline(game: BaselineGame): {
+  source: PlaytimeSource | null;
+  hours: number | null;
+} {
+  const { source, hours } = resolveEffectivePlaytime({
     playtimeSource: game.playtimeSource,
     hltbMain: game.hltbMain ?? null,
     steamPlaytimeMedian: game.steamPlaytimeMedian ?? null,
     isReleased: game.isReleased ?? null,
   });
-  return hours !== null && hours > 0 ? hours : null;
+  return hours !== null && hours > 0 ? { source, hours } : { source: null, hours: null };
+}
+
+/** Hours that size an owned game's completion/value baseline; see resolveValueReceivedBaseline. */
+export function getValueReceivedBaselineHours(game: BaselineGame): number | null {
+  return resolveValueReceivedBaseline(game).hours;
 }
 
 export function valueReceivedTierLabel(tier: ValueReceivedTier): string {
@@ -278,7 +293,7 @@ export function calculateValueReceived(
     realizedDollarsPerHour: null,
     hoursToBreakEven, // may be non-null when a price is set but the game is unplayed
     receivedExpectedValue: null,
-    summary: timeSummary(tier, hoursPlayed, estimatedHours),
+    summary: timeSummary(tier, hoursPlayed, estimatedHours, input.baselineSource ?? null),
     enjoymentRating: rating,
     // Time lens has no $/hr efficiency tier, so the rating-led verdict carries no qualifier.
     verdict: rating !== null ? formatVerdict(rating, null) : null,
@@ -302,10 +317,18 @@ function timeTier(ratio: number): ValueReceivedTier {
 
 // Hours played against the same baseline hours the tier is graded on — never a
 // percent, which reads as a finish prediction. No baseline → hours played only.
-function timeSummary(tier: ValueReceivedTier, hoursPlayed: number, estimatedHours: number | null): string {
+// A reviewer-median baseline is named as such: it is how long reviewers played,
+// not the game's length and not story progress.
+function timeSummary(
+  tier: ValueReceivedTier,
+  hoursPlayed: number,
+  estimatedHours: number | null,
+  baselineSource: PlaytimeSource | null,
+): string {
   if (hoursPlayed <= 0) return 'Never played — value unrealized';
   if (estimatedHours === null) return noBaselineSummary(hoursPlayed);
-  return `${hoursPlayed}h played of ~${estimatedHours}h estimated — ${TIME_PHRASE[tier]}`;
+  const baseline = baselineSource === 'steam_reviews' ? "reviewers' median" : 'estimated';
+  return `${hoursPlayed}h played of ~${estimatedHours}h ${baseline} — ${TIME_PHRASE[tier]}`;
 }
 
 function noBaselineSummary(hoursPlayed: number): string {

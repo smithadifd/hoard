@@ -25,6 +25,7 @@ const DEMO_SEED_PATH = join(ROOT, 'data', 'demo', 'demo-seed.db');
 const RELEASE_STATUS_MIGRATION_TAG = '0020_release_status';
 const OBSERVED_AT_MIGRATION_TAG = '0022_observed_at';
 const NOTIFICATION_PRICES_MIGRATION_TAG = '0023_notification_prices';
+const PLAYTIME_SOURCE_CHOSEN_AT_MIGRATION_TAG = '0024_playtime_source_chosen_at';
 
 /**
  * Inspect and alter under the same write lock, then journal in that transaction.
@@ -189,7 +190,8 @@ export async function runMigrations({
         applied.has(tag) &&
         tag !== RELEASE_STATUS_MIGRATION_TAG &&
         tag !== OBSERVED_AT_MIGRATION_TAG &&
-        tag !== NOTIFICATION_PRICES_MIGRATION_TAG
+        tag !== NOTIFICATION_PRICES_MIGRATION_TAG &&
+        tag !== PLAYTIME_SOURCE_CHOSEN_AT_MIGRATION_TAG
       ) continue;
 
       if (tag === ACCOUNT_ISSUER_MIGRATION_TAG) {
@@ -231,6 +233,13 @@ export async function runMigrations({
         if (migrateAdditiveColumns(db, tag, [
           ['price_alerts', 'notified_price', 'REAL'],
           ['user_games', 'last_auto_alert_price', 'REAL'],
+        ])) migrationsRan++;
+        continue;
+      }
+
+      if (tag === PLAYTIME_SOURCE_CHOSEN_AT_MIGRATION_TAG) {
+        if (migrateAdditiveColumns(db, tag, [
+          ['user_games', 'playtime_source_chosen_at', 'TEXT'],
         ])) migrationsRan++;
         continue;
       }

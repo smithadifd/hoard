@@ -59,7 +59,26 @@ Once `dollarsPerHour` and `maxAcceptable` are known, the score is stepped (not l
 | `$/hr ≤ maxAcceptable × 2.0` | 25 |
 | `$/hr > maxAcceptable × 2.0` | 10 |
 
-Edge cases: if HLTB hours are unknown or zero, the score is 50 (neutral). Free games (`price <= 0`) always score 100.
+Edge cases: if the hours are unknown or zero, the score is 50 (neutral). Free games (`price <= 0`) score 100 when hours are known.
+
+### Purchase basis
+
+The hours behind every buy-side $/hour — the live deal score, the stored score the wishlist sorts by, the $/hr on cards and the detail page, alert payloads and Deal Outcomes' predicted $/hr — come from one function, `resolvePurchaseBasis` (`src/lib/scoring/engine.ts`). Each game's membership stores a preference in `user_games.playtime_source`:
+
+| Preference | Order |
+|---|---|
+| **Automatic** (`auto`), released or unknown release | a usable reviewers' median → story hours (cached or entered) → unknown |
+| **Automatic**, not yet released | story hours → unknown (a pre-launch median is noise) |
+| **Story** (`hltb`) | story hours, even 0 → for a released game, the reviewers' median → unknown |
+| **Reviews** (`steam_reviews`) | the reviewers' median → story hours → unknown |
+
+A median is usable when it is positive and drawn from at least 20 reviews; story hours are usable when positive. Under Automatic, anything else is not an estimate: the hours stay unknown and the value score is neutral.
+
+Every game added to a library or wishlist from now on starts on Automatic. Games already tracked keep the preference they had — the old default and a deliberate story choice look the same, so both stay on Story, and their scores do not move. A choice in the detail page's **$/hour basis** control (Automatic · Story · Reviews) is recorded with the time it was made (`playtime_source_chosen_at`); a re-import or sync never changes either value. A game you looked up but have not added is shown on Automatic, the basis adding it would give.
+
+The label always names the source: "~50h reviewers' median playtime (from 120 reviews)", "20h main story (HowLongToBeat, cached)" or "(entered by you)", or "No playtime estimate". It is prefixed "Automatic" for the automatic default and "Your choice" for an explicit selection.
+
+Reviewer time never stands in for story progress. Up Next's "finish soon" bucket, its remaining-hours reason, the shelf's short-game count and the length filters read story hours only.
 
 Unknown or zero hours leave the value score at 50. That gap is not filled with a guess. Separately, a priced game you have not bought shows how long you would need to play for the **current offer** to meet your configured $/hr target for its review tier:
 
