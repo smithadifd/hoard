@@ -8,6 +8,7 @@ import { GameImage } from '@/components/games/GameImage';
 import { GameUserControls } from '@/components/games/GameUserControls';
 import { PriceBadge } from '@/components/prices/PriceBadge';
 import { StalePriceLabel } from '@/components/prices/StalePriceLabel';
+import { PriceRecurrenceLine } from '@/components/prices/PriceRecurrenceLine';
 import { DealIndicator } from '@/components/prices/DealIndicator';
 import { ScoreBreakdown } from '@/components/prices/ScoreBreakdown';
 import { ValueReceivedBreakdown } from '@/components/prices/ValueReceivedBreakdown';
@@ -76,6 +77,7 @@ export default async function GameDetailPage({
         reviewPercent: game.reviewScore ?? null,
         hltbMainHours: effectivePlaytimeHours,
         personalInterest: game.personalInterest,
+        priceRecurrence: game.priceRecurrence,
       }, scoringConfig.weights, scoringConfig.thresholds)
     : null;
 
@@ -269,15 +271,18 @@ export default async function GameDetailPage({
                     )}
                   </div>
                 </div>
+                {/* New low, repeat or not judgeable — the one shared classification */}
+                <PriceRecurrenceLine
+                  recurrence={game.priceRecurrence}
+                  atLow={game.isAtHistoricalLow === true}
+                  className="text-xs"
+                />
                 {game.dealSummary && (
                   <p className="text-xs text-muted-foreground">{game.dealSummary}</p>
                 )}
                 {game.historicalLow !== undefined && (
                   <p className="text-xs text-muted-foreground">
                     Historical low: ${game.historicalLow.toFixed(2)}
-                    {game.isAtHistoricalLow && (
-                      <span className="ml-1 text-deal-great font-bold">Currently at ATL!</span>
-                    )}
                   </p>
                 )}
                 <div className="mt-4 pt-3 border-t border-white/[0.06]">

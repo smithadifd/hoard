@@ -3831,10 +3831,11 @@ describe('one latest price', () => {
   }
 
   function notificationsFor(gameId: number, digestSend: boolean) {
+    const now = new Date('2026-12-20T19:00:00Z');
     const evaluated = evaluateExplicitAlerts(
-      getActivePriceAlerts('default', new Date('2026-12-20T19:00:00Z')),
+      classifyForRun(getActivePriceAlerts('default', now), now, 1),
       1,
-      new Date('2026-12-20T19:00:00Z'),
+      now,
       24,
       digestSend,
     );
@@ -3902,6 +3903,17 @@ describe('one latest price', () => {
   });
 });
 
+/**
+ * Attach the shared price-recurrence classification for the run's date, the way
+ * checkPriceAlerts does before it evaluates. The classification reads the same
+ * `min_snapshots_for_atl_alert` floor the evaluation is given.
+ */
+function classifyForRun<T extends { gameId: number }>(rows: T[], now: Date, minSnapshots: number) {
+  setSetting('min_snapshots_for_atl_alert', String(minSnapshots));
+  const recurrence = getPriceRecurrence(rows.map((r) => r.gameId), now.toISOString().slice(0, 10));
+  return rows.map((r) => ({ ...r, priceRecurrence: recurrence.get(r.gameId) ?? null }));
+}
+
 describe('persisted notification prices', () => {
   afterEach(() => vi.useRealTimers());
 
@@ -3930,9 +3942,12 @@ describe('persisted notification prices', () => {
         .where(sql`${schema.priceSnapshots.gameId} = ${gameId} AND ${schema.priceSnapshots.store} = ${store} AND ${schema.priceSnapshots.snapshotDate} = '2026-12-20'`).run();
     }
     function evaluate() {
+      const now = new Date();
       return kind === 'explicit'
-        ? evaluateExplicitAlerts(getActivePriceAlerts('default', new Date()), 1, new Date(), 24, false)
-        : evaluateAutoAlertCandidates(getAutoAlertCandidates('default', 50, new Date()), 1, new Date(), 24, false, 'default');
+        ? evaluateExplicitAlerts(classifyForRun(getActivePriceAlerts('default', now), now, 1), 1, now, 24, false)
+        : evaluateAutoAlertCandidates(
+          classifyForRun(getAutoAlertCandidates('default', 50, now), now, 1), 1, now, 24, false, 'default',
+        );
     }
     function stamp() {
       return kind === 'explicit'
@@ -4294,8 +4309,10 @@ describe('same-day baseline when price history begins today', () => {
   function evaluateRun(kind: Kind, minSnapshots = 1) {
     const now = new Date('2026-12-21T19:00:00.000Z');
     return kind === 'explicit'
-      ? evaluateExplicitAlerts(getActivePriceAlerts('default', now), minSnapshots, now, 24, false)
-      : evaluateAutoAlertCandidates(getAutoAlertCandidates('default', 50, now), minSnapshots, now, 24, false, 'default');
+      ? evaluateExplicitAlerts(classifyForRun(getActivePriceAlerts('default', now), now, minSnapshots), minSnapshots, now, 24, false)
+      : evaluateAutoAlertCandidates(
+        classifyForRun(getAutoAlertCandidates('default', 50, now), now, minSnapshots), minSnapshots, now, 24, false, 'default',
+      );
   }
 
   function seedWatchedGame(kind: Kind, steamAppId: number, title: string) {
@@ -4392,9 +4409,16 @@ describe('same-day baseline when price history begins today', () => {
         observedAt: '2026-12-21T13:00:00.000Z',
       });
 
-      const sent = evaluateRun(kind).notifications;
-      expect(sent.map((n) => n.alertPayload?.currentPrice)).toEqual([5]);
+      // The reader still finds the $10 baseline either way.
       expect(readRows(kind)[0]).toMatchObject({ currentPrice: 5, prevHistoricalLowPrice: 10 });
+      const individual = evaluateRun(kind).notifications.filter((n) => n.type === 'individual');
+      if (earlierDate) {
+        expect(individual.map((n) => n.alertPayload?.currentPrice)).toEqual([5]);
+      } else {
+        // Every row is from today: no earlier day to compare with, so the price is the
+        // first recorded one and never a new low.
+        expect(individual).toEqual([]);
+      }
     });
 
     it(`${kind}: an earlier-date row with a NULL historical low does not block the same-day baseline`, () => {
@@ -4453,21 +4477,18 @@ describe('same-day baseline when price history begins today', () => {
       expect(evaluateRun(kind).notifications).toEqual([]);
     });
 
-    it(`${kind}: a $5 low after $20 and $15 earlier the same day alerts exactly once`, () => {
+    it(`${kind}: a $5 low after $20 and $15 earlier the same day, with no earlier day, is never a new low`, () => {
       const gameId = threeSameDayObservations(kind);
 
       const rows = readRows(kind);
       expect(rows).toHaveLength(1);
-      // The baseline is the $15 row observed earlier today.
+      // The reader's baseline is the $15 row observed earlier today.
       expect(rows[0]).toMatchObject({ gameId, store: 'steam', currentPrice: 5, historicalLowPrice: 5, prevHistoricalLowPrice: 15 });
 
-      const first = evaluateRun(kind).notifications;
-      expect(first).toHaveLength(1);
-      expect(first[0]).toMatchObject({ type: 'individual', gameId, alertPayload: { currentPrice: 5 } });
-      first[0].onSent();
-
-      // A second run with no new row does not alert again.
-      expect(evaluateRun(kind).notifications).toEqual([]);
+      // History begins today, so the shared classification calls it the first recorded
+      // price: no immediate new-low alert, on this run or the next.
+      expect(evaluateRun(kind).notifications.filter((n) => n.type === 'individual')).toEqual([]);
+      expect(evaluateRun(kind).notifications.filter((n) => n.type === 'individual')).toEqual([]);
     });
 
     it(`${kind}: a same-date row observed with or after the current row, or with NULL observed_at, is never the baseline`, () => {

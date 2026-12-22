@@ -1754,6 +1754,7 @@ function applySnapshotToGame(
       reviewPercent: scoreInputs.reviewScore,
       hltbMainHours: getEffectivePlaytimeHours({ ...scoreInputs, isReleased: game.isReleased ?? null }),
       personalInterest: scoreInputs.personalInterest ?? 3,
+      priceRecurrence: game.priceRecurrence,
     }, weights, thresholds);
     game.dealScore = score.overall;
     game.dealRating = score.rating;

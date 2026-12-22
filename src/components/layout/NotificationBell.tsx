@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell } from 'lucide-react';
 import { NotificationPanel } from './NotificationPanel';
 import { DealDigestModal } from '@/components/notifications/DealDigestModal';
-import type { DealDigestGame } from '@/components/notifications/parseDigestGames';
+import type { DealDigest } from '@/components/notifications/parseDigestGames';
 import type { NotificationRow } from '@/lib/notifications/types';
 
 const UNREAD_POLL_MS = 30_000;
@@ -27,7 +27,7 @@ export function NotificationBell() {
   const [unread, setUnread] = useState(0);
   const [notifications, setNotifications] = useState<NotificationRow[]>([]);
   const [loading, setLoading] = useState(false);
-  const [digestGames, setDigestGames] = useState<DealDigestGame[] | null>(null);
+  const [digest, setDigest] = useState<DealDigest | null>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
 
   // Click-outside dismiss (matches UserMenu pattern)
@@ -122,15 +122,15 @@ export function NotificationBell() {
           loading={loading}
           onDismiss={handleDismiss}
           onDismissAll={handleDismissAll}
-          onOpenDigest={(games) => {
-            setDigestGames(games);
+          onOpenDigest={(opened) => {
+            setDigest(opened);
             setOpen(false);
           }}
           onClose={() => setOpen(false)}
         />
       )}
 
-      <DealDigestModal games={digestGames} onClose={() => setDigestGames(null)} />
+      <DealDigestModal digest={digest} onClose={() => setDigest(null)} />
     </div>
   );
 }
