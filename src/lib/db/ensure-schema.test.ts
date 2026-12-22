@@ -12,7 +12,7 @@ process.env.DATABASE_URL = TMP_DB;
 
 // NOTE: deliberately NOT mocking './index' — we want the real bootstrap.
 import { getDb } from './index';
-import { insertPlaytimeSnapshot, getPlaytimeHistory, setCompletionStatus, upsertUserGame, updateUserGame } from './queries';
+import { insertPlaytimeSnapshot, getPlaytimeHistory, setCompletionStatus, updateAlertLastNotified, updateAutoAlertLastNotified, upsertUserGame, updateUserGame } from './queries';
 
 afterAll(() => {
   try {
@@ -93,6 +93,23 @@ describe('ensureSchema bootstrap (dev path, no migrations)', () => {
     expect(row.started_at).toBeTruthy();
   });
 
+  it('persists announced prices beside both notification stamps on a dev boot', () => {
+    const client = getDb().$client;
+    const info = client.prepare(`INSERT INTO games (steam_app_id, title) VALUES (?, ?)`).run(100, 'Notification prices');
+    const gameId = Number(info.lastInsertRowid);
+    client.prepare('INSERT INTO user_games (game_id) VALUES (?)').run(gameId);
+    const alert = client.prepare('INSERT INTO price_alerts (game_id) VALUES (?)').run(gameId);
+    updateAlertLastNotified(Number(alert.lastInsertRowid), 5);
+    updateAutoAlertLastNotified(gameId, 'default', 5);
+    // Digest-only stamps must not erase the last individually announced price.
+    updateAlertLastNotified(Number(alert.lastInsertRowid));
+    updateAutoAlertLastNotified(gameId, 'default');
+    expect(client.prepare('SELECT notified_price, last_notified_at FROM price_alerts WHERE game_id = ?').get(gameId))
+      .toEqual({ notified_price: 5, last_notified_at: expect.any(String) });
+    expect(client.prepare('SELECT last_auto_alert_price, last_auto_alert_at FROM user_games WHERE game_id = ?').get(gameId))
+      .toEqual({ last_auto_alert_price: 5, last_auto_alert_at: expect.any(String) });
+  });
+
   it('adds the purchase-date columns so a dated price confirm works without migrations', () => {
     const client = getDb().$client;
     const cols = (client.prepare(`PRAGMA table_info(user_games)`).all() as { name: string }[]).map(
@@ -100,7 +117,7 @@ describe('ensureSchema bootstrap (dev path, no migrations)', () => {
     );
     expect(cols).toEqual(expect.arrayContaining(['purchased_at', 'purchased_at_suggested']));
 
-    const info = client.prepare(`INSERT INTO games (steam_app_id, title) VALUES (?, ?)`).run(100, 'Dated');
+    const info = client.prepare(`INSERT INTO games (steam_app_id, title) VALUES (?, ?)`).run(101, 'Dated');
     const gameId = Number(info.lastInsertRowid);
     upsertUserGame(gameId, { isOwned: true }, 'default');
     expect(updateUserGame(gameId, { pricePaid: 9.99, purchasedAt: '2015-03-02' }, 'default')).toBe(true);
