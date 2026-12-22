@@ -23,6 +23,8 @@ const DEMO_MODE = process.env.DEMO_MODE === 'true';
 const DEMO_SEED_PATH = join(ROOT, 'data', 'demo', 'demo-seed.db');
 
 const RELEASE_STATUS_MIGRATION_TAG = '0020_release_status';
+const OBSERVED_AT_MIGRATION_TAG = '0022_observed_at';
+const NOTIFICATION_PRICES_MIGRATION_TAG = '0023_notification_prices';
 
 /**
  * Inspect and alter under the same write lock, then journal in that transaction.
@@ -58,6 +60,51 @@ function migrateReleaseStatus(db, sqlContent) {
     if (alreadyApplied) return false;
     db.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)').run(
       RELEASE_STATUS_MIGRATION_TAG,
+      Date.now(),
+    );
+    return true;
+  }).immediate();
+}
+
+/**
+ * Additive columns, journaled independently per migration. Inspect each present
+ * table under the same lock and add only absent columns. Account-only databases
+ * skip absent tables. Existing rows stay NULL.
+ */
+function migrateAdditiveColumns(db, tag, additions) {
+  return db.transaction(() => {
+    const alreadyApplied = db
+      .prepare('SELECT 1 FROM __drizzle_migrations WHERE hash = ? LIMIT 1')
+      .get(tag) !== undefined;
+    for (const [tableName, columnName, type] of additions) {
+      const table = db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+        .get(tableName);
+      if (!table) continue;
+      let column = db.prepare(`PRAGMA table_xinfo(${tableName})`).all()
+        .find((candidate) => candidate.name.toLowerCase() === columnName);
+      if (!column) {
+        if (alreadyApplied) {
+          throw new Error(`Applied ${tag} migration is missing ${tableName}.${columnName}`);
+        }
+        db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${type}`);
+        column = db.prepare(`PRAGMA table_xinfo(${tableName})`).all()
+          .find((candidate) => candidate.name.toLowerCase() === columnName);
+      }
+      if (
+        !column ||
+        column.type.toUpperCase() !== type ||
+        column.notnull !== 0 ||
+        (column.dflt_value !== null && column.dflt_value.toUpperCase() !== 'NULL') ||
+        column.pk !== 0 ||
+        column.hidden !== 0
+      ) {
+        throw new Error(`Incompatible ${tableName}.${columnName} schema: expected a nullable ${type} with no non-NULL default`);
+      }
+    }
+    if (alreadyApplied) return false;
+    db.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)').run(
+      tag,
       Date.now(),
     );
     return true;
@@ -137,8 +184,13 @@ export async function runMigrations({
     let migrationsRan = 0;
     for (const entry of journal.entries) {
       const tag = entry.tag;
-      // Revalidate the release column even when a journal marker already exists.
-      if (applied.has(tag) && tag !== RELEASE_STATUS_MIGRATION_TAG) continue;
+      // Revalidate schema-aware repairs even when a journal marker already exists.
+      if (
+        applied.has(tag) &&
+        tag !== RELEASE_STATUS_MIGRATION_TAG &&
+        tag !== OBSERVED_AT_MIGRATION_TAG &&
+        tag !== NOTIFICATION_PRICES_MIGRATION_TAG
+      ) continue;
 
       if (tag === ACCOUNT_ISSUER_MIGRATION_TAG) {
         console.log(`[startup] Applying migration: ${tag}`);
@@ -167,6 +219,19 @@ export async function runMigrations({
 
       if (tag === RELEASE_STATUS_MIGRATION_TAG) {
         if (migrateReleaseStatus(db, sqlContent)) migrationsRan++;
+        continue;
+      }
+
+      if (tag === OBSERVED_AT_MIGRATION_TAG) {
+        if (migrateAdditiveColumns(db, tag, [['price_snapshots', 'observed_at', 'TEXT']])) migrationsRan++;
+        continue;
+      }
+
+      if (tag === NOTIFICATION_PRICES_MIGRATION_TAG) {
+        if (migrateAdditiveColumns(db, tag, [
+          ['price_alerts', 'notified_price', 'REAL'],
+          ['user_games', 'last_auto_alert_price', 'REAL'],
+        ])) migrationsRan++;
         continue;
       }
 

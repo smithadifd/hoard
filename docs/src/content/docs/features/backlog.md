@@ -12,7 +12,11 @@ By default the page uses `playtimeStatus: 'backlog'`, which matches two kinds of
 - Games where you've played less than `backlog_threshold_percent` of the HowLongToBeat main-story estimate. The default threshold is 10% — so a 20-hour game counts as backlog until you've logged 2 hours.
 - Games with no HLTB data, where you've played less than 15 minutes (the `BACKLOG_FALLBACK_MINUTES` constant in `src/lib/db/queries.ts`).
 
-The threshold is configurable via the `backlog_threshold_percent` setting (range: 1–50). Games flagged with `isIgnored` are always excluded when `playtimeStatus` is `backlog` — marking a game ignored removes it from the pool without deleting your library record.
+The threshold is configurable via the `backlog_threshold_percent` setting (range: 1–50).
+
+## Done games
+
+`user_games.is_ignored` is the one Done flag for an owned game. The detail page's toggle sets it through `PATCH /api/games/[id]` with `isIgnored: true`, and `isIgnored: false` undoes it at any time. A Done game leaves every play surface: the backlog grid under every playtime filter (the backlog page always sets `hideDone`, and no URL can turn it off), the shelf and Up Next. It stays in the Library and in the triage rating view, so a finished game can still be rated. Hoard never sets a completion status from playtime or a rating.
 
 ## Strict filters
 
@@ -36,7 +40,7 @@ The data-quality filters that operate independently of `strictFilters`:
 | `minInterest` | `number` | Minimum personal interest rating (1–5) |
 | `hideUnreleased` | `boolean` | Filters out unreleased games |
 | `requireCompleteData` | `boolean` | Requires review score, HLTB data, and price history |
-| `isIgnored` | `boolean` | Stored per game in `user_games`; excluded automatically in backlog mode |
+| `hideDone` | `boolean` | Leaves out Done (`isIgnored`) games under any playtime filter; always on for the backlog page |
 | `minReview` | `number` | Minimum Steam review percentage |
 
 ## Presets

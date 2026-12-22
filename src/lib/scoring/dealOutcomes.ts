@@ -78,6 +78,8 @@ export interface DealOutcome {
   predictedDollarsPerHour: number | null;
   /** pricePaid ÷ hoursPlayed, from {@link calculateValueReceived}'s money lens. Null until played. */
   realizedDollarsPerHour: number | null;
+  /** Steam playtime in hours (playtime_minutes / 60, one decimal). */
+  hoursPlayed: number;
   enjoymentRating: number | null;
   completionStatus: string;
   genres: string[];
@@ -209,6 +211,7 @@ export function computeDealOutcome(
     pricePaid: input.pricePaid,
     predictedDollarsPerHour,
     realizedDollarsPerHour,
+    hoursPlayed: vr.hoursPlayed,
     enjoymentRating: input.enjoymentRating,
     completionStatus: input.completionStatus,
     genres: input.genres,

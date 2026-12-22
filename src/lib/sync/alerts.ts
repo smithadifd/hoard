@@ -70,6 +70,32 @@ export function alreadyNotifiedForSnapshot(
   return notified >= snapshot;
 }
 
+/**
+ * Already notified for this observed low, not for the whole day.
+ *
+ * A current price strictly below the low last announced is a new observation,
+ * even on the same date. The same price, or a higher one, must not re-fire.
+ * With no recorded notified price, fall back to snapshot-identity dedup so a
+ * repeated identical snapshot still fires once.
+ */
+export function alreadyNotifiedForObservedLow(
+  lastNotifiedAt: string | null | undefined,
+  latestSnapshotAt: string | null | undefined,
+  currentPrice: number | null | undefined,
+  notifiedPrice: number | null | undefined,
+): boolean {
+  if (notifiedPrice != null && currentPrice != null && currentPrice < notifiedPrice) {
+    return false;
+  }
+  if (notifiedPrice != null && currentPrice != null && currentPrice > notifiedPrice) {
+    return true;
+  }
+  if (notifiedPrice != null && currentPrice != null && currentPrice === notifiedPrice) {
+    return true;
+  }
+  return alreadyNotifiedForSnapshot(lastNotifiedAt, latestSnapshotAt);
+}
+
 const LAST_DIGEST_DATE_KEY = 'last_atl_digest_date';
 
 /** Local YYYY-MM-DD for the server timezone — the dedup key for the once-daily digest. */
@@ -357,13 +383,20 @@ export function evaluateExplicitAlerts(
         : null;
     if (shortEntry) shortHistory++;
     const atlTriggered = !!alert.notifyOnAllTimeLow && !!alert.isHistoricalLow && !atlGated && !shortEntry;
-    // A new ATL only counts as "new" once per snapshot. The daily-deduped snapshot
-    // doesn't advance on a second same-day run, so without this guard isNewAtl would
-    // keep seeing the previous-day baseline and re-fire the same alert every run.
+    // A new ATL counts once per observed low. A later same-day row cheaper than
+    // the low already announced is a new observation; the same price or a higher
+    // one is not, even though its created_at is newer than lastNotifiedAt.
+    // A repeated identical snapshot still dedups on created_at when no notified
+    // price is recorded.
     const isNew =
       atlTriggered &&
       isNewAtl(alert.prevHistoricalLowPrice, alert.historicalLowPrice) &&
-      !alreadyNotifiedForSnapshot(alert.lastNotifiedAt, alert.latestSnapshotAt);
+      !alreadyNotifiedForObservedLow(
+        alert.lastNotifiedAt,
+        alert.latestSnapshotAt,
+        alert.currentPrice,
+        alert.notifiedLowPrice,
+      );
 
     const shouldNotify = isFree || triggeredByThreshold || atlTriggered;
     if (!shouldNotify) {
@@ -402,7 +435,7 @@ export function evaluateExplicitAlerts(
         // Free and explicit-threshold hits stay individual even in a burst; only a generic
         // new ATL is foldable into the sale digest.
         individualKind: isFree || triggeredByThreshold ? 'priority' : 'new-atl',
-        onSent: () => updateAlertLastNotified(alert.id),
+        onSent: () => updateAlertLastNotified(alert.id, alert.currentPrice),
       });
     } else if (alert.discountPercent > 0) {
       // Still-at-ATL with a real discount — goes to the once-daily digest. Frequency is
@@ -478,11 +511,16 @@ export function evaluateAutoAlertCandidates(
         continue;
       }
     }
-    // See the explicit-alert path: gate the new-ATL bypass to once per snapshot so a
-    // second same-day run doesn't re-fire against the unchanged daily snapshot.
+    // See the explicit-alert path: a lower same-day price is a new low; the
+    // same price or a higher one must not re-fire.
     const isNew =
       isNewAtl(candidate.prevHistoricalLowPrice, candidate.historicalLowPrice) &&
-      !alreadyNotifiedForSnapshot(candidate.lastAutoAlertAt, candidate.latestSnapshotAt);
+      !alreadyNotifiedForObservedLow(
+        candidate.lastAutoAlertAt,
+        candidate.latestSnapshotAt,
+        candidate.currentPrice,
+        candidate.notifiedLowPrice,
+      );
 
     if (isFree || isNew) {
       // Throttle: skip if recently notified. A genuine new ATL bypasses — a
@@ -503,7 +541,7 @@ export function evaluateAutoAlertCandidates(
         alertPayload: buildAlertPayload(candidate, candidate.dealScore),
         // Auto alerts only ever fire free or new-ATL; free is high-signal and stays individual.
         individualKind: isFree ? 'priority' : 'new-atl',
-        onSent: () => updateAutoAlertLastNotified(candidate.gameId, effectiveUserId),
+        onSent: () => updateAutoAlertLastNotified(candidate.gameId, effectiveUserId, candidate.currentPrice),
       });
     } else if (candidate.discountPercent > 0) {
       // Still-at-ATL with a discount — once-daily digest, gated like the explicit path.
@@ -552,9 +590,10 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
   try {
     const config = getEffectiveConfig();
     const effectiveUserId = userId ?? getFirstUserId();
-    const activeAlerts = getActivePriceAlerts(effectiveUserId);
-    const discord = getDiscordClient();
     const now = new Date();
+    // Readers leave out any game whose latest price is stale at `now`.
+    const activeAlerts = getActivePriceAlerts(effectiveUserId, now);
+    const discord = getDiscordClient();
 
     // The still-at-ATL digest is a once-daily reminder, decoupled from the 12h price-check
     // cadence. On non-digest runs we still queue individual (new-ATL/threshold/free) alerts,
@@ -604,7 +643,7 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
     const autoAtlEnabled = getSetting('auto_atl_deal_alerts') !== 'false';
     if (autoAtlEnabled) {
       const minScore = 55;
-      const candidates = getAutoAlertCandidates(effectiveUserId, minScore);
+      const candidates = getAutoAlertCandidates(effectiveUserId, minScore, now);
       console.log(`[AlertCheck] ${candidates.length} auto ATL deal candidates`);
 
       const autoResult = evaluateAutoAlertCandidates(

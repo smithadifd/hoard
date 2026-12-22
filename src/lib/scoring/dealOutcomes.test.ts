@@ -23,6 +23,11 @@ function makeInput(overrides: Partial<DealOutcomeInput> = {}): DealOutcomeInput 
 }
 
 describe('computeDealOutcome', () => {
+  it('carries Steam hours played (minutes / 60, one decimal), not the estimate', () => {
+    const outcome = computeDealOutcome(makeInput({ playtimeMinutes: 390, hltbMain: 12, pricePaid: 20 }));
+    expect(outcome.hoursPlayed).toBe(6.5);
+  });
+
   it('hits when realized $/hr is at or below predicted $/hr', () => {
     // 20 played hours against a $20 price → $1.00/hr realized vs $2.00/hr predicted.
     const outcome = computeDealOutcome(makeInput({ playtimeMinutes: 1200, hltbMain: 10, pricePaid: 20 }));

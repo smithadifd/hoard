@@ -26,6 +26,8 @@ With no price recorded, the score is pure completion: hours played versus the Ho
 
 The 80% floor for "realized" is deliberate: HowLongToBeat is a crowd-sourced estimate, not a contract, so getting most of the way through counts as beating it.
 
+The summary states hours played against that same estimate, such as "6.5h played of ~12h estimated — value building", never a percent of the main story. A played game with no estimate shows its hours played only.
+
 ### Money lens (once you record a price)
 
 On a game's detail page, the **What you paid** card lets you enter the purchase price. It's optional, and it's the only honest source — Steam's API doesn't expose what you actually paid, and Hoard won't invent a number for you. Recording a price unlocks the money lens: your *realized* dollars-per-hour, graded against the exact same per-review-tier thresholds the deal score uses.
