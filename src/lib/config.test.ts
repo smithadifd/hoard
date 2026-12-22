@@ -32,7 +32,6 @@ describe('getConfig', () => {
     delete process.env.NEXT_PUBLIC_APP_URL;
     delete process.env.CRON_PRICE_CHECK;
     delete process.env.CRON_LIBRARY_SYNC;
-    delete process.env.CRON_HLTB_SYNC;
     delete process.env.CRON_REVIEW_SYNC;
     delete process.env.ALERT_THROTTLE_HOURS;
     delete process.env.ATL_DIGEST_HOUR;
@@ -74,7 +73,7 @@ describe('getConfig', () => {
 
     expect(config.cronPriceCheck).toBe('0 */12 * * *');
     expect(config.cronLibrarySync).toBe('0 3 * * *');
-    expect(config.cronHltbSync).toBe('0 2 * * 0,3');
+    expect('cronHltbSync' in config).toBe(false);
     expect(config.cronReviewSync).toBe('0 4 * * 0');
     expect(config.cronBackup).toBe('0 4 * * *');
   });

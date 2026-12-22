@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useCallback, useRef } from 'react';
-import { Save, Loader2, CheckCircle, AlertCircle, Library, Heart, DollarSign, Clock, Star, X } from 'lucide-react';
+import { Save, Loader2, CheckCircle, AlertCircle, Library, Heart, DollarSign, Star, X } from 'lucide-react';
 import { readSSEStream } from '@/lib/utils/sse';
 import { SECRET_SETTING_KEYS } from '@/lib/validations';
 
@@ -34,7 +34,6 @@ export function SettingsForm({ initialSettings, secretsConfigured }: SettingsFor
     library: 'idle',
     wishlist: 'idle',
     prices: 'idle',
-    hltb: 'idle',
     reviews: 'idle',
   });
   const [syncMessage, setSyncMessage] = useState<Record<string, string>>({});
@@ -319,19 +318,6 @@ export function SettingsForm({ initialSettings, secretsConfigured }: SettingsFor
               })}
               onCancel={() => handleCancel('prices')}
               disabled={!hasItadKey}
-            />
-            <SyncButton
-              label="Sync HLTB"
-              icon={<Clock className="h-4 w-4" />}
-              status={syncStatus.hltb}
-              message={syncMessage.hltb}
-              detail={syncDetail.hltb}
-              onClick={() => handleStreamSync('hltb', '/api/sync', {
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ type: 'hltb' }),
-              })}
-              onCancel={() => handleCancel('hltb')}
-              disabled={!hasSteamKeys}
             />
             <SyncButton
               label="Sync Reviews"

@@ -125,10 +125,11 @@ export const milestones = {
     });
   },
 
-  async drainComplete(userId: string, mode: DrainMode): Promise<void> {
+  /** `summary` names what the drain worked on, from `describeDrainStages`. */
+  async drainComplete(userId: string, mode: DrainMode, summary: string): Promise<void> {
     await fireMilestone(userId, 'drain-complete', {
       title: 'Initial enrichment finished',
-      description: `Your library has prices, metadata${mode === 'full' ? ', play-time estimates, and reviews' : ''} ready to use.`,
+      description: `The ${mode} drain finished its first pass: ${summary}. Nightly runs fill in anything it did not reach.`,
     });
   },
 

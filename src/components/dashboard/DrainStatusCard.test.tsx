@@ -4,16 +4,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DrainStatusCard } from './DrainStatusCard';
 import type { DrainProgress, DrainStage, DrainStageProgress } from '@/lib/onboarding/types';
 
-const STAGES: DrainStage[] = ['price-history', 'metadata', 'hltb', 'reviews', 'steam-playtime'];
+const STAGES: DrainStage[] = ['steam-playtime', 'price-history', 'metadata', 'reviews'];
 
 function makeProgress(stage: DrainStage, processed: number, total: number): DrainProgress {
   const stages = Object.fromEntries(
-    STAGES.map((s) => [s, { stage: s, processed: 0, total: 0, apiCalls: 0 }]),
+    STAGES.map((s) => [s, { stage: s, processed: 0, total: 0, succeeded: 0, apiCalls: 0 }]),
   ) as Record<DrainStage, DrainStageProgress>;
-  stages[stage] = { stage, processed, total, apiCalls: processed };
+  stages[stage] = { stage, processed, total, succeeded: 0, apiCalls: processed };
   return {
     stage,
     stages,
+    plannedStages: STAGES,
     running: true,
     paused: false,
     pauseReason: null,

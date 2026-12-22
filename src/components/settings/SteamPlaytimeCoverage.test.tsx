@@ -39,8 +39,11 @@ describe('Steam playtime settings surface', () => {
   });
 
   it('surfaces the persistent warning in overall system status', () => {
-    render(<SystemTopStatus sources={[source]} apiCallsByService7d={{ steam: 2, itad: 0, hltb: 0 }} loadedAtMs={Date.parse('2026-12-20T12:00:00Z')} />);
+    render(<SystemTopStatus sources={[source]} apiCallsByService7d={{ steam: 2, itad: 0 }} loadedAtMs={Date.parse('2026-12-20T12:00:00Z')} />);
     expect(screen.getByText('Some sources degraded')).toBeTruthy();
     expect(screen.getByRole('status').textContent).toContain('2 wishlist games');
+    expect(screen.getByText('Steam')).toBeTruthy();
+    expect(screen.getByText('ITAD')).toBeTruthy();
+    expect(screen.queryByText('HLTB')).toBeNull();
   });
 });

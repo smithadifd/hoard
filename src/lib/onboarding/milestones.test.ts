@@ -108,9 +108,16 @@ describe('milestone helpers', () => {
   });
 
   it('drainComplete fires once per user', async () => {
-    await milestones.drainComplete('user-1', 'lite');
-    await milestones.drainComplete('user-1', 'lite');
+    await milestones.drainComplete('user-1', 'lite', 'Steam reviewer hours and metadata');
+    await milestones.drainComplete('user-1', 'lite', 'Steam reviewer hours and metadata');
     expect(sendOperationalAlert).toHaveBeenCalledTimes(1);
+  });
+
+  it('drainComplete describes only what the drain worked on', async () => {
+    await milestones.drainComplete('user-1', 'lite', 'Steam reviewer hours and metadata');
+    const description: string = sendOperationalAlert.mock.calls[0][0].description;
+    expect(description).toContain('Steam reviewer hours and metadata');
+    expect(description).not.toMatch(/price|play-time estimates/i);
   });
 
   it('firstTenRated includes the rated count in fields', async () => {
