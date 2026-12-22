@@ -22,21 +22,21 @@ import type { SyncResult, ProgressCallback } from './types';
 import { BASE_CURRENCY } from './types';
 import { SUCCESS_RATE_THRESHOLDS } from './health';
 import { relinkItadId } from './itad-relink';
+import { MISS_REASONS, saveMissReasons } from './price-check-reasons';
+import type { MissReason } from './price-check-reasons';
 
-/** Why a followed game got no price from a run. The key order is the report order. */
-const MISS_LABELS = {
+/** Why a followed game got no price from a run. */
+const MISS_LABELS: Record<MissReason, string> = {
   noId: 'no id',
   sharedId: 'shared id',
   noAnswer: 'no answer',
   noPrice: 'no usable price',
   failedBatch: 'failed batch',
   notSaved: 'not saved',
-} as const;
+};
 
-type MissReason = keyof typeof MISS_LABELS;
-type Misses = Record<MissReason, string[]>;
+type Misses = Record<MissReason, Array<{ id: number; title: string }>>;
 
-const MISS_REASONS = Object.keys(MISS_LABELS) as MissReason[];
 const TITLES_PER_REASON = 20;
 
 function missCounts(misses: Misses): string {
@@ -45,11 +45,11 @@ function missCounts(misses: Misses): string {
 
 function missLine(misses: Misses): string {
   return MISS_REASONS.map((reason) => {
-    const titles = misses[reason];
-    const count = `${MISS_LABELS[reason]} ${titles.length}`;
-    if (titles.length === 0) return count;
-    const shown = titles.slice(0, TITLES_PER_REASON).map((title) => JSON.stringify(title)).join(', ');
-    const rest = titles.length - TITLES_PER_REASON;
+    const missed = misses[reason];
+    const count = `${MISS_LABELS[reason]} ${missed.length}`;
+    if (missed.length === 0) return count;
+    const shown = missed.slice(0, TITLES_PER_REASON).map(({ title }) => JSON.stringify(title)).join(', ');
+    const rest = missed.length - TITLES_PER_REASON;
     return `${count}: ${shown}${rest > 0 ? ` (+${rest} more)` : ''}`;
   }).join('; ');
 }
@@ -76,8 +76,23 @@ export async function syncPrices(onProgress?: ProgressCallback, signal?: AbortSi
 
     console.log(`[PriceSync] ${gamesToSync.length} games for price sync`);
 
+    // Every game ends in exactly one place: priced, or one list in `misses`.
+    const misses: Misses = {
+      noId: [],
+      sharedId: [],
+      noAnswer: [],
+      noPrice: [],
+      failedBatch: [],
+      notSaved: [],
+    };
+    // Only a finished run replaces the reasons the game page reads.
+    const storeReasons = () => {
+      if (!signal?.aborted) saveMissReasons(misses);
+    };
+
     if (gamesToSync.length === 0) {
       completeSyncLog(syncLogId, 'success', 0, undefined, 0, 0, getAndResetItadApiCalls());
+      storeReasons();
       return { stats: { attempted: 0, succeeded: 0, failed: 0, skipped: 0 }, syncLogId };
     }
 
@@ -105,26 +120,17 @@ export async function syncPrices(onProgress?: ProgressCallback, signal?: AbortSi
       }
     }
 
-    // Step 2: Build mapping of ITAD ID → game record for games we can price-check.
-    // Every game ends in exactly one place: priced, or one list in `misses`.
-    const misses: Misses = {
-      noId: [],
-      sharedId: [],
-      noAnswer: [],
-      noPrice: [],
-      failedBatch: [],
-      notSaved: [],
-    };
+    // Step 2: Build mapping of ITAD ID → game record for games we can price-check
     const itadToGame = new Map<string, typeof gamesToSync[0]>();
     let linked = 0;
     for (const game of gamesToSync) {
       if (!game.itadGameId) {
-        misses.noId.push(game.title);
+        misses.noId.push(game);
         continue;
       }
       linked++;
       const replaced = itadToGame.get(game.itadGameId);
-      if (replaced) misses.sharedId.push(replaced.title);
+      if (replaced) misses.sharedId.push(replaced);
       itadToGame.set(game.itadGameId, game);
     }
 
@@ -133,6 +139,7 @@ export async function syncPrices(onProgress?: ProgressCallback, signal?: AbortSi
     if (itadToGame.size === 0) {
       completeSyncLog(syncLogId, 'success', 0, undefined, 0, 0, getAndResetItadApiCalls());
       const message = reportMisses(misses, 0, linked);
+      storeReasons();
       return { stats: { attempted: 0, succeeded: 0, failed: 0, skipped: 0 }, syncLogId, message };
     }
 
@@ -197,14 +204,14 @@ export async function syncPrices(onProgress?: ProgressCallback, signal?: AbortSi
 
       // Skip if no price data available
       if (currentPrice === undefined || regularPrice === undefined) {
-        misses.noPrice.push(game.title);
+        misses.noPrice.push(game);
         continue;
       }
 
       // Skip foreign-currency deals — a regional storefront's native-currency amount
       // (e.g. GamesPlanet UK in GBP) charted on the USD axis fabricates sub-ATL dips.
       if (currency !== BASE_CURRENCY) {
-        misses.noPrice.push(game.title);
+        misses.noPrice.push(game);
         continue;
       }
 
@@ -256,7 +263,7 @@ export async function syncPrices(onProgress?: ProgressCallback, signal?: AbortSi
         onProgress?.(succeeded, attempted, { gameName: game.title });
       } catch (error) {
         console.error(`[PriceSync] Failed to store snapshot for "${game.title}" (game ${game.id}):`, error);
-        misses.notSaved.push(game.title);
+        misses.notSaved.push(game);
       }
     }
 
@@ -264,8 +271,8 @@ export async function syncPrices(onProgress?: ProgressCallback, signal?: AbortSi
     if (!signal?.aborted) {
       for (const [id, game] of itadToGame) {
         if (handled.has(game.id)) continue;
-        if (failedIds.has(id)) misses.failedBatch.push(game.title);
-        else misses.noAnswer.push(game.title);
+        if (failedIds.has(id)) misses.failedBatch.push(game);
+        else misses.noAnswer.push(game);
       }
     }
     const skipped = misses.sharedId.length + misses.noAnswer.length + misses.noPrice.length;
@@ -276,6 +283,7 @@ export async function syncPrices(onProgress?: ProgressCallback, signal?: AbortSi
     const logStatus = successRate < threshold ? 'partial' : 'success';
     completeSyncLog(syncLogId, logStatus, succeeded, undefined, attempted, failed, getAndResetItadApiCalls());
     const message = reportMisses(misses, succeeded, linked);
+    storeReasons();
 
     // Chain alert checking after successful price sync
     try {

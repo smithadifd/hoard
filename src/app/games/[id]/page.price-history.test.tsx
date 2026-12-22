@@ -10,6 +10,7 @@ vi.mock('@/lib/auth-helpers', () => ({ getSession: async () => ({ user: { id: 'd
 vi.mock('@/lib/db/queries', () => ({
   getEnrichedGameById: getGame,
   getPriceAlertForGame: () => null,
+  getSetting: () => null,
   getScoringConfig: () => ({
     weights: { priceWeight: 0.3, reviewWeight: 0.25, valueWeight: 0.25, interestWeight: 0.2 },
     thresholds: {

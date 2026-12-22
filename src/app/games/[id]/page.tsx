@@ -27,6 +27,7 @@ import { AddToWishlistCTA } from '@/components/games/AddToWishlistCTA';
 import { SteamPlaytimeAutoFetch } from '@/components/games/SteamPlaytimeAutoFetch';
 import { PlaytimeSourceToggle } from '@/components/games/PlaytimeSourceToggle';
 import { PlaytimeComparison } from '@/components/games/PlaytimeComparison';
+import { readMissReason } from '@/lib/sync/price-check-reasons';
 import { resolveBackTarget } from '@/lib/utils/backNav';
 import { isDemoMode } from '@/lib/demo';
 
@@ -434,6 +435,7 @@ export default async function GameDetailPage({
             followed={game.isWishlisted || game.isWatchlisted}
             heldUnreleased={game.isReleased === false}
             demoMode={isDemoMode()}
+            missReason={readMissReason(game.id)}
           />
         </div>
 

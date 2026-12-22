@@ -23,6 +23,7 @@ vi.mock('@/lib/auth-helpers', () => ({ getSession: async () => ({ user: { id: 'd
 vi.mock('@/lib/db/queries', () => ({
   getEnrichedGameById: getGame,
   getPriceAlertForGame: () => null,
+  getSetting: () => null,
   getScoringConfig: () => scoringConfig,
 }));
 vi.mock('next/navigation', () => ({

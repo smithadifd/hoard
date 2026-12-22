@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
-import { createTestDb, seedGame, seedPriceSnapshot, seedUserGame } from '../db/test-helpers';
+import { createTestDb, seedGame, seedPriceSnapshot, seedSetting, seedUserGame } from '../db/test-helpers';
 import type { TestDb } from '../db/test-helpers';
-import { games, priceSnapshots, syncLog } from '../db/schema';
+import { games, priceSnapshots, settings, syncLog } from '../db/schema';
 
 // Real queries on an in-memory database; only the provider and the chained jobs are faked.
 let db: TestDb;
@@ -301,5 +301,83 @@ describe('each followed game left without a price', () => {
 
     expect(result.stats).toEqual({ attempted: 3, succeeded: 1, failed: 0, skipped: 0 });
     expect(missLines()[0]).toContain('no answer 0');
+  });
+});
+
+describe('the stored reasons', () => {
+  const KEY = 'price_check_miss_reasons';
+  const EARLIER = { 77: 'noAnswer' };
+  const stored = () => {
+    const row = db.select({ value: settings.value }).from(settings).where(eq(settings.key, KEY)).get();
+    return row && JSON.parse(row.value);
+  };
+
+  beforeEach(() => {
+    seedSetting(db, KEY, JSON.stringify(EARLIER));
+  });
+
+  it('are replaced as a whole by each run that finishes', async () => {
+    follow('Priced', 'live-entry');
+    const unlinked = follow('No Id', null);
+    const silent = follow('Silent', 'silent-entry');
+
+    await run();
+    expect(stored()).toEqual({ [unlinked.id]: 'noId', [silent.id]: 'noAnswer' });
+
+    known.add('silent-entry');
+    await run();
+    expect(stored()).toEqual({ [unlinked.id]: 'noId' });
+  });
+
+  it('are emptied by a run with no followed games', async () => {
+    await run();
+
+    expect(stored()).toEqual({});
+  });
+
+  it('are replaced by a run in which no followed game has an id', async () => {
+    const unlinked = follow('No Id', null);
+
+    await run();
+
+    expect(stored()).toEqual({ [unlinked.id]: 'noId' });
+  });
+
+  it('stay as they were after a cancelled run', async () => {
+    follow('First', 'live-entry');
+    follow('No Id', null);
+    const controller = new AbortController();
+    const cancelOncePriced = (_done: number, _total: number, detail?: { gameName?: string }) => {
+      if (detail?.gameName === 'First') controller.abort();
+    };
+
+    const result = await syncPrices(cancelOncePriced, controller.signal, 'default');
+
+    expect(result.stats.succeeded).toBe(1);
+    expect(stored()).toEqual(EARLIER);
+  });
+
+  it('stay as they were after a run that fails', async () => {
+    follow('First', 'live-entry');
+    follow('No Id', null);
+    getOverview.mockRejectedValue(new Error('refused key'));
+
+    await expect(run()).rejects.toThrow('refused key');
+
+    expect(stored()).toEqual(EARLIER);
+  });
+
+  it('do not fail the price check when they cannot be written', async () => {
+    const game = follow('Priced', 'live-entry');
+    db.run(sql.raw("CREATE TRIGGER refuse_setting BEFORE INSERT ON settings BEGIN SELECT RAISE(ABORT, 'refused'); END"));
+
+    const { stats } = await run();
+
+    expect(stats).toEqual({ attempted: 1, succeeded: 1, failed: 0, skipped: 0 });
+    expect(days(game.id)).toBe(1);
+    expect(stored()).toEqual(EARLIER);
+    expect(console.error).toHaveBeenCalledWith(
+      '[PriceSync] Could not store why games have no price:', expect.anything(),
+    );
   });
 });
