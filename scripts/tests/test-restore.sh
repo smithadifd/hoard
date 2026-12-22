@@ -117,6 +117,16 @@ source.backup(process.argv[2])
     process.exit(1);
   });
 ' "$source_file" "$destination"
+elif [[ "$statement" == "VACUUM INTO "* ]]; then
+  destination=${statement#"VACUUM INTO '"}
+  destination=${destination%"';"}
+  destination=${destination//\'\'/\'}
+  node -e '
+const Database = require("better-sqlite3");
+const source = new Database(process.argv[1], { readonly: true, fileMustExist: true });
+source.prepare("VACUUM INTO ?").run(process.argv[2]);
+source.close();
+' "$source_file" "$destination"
 else
   node -e '
 const Database = require("better-sqlite3");
@@ -167,7 +177,14 @@ fs.closeSync(descriptor);
 
 case "$1" in
   inspect)
-    [ "${STUB_CONTAINER_AVAILABLE:-1}" = "1" ] || exit 1
+    if [ -n "${STUB_INSPECT_ERROR:-}" ]; then
+      printf '%s\n' "$STUB_INSPECT_ERROR" >&2
+      exit 1
+    fi
+    if [ "${STUB_CONTAINER_AVAILABLE:-1}" != "1" ]; then
+      printf 'Error: No such object: %s\n' "$STUB_CONTAINER_NAME" >&2
+      exit 1
+    fi
     [ "$2" = "--format" ] || exit 2
     [ "$4" = "$STUB_CONTAINER_NAME" ] || exit 1
     case "$3" in
@@ -357,6 +374,69 @@ fi
 [ "$(snapshot "$HOST_DIR")" = "$BEFORE_WAL_SOURCE" ] || fail "a refused backup with an unmerged -wal should change nothing"
 pass "a backup with an unmerged -wal is refused with nothing changed"
 
+# Host safety snapshots must include rows committed only in the live WAL.
+HOST_WAL_DB="$HOST_DIR/data/hoard's-wal.db"
+create_wal_db "$HOST_WAL_DB" "November,Oscar" "Papa"
+cp "$HOST_WAL_DB" "$HOST_DIR/main-file-only.db"
+[ "$(titles "$HOST_DIR/main-file-only.db")" = "November,Oscar" ] || fail "fixture: host main file should omit the WAL-only row"
+HOST_WAL_OUTPUT="$SCRATCH/host-wal-output.txt"
+if ! PATH="$BIN_DIR:$PATH" DATABASE_URL="$HOST_WAL_DB" \
+  bash "$RESTORE_SCRIPT" --yes "$ROUND_TRIP_BACKUP" > "$HOST_WAL_OUTPUT" 2>&1; then
+  fail "host restore with committed WAL rows should succeed; output: $(<"$HOST_WAL_OUTPUT")"
+fi
+HOST_WAL_SAFETY=("$HOST_WAL_DB".pre-restore.*)
+[ "${#HOST_WAL_SAFETY[@]}" -eq 1 ] || fail "host WAL restore should leave one safety snapshot"
+[ ! -e "${HOST_WAL_SAFETY[0]}-wal" ] && [ ! -e "${HOST_WAL_SAFETY[0]}-shm" ] ||
+  fail "host WAL safety snapshot should be self-contained"
+[ "$(titles "${HOST_WAL_SAFETY[0]}")" = "November,Oscar,Papa" ] ||
+  fail "host safety snapshot should include committed WAL-only rows"
+[ ! -e "$HOST_WAL_DB-wal" ] && [ ! -e "$HOST_WAL_DB-shm" ] || fail "host WAL restore should remove live sidecars"
+[ "$(titles "$HOST_WAL_DB")" = "Alpha,Bravo,Charlie" ] || fail "host WAL restore should install backup rows"
+pass "host safety snapshot folds committed WAL-only rows into one file"
+
+# Restricted PATHs model a host with no Docker, or with no SQLite CLI.
+NO_DOCKER_BIN="$SCRATCH/no-docker-bin"
+NO_SQLITE_BIN="$SCRATCH/no-sqlite-bin"
+mkdir -p "$NO_DOCKER_BIN" "$NO_SQLITE_BIN"
+for tool in bash cp date dirname node rm; do
+  ln -s "$(command -v "$tool")" "$NO_DOCKER_BIN/$tool"
+  ln -s "$(command -v "$tool")" "$NO_SQLITE_BIN/$tool"
+done
+ln -s "$BIN_DIR/sqlite3" "$NO_DOCKER_BIN/sqlite3"
+NO_DOCKER_DB="$HOST_DIR/data/recovered.db"
+NO_DOCKER_OUTPUT="$SCRATCH/no-docker-output.txt"
+if ! PATH="$NO_DOCKER_BIN" DATABASE_URL="$NO_DOCKER_DB" \
+  bash "$RESTORE_SCRIPT" --yes "$ROUND_TRIP_BACKUP" > "$NO_DOCKER_OUTPUT" 2>&1; then
+  fail "missing host database should restore when docker is absent; output: $(<"$NO_DOCKER_OUTPUT")"
+fi
+cmp -s "$NO_DOCKER_DB" "$ROUND_TRIP_BACKUP" || fail "docker-absent recovery should install the backup at DATABASE_URL"
+pass "missing host database with an existing parent restores when docker is absent"
+
+NO_SQLITE_DB="$HOST_DIR/data/no-sqlite.db"
+create_wal_db "$NO_SQLITE_DB" "Quebec,Romeo" "Sierra"
+NO_SQLITE_OUTPUT="$SCRATCH/no-sqlite-output.txt"
+BEFORE_NO_SQLITE=$(snapshot "$HOST_DIR")
+if PATH="$NO_SQLITE_BIN" DATABASE_URL="$NO_SQLITE_DB" \
+  bash "$RESTORE_SCRIPT" --yes "$ROUND_TRIP_BACKUP" > "$NO_SQLITE_OUTPUT" 2>&1; then
+  fail "host safety snapshot without sqlite3 should refuse"
+fi
+[[ "$(<"$NO_SQLITE_OUTPUT")" == *"Cannot take a self-contained host safety copy without sqlite3; nothing was restored"* ]] ||
+  fail "missing host safety snapshot tool should be refused by name; output: $(<"$NO_SQLITE_OUTPUT")"
+[ "$(snapshot "$HOST_DIR")" = "$BEFORE_NO_SQLITE" ] || fail "missing host safety snapshot tool should preserve the database and WAL"
+pass "host restore without a WAL-aware safety tool refuses with nothing changed"
+
+UNREADABLE_HOST_DB="$HOST_DIR/data/unreadable.db"
+printf 'not a sqlite database\n' > "$UNREADABLE_HOST_DB"
+HOST_SNAPSHOT_FAILURE_OUTPUT="$SCRATCH/host-snapshot-failure-output.txt"
+if PATH="$BIN_DIR:$PATH" DATABASE_URL="$UNREADABLE_HOST_DB" \
+  bash "$RESTORE_SCRIPT" --yes "$ROUND_TRIP_BACKUP" > "$HOST_SNAPSHOT_FAILURE_OUTPUT" 2>&1; then
+  fail "failed host safety snapshot should refuse"
+fi
+[[ "$(<"$HOST_SNAPSHOT_FAILURE_OUTPUT")" == *"Could not take a self-contained host safety copy; nothing was restored"* ]] ||
+  fail "failed host safety snapshot should be refused by name; output: $(<"$HOST_SNAPSHOT_FAILURE_OUTPUT")"
+[ "$(<"$UNREADABLE_HOST_DB")" = "not a sqlite database" ] || fail "failed host snapshot should leave the current database unchanged"
+pass "failed host safety snapshot refuses before replacing the current database"
+
 # ---------------------------------------------------------------------------
 # Container mode against the docker shim.
 # ---------------------------------------------------------------------------
@@ -420,15 +500,14 @@ RUNNING_CALLS=$(<"$CASE_LOG")
   fail "running-container refusal should make no docker cp or run call; calls: $RUNNING_CALLS"
 pass "a running container is refused with nothing changed"
 
-# No host database file and no reachable container: host mode restores into
-# DATABASE_URL, recovering a lost database file.
+# Only a confirmed missing container permits host recovery when Docker exists.
 setup_container_case host-missing
 PRISTINE_VOLUME=$(snapshot "$VOLUME")
 MISSING_OUTPUT="$CASE_DIR/output.txt"
 if ! run_container_restore "$MISSING_OUTPUT" STUB_RUNNING=false STUB_CONTAINER_AVAILABLE=0; then
   fail "restore with no host database and no container should restore to DATABASE_URL; output: $(<"$MISSING_OUTPUT")"
 fi
-[[ "$(<"$MISSING_OUTPUT")" == *"No database at $CASE_DIR/no-host-database.db and container hoard_app not reachable; restoring to $CASE_DIR/no-host-database.db on this host"* ]] ||
+[[ "$(<"$MISSING_OUTPUT")" == *"No database at $CASE_DIR/no-host-database.db; restoring to $CASE_DIR/no-host-database.db on this host"* ]] ||
   fail "host restore into a missing file should say so; output: $(<"$MISSING_OUTPUT")"
 cmp -s "$CASE_DIR/no-host-database.db" "$ROUND_TRIP_BACKUP" || fail "missing host database should be restored from the backup"
 [ "$(titles "$CASE_DIR/no-host-database.db")" = "Alpha,Bravo,Charlie" ] || fail "restored host database should hold the backup rows"
@@ -439,6 +518,57 @@ MISSING_CALLS=$(<"$CASE_LOG")
   fail "host restore into a missing file should make no docker cp or run call; calls: $MISSING_CALLS"
 pass "with no host database and no container the backup is restored to DATABASE_URL"
 
+setup_container_case host-no-such-container
+NO_SUCH_CONTAINER_OUTPUT="$CASE_DIR/output.txt"
+if ! run_container_restore "$NO_SUCH_CONTAINER_OUTPUT" \
+  STUB_INSPECT_ERROR="Error response from daemon: No such container: hoard_app"; then
+  fail "confirmed no-such-container should permit host recovery; output: $(<"$NO_SUCH_CONTAINER_OUTPUT")"
+fi
+cmp -s "$CASE_DIR/no-host-database.db" "$ROUND_TRIP_BACKUP" || fail "confirmed no-such-container recovery should install the backup"
+pass "Docker no-such-container response permits host recovery"
+
+for inspect_error in "Cannot connect to the Docker daemon" "permission denied while connecting to the Docker daemon socket" "unexpected inspect error"; do
+  setup_container_case "inspect-error-$CASES"
+  PRISTINE_VOLUME=$(snapshot "$VOLUME")
+  INSPECT_ERROR_OUTPUT="$CASE_DIR/output.txt"
+  if run_container_restore "$INSPECT_ERROR_OUTPUT" STUB_INSPECT_ERROR="$inspect_error"; then
+    fail "docker inspect failure must not fall back to host mode: $inspect_error"
+  fi
+  [[ "$(<"$INSPECT_ERROR_OUTPUT")" == *"Could not inspect container hoard_app; nothing was restored: $inspect_error"* ]] ||
+    fail "docker inspect failure should be refused by name; output: $(<"$INSPECT_ERROR_OUTPUT")"
+  assert_untouched "inspect-error refusal"
+  [ -z "$(snapshot "$CASE_BACKUPS")" ] || fail "inspect-error refusal should write no safety copy"
+  pass "docker inspect error refuses with nothing changed: $inspect_error"
+done
+
+for target_kind in directory fifo dangling-link; do
+  setup_container_case "host-$target_kind"
+  PRISTINE_VOLUME=$(snapshot "$VOLUME")
+  INVALID_TARGET="$CASE_DIR/invalid-target"
+  case "$target_kind" in
+    directory) mkdir "$INVALID_TARGET"; printf 'keep\n' > "$INVALID_TARGET/sentinel" ;;
+    fifo) mkfifo "$INVALID_TARGET" ;;
+    dangling-link) ln -s "$CASE_DIR/missing-target" "$INVALID_TARGET" ;;
+  esac
+  INVALID_TARGET_OUTPUT="$CASE_DIR/output.txt"
+  if run_container_restore "$INVALID_TARGET_OUTPUT" STUB_CONTAINER_AVAILABLE=0 DATABASE_URL="$INVALID_TARGET"; then
+    fail "$target_kind DATABASE_URL target should refuse"
+  fi
+  [[ "$(<"$INVALID_TARGET_OUTPUT")" == *"Database target is not a regular file: $INVALID_TARGET; nothing was restored"* ]] ||
+    fail "$target_kind target should be refused by name; output: $(<"$INVALID_TARGET_OUTPUT")"
+  case "$target_kind" in
+    directory)
+      [ "$(ls -A "$INVALID_TARGET")" = "sentinel" ] || fail "directory refusal should not copy the backup into it"
+      [ "$(<"$INVALID_TARGET/sentinel")" = "keep" ] || fail "directory refusal should preserve contents"
+      ;;
+    fifo) [ -p "$INVALID_TARGET" ] || fail "FIFO refusal should preserve the FIFO" ;;
+    dangling-link) [ -L "$INVALID_TARGET" ] && [ ! -e "$CASE_DIR/missing-target" ] || fail "dangling-link refusal should preserve the link without creating its target" ;;
+  esac
+  assert_untouched "$target_kind target refusal"
+  [ ! -s "$CASE_LOG" ] || fail "invalid host target should refuse before Docker is inspected"
+  pass "$target_kind DATABASE_URL target refuses with nothing changed"
+done
+
 # The same, but the directory of DATABASE_URL is missing: refused, nothing changed.
 setup_container_case host-missing-directory
 PRISTINE_VOLUME=$(snapshot "$VOLUME")
@@ -447,7 +577,7 @@ if run_container_restore "$NO_DIRECTORY_OUTPUT" STUB_RUNNING=false STUB_CONTAINE
   DATABASE_URL="$CASE_DIR/missing-directory/hoard.db"; then
   fail "restore into a missing directory should fail"
 fi
-[[ "$(<"$NO_DIRECTORY_OUTPUT")" == *"Database not found at: $CASE_DIR/missing-directory/hoard.db; container not reachable: hoard_app; directory does not exist: $CASE_DIR/missing-directory"* ]] ||
+[[ "$(<"$NO_DIRECTORY_OUTPUT")" == *"Database parent directory does not exist: $CASE_DIR/missing-directory; nothing was restored"* ]] ||
   fail "missing directory should be refused by name; output: $(<"$NO_DIRECTORY_OUTPUT")"
 [ ! -e "$CASE_DIR/missing-directory" ] || fail "missing-directory refusal should create nothing"
 assert_untouched "missing-directory refusal"

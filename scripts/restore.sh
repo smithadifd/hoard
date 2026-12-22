@@ -11,13 +11,13 @@
 #   ./scripts/restore.sh data/backups/hoard_20260206.db         # Restore a specific backup
 #   ./scripts/restore.sh --yes data/backups/hoard_20260206.db   # Restore without the prompt
 #
-# The target is chosen the same way scripts/backup.sh chooses its source:
+# Target selection:
 #
-#   host mode       DATABASE_URL (default ./data/hoard.db) is a file on this host.
-#                   The backup is copied over that file. When the file is missing
-#                   and no container is reachable, the backup is copied to
-#                   DATABASE_URL (its directory must exist).
-#   container mode  DATABASE_URL is not a host file and HOARD_CONTAINER (default
+#   host mode       DATABASE_URL (default ./data/hoard.db) is a regular host file,
+#                   or a missing file with an existing parent when Docker is
+#                   absent or confirms that HOARD_CONTAINER does not exist.
+#                   Other Docker inspect failures refuse, never fall back.
+#   container mode  DATABASE_URL is missing and HOARD_CONTAINER (default
 #                   hoard_app) exists. The backup is restored into
 #                   /app/data/hoard.db in that container's data volume. The
 #                   container must be stopped first; the script refuses while it
@@ -129,45 +129,68 @@ confirm_restore() {
   fi
 }
 
-# Select the host database when present, otherwise the app container's volume.
-# With neither, restore into the host path (recovering a lost database file).
+# Existing regular host files select host mode. Otherwise require a missing
+# target with an existing parent: successful inspect selects container mode;
+# host recovery requires Docker absent or an explicit no-such-object/container.
+# Non-regular targets, missing parents and every other inspect failure refuse.
+if { [ -e "$DB_PATH" ] || [ -L "$DB_PATH" ]; } && [ ! -f "$DB_PATH" ]; then
+  log_error "Database target is not a regular file: $DB_PATH; nothing was restored"
+  exit 1
+fi
+DB_DIR=$(dirname "$DB_PATH")
+if [ ! -d "$DB_DIR" ]; then
+  log_error "Database parent directory does not exist: $DB_DIR; nothing was restored"
+  exit 1
+fi
+
 RESTORE_MODE="host"
-if [ ! -f "$DB_PATH" ] &&
-   command -v docker > /dev/null 2>&1 &&
-   CONTAINER_RUNNING=$(docker inspect --format '{{.State.Running}}' "$HOARD_CONTAINER" 2>/dev/null); then
-  RESTORE_MODE="container"
-  if [ "$CONTAINER_RUNNING" != "false" ]; then
-    if [ "$CONTAINER_RUNNING" = "true" ]; then
-      log_error "Container $HOARD_CONTAINER is running; nothing was restored"
-      log_error "Stop it first: docker stop $HOARD_CONTAINER"
-      log_error "(or: docker compose -f docker-compose.prod.yml stop app), then rerun this script."
-    else
-      log_error "Could not read the running state of container $HOARD_CONTAINER: $CONTAINER_RUNNING"
+if [ ! -f "$DB_PATH" ] && command -v docker > /dev/null 2>&1; then
+  if CONTAINER_RUNNING=$(docker inspect --format '{{.State.Running}}' "$HOARD_CONTAINER" 2>&1); then
+    RESTORE_MODE="container"
+    if [ "$CONTAINER_RUNNING" != "false" ]; then
+      if [ "$CONTAINER_RUNNING" = "true" ]; then
+        log_error "Container $HOARD_CONTAINER is running; nothing was restored"
+        log_error "Stop it first: docker stop $HOARD_CONTAINER"
+        log_error "(or: docker compose -f docker-compose.prod.yml stop app), then rerun this script."
+      else
+        log_error "Could not read the running state of container $HOARD_CONTAINER: $CONTAINER_RUNNING"
+      fi
+      exit 1
     fi
-    exit 1
+  else
+    case "$CONTAINER_RUNNING" in
+      *"No such object:"*|*"No such container:"*) ;;
+      *)
+        log_error "Could not inspect container $HOARD_CONTAINER; nothing was restored: $CONTAINER_RUNNING"
+        exit 1
+        ;;
+    esac
   fi
 fi
 
 if [ "$RESTORE_MODE" = "host" ]; then
-  if [ -f "$DB_PATH" ]; then
-    # Safety backup of current database
-    SAFETY_BACKUP="${DB_PATH}.pre-restore.$(date +%Y%m%d_%H%M%S)"
-    cp "$DB_PATH" "$SAFETY_BACKUP"
-    log_info "Safety backup of current DB: $SAFETY_BACKUP"
-  else
-    DB_DIR=$(dirname "$DB_PATH")
-    if [ ! -d "$DB_DIR" ]; then
-      log_error "Database not found at: $DB_PATH; container not reachable: $HOARD_CONTAINER; directory does not exist: $DB_DIR"
-      exit 1
-    fi
-    log_warn "No database at $DB_PATH and container $HOARD_CONTAINER not reachable; restoring to $DB_PATH on this host"
-  fi
-
-  # Stop the app if possible (inform user)
   log_warn "Make sure Hoard is stopped before restoring!"
   confirm_restore
 
-  # Perform restore
+  if [ -f "$DB_PATH" ]; then
+    # A main-file copy loses committed WAL-only rows when the live WAL is
+    # removed below. Complete a self-contained SQLite snapshot before writing.
+    if ! command -v sqlite3 > /dev/null 2>&1; then
+      log_error "Cannot take a self-contained host safety copy without sqlite3; nothing was restored"
+      exit 1
+    fi
+    SAFETY_BACKUP="${DB_PATH}.pre-restore.$(date +%Y%m%d_%H%M%S)-$$"
+    # VACUUM INTO takes an SQL string, so quote apostrophes in the file name.
+    if ! sqlite3 "$DB_PATH" "VACUUM INTO '${SAFETY_BACKUP//\'/\'\'}';" > /dev/null; then
+      log_error "Could not take a self-contained host safety copy; nothing was restored"
+      exit 1
+    fi
+    log_info "Safety backup of current DB: $SAFETY_BACKUP"
+  else
+    log_warn "No database at $DB_PATH; restoring to $DB_PATH on this host"
+  fi
+
+  # The safety snapshot is complete before replacing the database or sidecars.
   cp "$RESTORE_FILE" "$DB_PATH"
   # Remove WAL/SHM files to force clean state
   rm -f "${DB_PATH}-wal" "${DB_PATH}-shm"

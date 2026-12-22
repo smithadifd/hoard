@@ -70,13 +70,13 @@ Before writing anything, the script runs `PRAGMA integrity_check` on the backup 
 
 A backup can have committed rows that are still in a sibling `-wal` file (for example a file-copy backup taken without `sqlite3`). The script refuses, changing nothing, when a non-empty `<backup>-wal` sits next to the backup, because installing the database without it would drop those rows. Fold it in first with `sqlite3 <backup> "PRAGMA wal_checkpoint(TRUNCATE);"`, then rerun the restore.
 
-The script picks its target the same way `backup.sh` picks its source.
+The script uses an existing regular host database first; otherwise it checks for the app container. A failed Docker connection is not evidence that the container is absent.
 
 ### Host mode
 
-When `DATABASE_URL` (default `./data/hoard.db`) is a file on the host, the script restores into that file. It first creates a safety backup of the current database at `<db-path>.pre-restore.<timestamp>` using `cp`. It then copies the backup over the database and removes any existing `-wal` and `-shm` sidecar files to force a clean state. Stop Hoard before restoring in this mode, and start it again afterwards: the app holds a singleton database connection via `getDb()`, so swapping the file under a running process has no effect.
+When `DATABASE_URL` (default `./data/hoard.db`) is a regular file on the host, the script restores into that file without invoking Docker. It first creates a self-contained safety snapshot at `<db-path>.pre-restore.<timestamp>-<pid>` using the host `sqlite3` CLI's `VACUUM INTO`, including committed rows still in the current database's WAL. If `sqlite3` is absent or the snapshot fails, it refuses before replacing the database or removing its sidecars. After the snapshot completes, it copies the backup over the database and removes the old `-wal` and `-shm` files. Stop Hoard before restoring in this mode, and start it again afterwards: the app holds a singleton database connection via `getDb()`, so swapping the file under a running process has no effect.
 
-When the `DATABASE_URL` file is missing (for example after it was lost or deleted) and no `HOARD_CONTAINER` container can be found, the script restores the backup to `DATABASE_URL` on the host, with no safety backup since there is no current database. The folder that holds `DATABASE_URL` must exist; if it doesn't, the script stops with an error that names the path, the container and the missing folder.
+When `DATABASE_URL` is missing (for example after it was lost or deleted), its parent folder must already exist. The script restores to that host path only if Docker is absent from `PATH` or `docker inspect` explicitly reports `No such object` or `No such container`. No safety snapshot is needed because there is no current database. A daemon connection failure, socket permission error, or any other inspect error stops the restore instead of creating a misleading host database. Directory targets, other non-regular targets, and missing parent folders are refused by name before Docker is inspected.
 
 ### Container mode (production)
 
@@ -101,7 +101,7 @@ A stopped container cannot run `docker exec`, so the script works with `docker c
 
 The restored file is owned by the same user as the data folder, so the app can open it after `docker start`. Container mode needs `sha256sum` or `shasum` on the host.
 
-If no host database file exists and the container cannot be found, the script uses host mode and restores to `DATABASE_URL`, as described above.
+For production, ensure Docker is on `PATH` and the operator can access its daemon before restoring. If Docker is absent, a missing database path with an existing parent selects host recovery instead; it cannot reach the production volume. With Docker available, only an explicit no-such-container response permits that fallback; daemon and permission errors never do.
 
 ## Retention
 
