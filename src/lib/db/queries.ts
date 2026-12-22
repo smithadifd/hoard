@@ -4564,9 +4564,11 @@ export function recordShelfAccepted(userId: string, gameId: number): boolean {
 }
 
 /**
- * Rotate shelf cards away: marks today's open shelf events for these games
- * dismissed, so the rule skips them for its skip window. Returns how many
- * events changed.
+ * Rotate shelf cards away: marks today's not-yet-dismissed shelf events for
+ * these games dismissed, so the rule skips them for its skip window. A card the
+ * user opened today (acceptedAt set) still rotates: the shelf keeps showing it,
+ * and no second event is written for it the same day. Returns how many events
+ * changed.
  */
 export function rotateShelf(userId: string, gameIds: number[]): number {
   if (gameIds.length === 0) return 0;
@@ -4581,7 +4583,6 @@ export function rotateShelf(userId: string, gameIds: number[]): number {
         eq(recommendationEvents.userId, userId),
         inArray(recommendationEvents.gameId, gameIds),
         inArray(recommendationEvents.bucket, [...SHELF_BUCKETS]),
-        isNull(recommendationEvents.acceptedAt),
         isNull(recommendationEvents.dismissedAt),
         sql`${recommendationEvents.shownAt} >= ${today}`,
       ),
