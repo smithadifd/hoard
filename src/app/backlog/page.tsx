@@ -5,7 +5,7 @@ import { InfiniteGameGrid } from '@/components/games/InfiniteGameGrid';
 import { BacklogFilters } from '@/components/backlog/BacklogFilters';
 import { UpNextPanel } from '@/components/backlog/UpNextPanel';
 import { BACKLOG_PRESETS } from '@/lib/backlog/presets';
-import { parseGameFiltersFromParams } from '@/lib/utils/filters';
+import { buildBacklogFilters } from '@/lib/backlog/pageFilters';
 import type { GameFilters } from '@/types';
 
 export const dynamic = 'force-dynamic';
@@ -20,21 +20,8 @@ export default async function BacklogPage({ searchParams }: BacklogPageProps) {
 
   const params = await searchParams;
 
-  const filters: GameFilters = {
-    view: 'library',
-    strictFilters: true, // Backlog always uses strict filters — no NULL pass-through
-    // Default to "Most Value Waiting": the backlog's whole job is "what should I play
-    // next?", and valueWaiting (well-reviewed × high-interest × unplayed hours) answers it.
-    sortBy: 'valueWaiting',
-    sortOrder: 'desc',
-    playtimeStatus: 'backlog', // Default to smart backlog (unplayed + barely started)
-    ...parseGameFiltersFromParams(params),
-  };
-
-  // Allow toggling strict filters off via URL param
-  if (params.showMissing === 'true') {
-    filters.strictFilters = false;
-  }
+  // Defaults, URL filters and the Done rule (hideDone, which no URL can turn off).
+  const filters = buildBacklogFilters(params);
 
   const pageSize = 24;
   const { games, total } = getEnrichedGames(filters, 1, pageSize, session.user.id);

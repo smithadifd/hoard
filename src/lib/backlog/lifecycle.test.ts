@@ -3,7 +3,6 @@ import {
   COMPLETION_STATUSES,
   canTransition,
   applyCompletionTransition,
-  suggestCompletionStatus,
   isCompletionStatus,
   isBacklogState,
   type LifecycleState,
@@ -107,47 +106,9 @@ describe('applyCompletionTransition', () => {
   });
 });
 
-describe('suggestCompletionStatus', () => {
-  it('suggests beaten once playtime passes the effective main length', () => {
-    expect(
-      suggestCompletionStatus({
-        current: 'unplayed',
-        playtimeMinutes: 12 * 60,
-        effectiveHours: 10,
-        lastPlayedDaysAgo: 3,
-      }),
-    ).toBe('beaten');
-  });
-
-  it('suggests playing for recent, sub-length playtime', () => {
-    expect(
-      suggestCompletionStatus({
-        current: 'unplayed',
-        playtimeMinutes: 90,
-        effectiveHours: 10,
-        lastPlayedDaysAgo: 2,
-      }),
-    ).toBe('playing');
-  });
-
-  it('never suggests for a never-touched game', () => {
-    expect(
-      suggestCompletionStatus({ current: 'unplayed', playtimeMinutes: 0, effectiveHours: 10, lastPlayedDaysAgo: null }),
-    ).toBeNull();
-  });
-
-  it('leaves terminal user decisions alone', () => {
-    expect(
-      suggestCompletionStatus({ current: 'completed', playtimeMinutes: 5000, effectiveHours: 10, lastPlayedDaysAgo: 1 }),
-    ).toBeNull();
-    expect(
-      suggestCompletionStatus({ current: 'abandoned', playtimeMinutes: 5000, effectiveHours: 10, lastPlayedDaysAgo: 1 }),
-    ).toBeNull();
-  });
-
-  it('does not suggest playing for a stale in-progress game', () => {
-    expect(
-      suggestCompletionStatus({ current: 'unplayed', playtimeMinutes: 120, effectiveHours: 40, lastPlayedDaysAgo: 200 }),
-    ).toBeNull();
+describe('no inferred status', () => {
+  it('no longer exports a status suggester (status is never inferred from playtime)', async () => {
+    const lifecycle: Record<string, unknown> = await import('./lifecycle');
+    expect(Object.keys(lifecycle)).not.toContain('suggestCompletionStatus');
   });
 });
