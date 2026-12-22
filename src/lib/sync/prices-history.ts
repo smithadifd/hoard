@@ -27,7 +27,7 @@ export interface BackfillResult {
   /** Everything the last request returned: `inserted + skipped + unusable`. */
   events: number;
   inserted: number;
-  /** Already stored for that store and day. */
+  /** Not added: there was already a price from that store and day, maybe a different one. */
   skipped: number;
   /** Dropped by `mapHistoryToSnapshots`: no price, shop or date, or not in USD. */
   unusable: number;

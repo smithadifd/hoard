@@ -324,11 +324,11 @@ describe('what the backfill button says after a press', () => {
   ])('under %s', (_view, read, button) => {
     it.each<[string, Reply, string]>([
       ['nothing was returned', pulled(0, 0, 0), NOTHING_AT_ALL],
-      ['nothing could be used', pulled(0, 0, 12), 'IsThereAnyDeal returned 12 price changes, but none with a price in USD.'],
-      ['the one price could not be used', pulled(0, 0, 1), 'IsThereAnyDeal returned 1 price change, but not with a price in USD.'],
-      ['all of it was stored', pulled(0, 3, 0), 'Nothing new: the 3 price changes from IsThereAnyDeal are already stored.'],
-      ['the one price was stored', pulled(0, 1, 0), 'Nothing new: the 1 price change from IsThereAnyDeal is already stored.'],
-      ['some was stored and the rest unusable', pulled(0, 3, 2), 'Nothing new: the 3 price changes from IsThereAnyDeal are already stored.'],
+      ['nothing could be used', pulled(0, 0, 12), 'IsThereAnyDeal returned 12 price changes, but none that Hoard can use.'],
+      ['the one price could not be used', pulled(0, 0, 1), 'IsThereAnyDeal returned 1 price change, but Hoard cannot use it.'],
+      ['every store and day already had a price', pulled(0, 3, 0), 'Nothing new: for the 3 usable price changes from IsThereAnyDeal, Hoard already has a price from the same store and day.'],
+      ['the one store and day already had a price', pulled(0, 1, 0), 'Nothing new: for the 1 usable price change from IsThereAnyDeal, Hoard already has a price from the same store and day.'],
+      ['some store days already had a price and the rest was unusable', pulled(0, 3, 2), 'Nothing new: for the 3 usable price changes from IsThereAnyDeal, Hoard already has a price from the same store and day.'],
     ])('%s', async (_case, answer, message) => {
       manual = answer;
       reads = [read];
@@ -411,6 +411,27 @@ describe('what the backfill button says after a press', () => {
     expect(screen.getByText(NOT_LATEST)).toBeTruthy();
     expect(screen.getByText('Added 2 price points (2 events scanned).')).toBeTruthy();
     expect(screen.queryByText(SAME_DAY)).toBeNull();
+  });
+
+  it('drops the message of the first press while a second press runs', async () => {
+    const second = deferred<Response>();
+    manual = pulled(0, 0, 0);
+    reads = [oneDay];
+    render(chartPage());
+    await settle();
+    await press('Backfill from ITAD');
+    expect(screen.getByText(NOTHING_AT_ALL)).toBeTruthy();
+
+    manual = () => second.promise;
+    await press('Backfill from ITAD');
+    expect(sent(MANUAL)).toHaveLength(2);
+    expect(buttons()).toEqual(['Backfilling…']);
+    expect(screen.queryByText(NOTHING_AT_ALL)).toBeNull();
+
+    second.resolve(await pulled(0, 0, 12)());
+    await settle();
+    expect(screen.getByText('IsThereAnyDeal returned 12 price changes, but none that Hoard can use.')).toBeTruthy();
+    expect(screen.queryByText(NOTHING_AT_ALL)).toBeNull();
   });
 });
 

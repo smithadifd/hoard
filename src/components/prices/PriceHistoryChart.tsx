@@ -198,7 +198,7 @@ function ChartSkeleton() {
 interface BackfillCounts {
   events: number;
   inserted: number;
-  /** Already stored. */
+  /** Not added: there was already a price from that store and day, maybe a different one. */
   skipped: number;
   /** No price, shop or date, or not in USD. */
   unusable: number;
@@ -230,12 +230,12 @@ function backfillMessage(outcome: BackfillOutcome, stillOneDay: boolean): string
   }
   if (skipped > 0) {
     return skipped === 1
-      ? 'Nothing new: the 1 price change from IsThereAnyDeal is already stored.'
-      : `Nothing new: the ${skipped} price changes from IsThereAnyDeal are already stored.`;
+      ? 'Nothing new: for the 1 usable price change from IsThereAnyDeal, Hoard already has a price from the same store and day.'
+      : `Nothing new: for the ${skipped} usable price changes from IsThereAnyDeal, Hoard already has a price from the same store and day.`;
   }
   return unusable === 1
-    ? 'IsThereAnyDeal returned 1 price change, but not with a price in USD.'
-    : `IsThereAnyDeal returned ${unusable} price changes, but none with a price in USD.`;
+    ? 'IsThereAnyDeal returned 1 price change, but Hoard cannot use it.'
+    : `IsThereAnyDeal returned ${unusable} price changes, but none that Hoard can use.`;
 }
 
 function BackfillControl({
