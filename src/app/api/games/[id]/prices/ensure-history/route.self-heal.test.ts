@@ -164,4 +164,20 @@ describe('ensure-history self-heal reaches launch without the manual button (S3)
     expect(mockGetPriceHistory).not.toHaveBeenCalled();
     expect(earliestSnapshotDate(gameId)).toBe(REPRO.earliestSnapshot);
   });
+
+  it.each([
+    ['no-itad-link', null],
+    ['backfilled', 'itad-darkside-2'],
+  ])('the miss count and link in a %s reply match what the call left stored', async (status, itadGameId) => {
+    const gameId = seedRepro({ stampedAt: null });
+    testDb.run(sql`UPDATE games SET itad_game_id = ${itadGameId}, price_history_miss_count = 1 WHERE id = ${gameId}`);
+
+    const { data } = await (await post(gameId)).json();
+    const stored = testDb.get<{ link: string | null; misses: number }>(
+      sql`SELECT itad_game_id as link, price_history_miss_count as misses FROM games WHERE id = ${gameId}`,
+    );
+    expect(data.status).toBe(status);
+    expect({ itadLinked: data.itadLinked, missCount: data.missCount })
+      .toEqual({ itadLinked: stored?.link != null, missCount: stored?.misses });
+  });
 });

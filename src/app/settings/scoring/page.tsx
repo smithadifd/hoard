@@ -1,5 +1,12 @@
+import Link from 'next/link';
 import { redirect } from 'next/navigation';
-import { getScoringConfig, getBacklogThreshold, getPlayAgainCompletionPct, getPlayAgainDormantMonths } from '@/lib/db/queries';
+import {
+  countAutomaticBasisCandidates,
+  getScoringConfig,
+  getBacklogThreshold,
+  getPlayAgainCompletionPct,
+  getPlayAgainDormantMonths,
+} from '@/lib/db/queries';
 import { getSession } from '@/lib/auth-helpers';
 import { ScoringConfig } from '@/components/settings/ScoringConfig';
 import { DEFAULT_WEIGHTS, DEFAULT_THRESHOLDS } from '@/lib/scoring/types';
@@ -26,13 +33,41 @@ export default async function ScoringPage() {
     // DB not initialized yet — render with defaults
   }
 
+  let olderGames = 0;
+  try {
+    olderGames = countAutomaticBasisCandidates(session.user.id);
+  } catch (error) {
+    // The card is an extra; the form must still render without it.
+    console.error('[settings/scoring] older-game count failed:', error);
+  }
+
   return (
-    <ScoringConfig
-      initialWeights={weights}
-      initialThresholds={thresholds}
-      initialBacklogThreshold={backlogThreshold}
-      initialPlayAgainCompletionPct={playAgainCompletionPct}
-      initialPlayAgainDormantMonths={playAgainDormantMonths}
-    />
+    <div className="space-y-6">
+      <ScoringConfig
+        initialWeights={weights}
+        initialThresholds={thresholds}
+        initialBacklogThreshold={backlogThreshold}
+        initialPlayAgainCompletionPct={playAgainCompletionPct}
+        initialPlayAgainDormantMonths={playAgainDormantMonths}
+      />
+      {olderGames > 0 && (
+        <section
+          aria-label="Older estimates"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-card p-4 text-sm"
+        >
+          <p>
+            {olderGames === 1
+              ? '1 older game still uses story hours first.'
+              : `${olderGames} older games still use story hours first.`}
+          </p>
+          <Link
+            href="/settings/scoring/estimates"
+            className="inline-flex min-h-[44px] items-center rounded-md bg-secondary px-4 py-2 font-medium text-secondary-foreground transition-colors hover:bg-secondary/80"
+          >
+            Preview Automatic
+          </Link>
+        </section>
+      )}
+    </div>
   );
 }

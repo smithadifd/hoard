@@ -66,6 +66,8 @@ The burst summary is routed under the **individual** deal category, not the dige
 
 In addition to the manual watchlist, Hoard can automatically alert on any wishlisted game that reaches its all-time low and has a deal score of 55 or above. This is controlled by the `auto_atl_deal_alerts` setting (Settings → Notifications), which defaults to enabled. The same individual-vs-digest split applies: new lows (kind `new`) and free games get individual alerts; repeats and games whose history cannot be judged go into the daily digest.
 
+Switching older games to the Automatic basis (Settings → Scoring) can lift a score to 55 while the price stays the same. That is not announced as a new low; a strictly lower price later still is. The daily digest follows the current score, so a switched game can appear there while it is at its low.
+
 ## When alerts run
 
 The alert checker runs automatically after every price sync. `syncPrices` in `src/lib/sync/prices.ts` calls `checkPriceAlerts` via dynamic import once the price snapshot phase completes. If the alert check throws, the error is logged but the price sync itself is not marked failed.
