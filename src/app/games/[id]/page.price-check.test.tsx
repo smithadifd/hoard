@@ -120,6 +120,24 @@ describe('a followed game with a price on one day and then silence', () => {
       'Checked daily, but no new price for 61 days: IsThereAnyDeal has no current US dollar price.',
     )).toBeTruthy();
   });
+
+  it('is not explained by a reason older than its last price, which a cancelled run stored', async () => {
+    answers['quiet-entry'] = offer('quiet-entry', 'GBP');
+    await syncPrices(undefined, undefined, 'default');
+
+    // The next day the game is priced, and the run is cancelled right after.
+    vi.setSystemTime(new Date('2026-06-21T12:00:00Z'));
+    answers['quiet-entry'] = offer('quiet-entry', 'USD');
+    const controller = new AbortController();
+    await syncPrices((_done, _total, detail) => {
+      if (detail?.gameName === 'Quiet Game') controller.abort();
+    }, controller.signal, 'default');
+    expect(priceDays()).toEqual([LAST_PRICE, '2026-06-21']);
+
+    vi.setSystemTime(new Date('2026-07-01T12:00:00Z'));
+    await openPage(quiet);
+    expect(screen.getByText('Checked daily, but no new price for 10 days.')).toBeTruthy();
+  });
 });
 
 describe('the page tells the card', () => {

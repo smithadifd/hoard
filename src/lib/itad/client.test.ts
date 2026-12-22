@@ -104,6 +104,18 @@ describe('ITADClient', () => {
     });
   });
 
+  it('stops a batch lookup between two games when it is cancelled, and keeps what it found', async () => {
+    const fetchSpy = vi.spyOn(global, 'fetch').mockImplementation(
+      async () => new Response(JSON.stringify({ found: true, game: { id: 'itad-1' } }), { status: 200 }),
+    );
+    const controller = new AbortController();
+
+    const found = await client.lookupBySteamAppIds([10, 20], () => controller.abort(), controller.signal);
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(found).toEqual(new Map([[10, 'itad-1']]));
+  });
+
   describe('getOverview failed batches', () => {
     const ids = Array.from({ length: 201 }, (_, i) => `itad-${i}`);
 

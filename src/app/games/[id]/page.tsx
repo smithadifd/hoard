@@ -435,7 +435,7 @@ export default async function GameDetailPage({
             followed={game.isWishlisted || game.isWatchlisted}
             heldUnreleased={game.isReleased === false}
             demoMode={isDemoMode()}
-            missReason={readMissReason(game.id)}
+            missReason={readMissReason(game.id, game.priceLastUpdated)}
           />
         </div>
 

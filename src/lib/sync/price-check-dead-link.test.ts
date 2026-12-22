@@ -25,7 +25,9 @@ vi.mock('../itad/client', () => ({
   getAndResetItadApiCalls: () => 0,
 }));
 
+import { checkPriceAlerts } from './alerts';
 import { syncPrices } from './prices';
+import { checkReleaseStatus } from './releases';
 
 const usd = (amount: number) => ({ amount, currency: 'USD' });
 const priced = (id: string) => ({
@@ -202,6 +204,113 @@ describe('a followed game whose stored id ITAD no longer answers for', () => {
     expect(link(dead.id)).toBe('old-entry');
     expect(stats).toEqual({ attempted: 2, succeeded: 1, failed: 1, skipped: 0 });
   });
+
+  it('is looked up only after the prices of the other games are stored', async () => {
+    let storedBefore = 0;
+    lookupBySteamAppIds.mockImplementation(async () => {
+      storedBefore = days(live.id);
+      return new Map();
+    });
+
+    await run();
+
+    expect(storedBefore).toBe(2);
+  });
+
+  it('counts as no answer when the lookup is refused, and the run goes on', async () => {
+    lookupBySteamAppIds.mockRejectedValue(new Error('ITAD API error: 403 Forbidden'));
+
+    const { stats } = await run();
+
+    expect(stats).toEqual({ attempted: 2, succeeded: 1, failed: 0, skipped: 1 });
+    expect(missLines()[0]).toContain('no answer 1: "Renamed Game"');
+    expect(link(dead.id)).toBe('old-entry');
+    expect(days(live.id)).toBe(2);
+    expect(console.error).toHaveBeenCalledWith(
+      '[PriceSync] Could not finish looking up unanswered games:', expect.any(Error),
+    );
+    expect(checkPriceAlerts).toHaveBeenCalledTimes(1);
+    expect(checkReleaseStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts as failed batch when it is linked again and the second price request is refused', async () => {
+    lookupAnswers('current-entry');
+    getOverview
+      .mockResolvedValueOnce([priced('live-entry')])
+      .mockRejectedValueOnce(new Error('ITAD API error: 403 Forbidden'));
+
+    const { stats } = await run();
+
+    expect(stats).toEqual({ attempted: 2, succeeded: 1, failed: 1, skipped: 0 });
+    expect(missLines()[0]).toContain('failed batch 1: "Renamed Game"');
+    expect(link(dead.id)).toBe('current-entry');
+    expect(days(live.id)).toBe(2);
+    expect(checkPriceAlerts).toHaveBeenCalledTimes(1);
+    expect(checkReleaseStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts as failed batch when it is linked again and its new batch fails', async () => {
+    lookupAnswers('current-entry');
+    known.delete('current-entry');
+    brokenIds = new Set(['current-entry']);
+
+    const { stats } = await run();
+
+    expect(stats).toEqual({ attempted: 2, succeeded: 1, failed: 1, skipped: 0 });
+    expect(missLines()[0]).toContain('failed batch 1: "Renamed Game"');
+  });
+
+  it('keeps its stored id when the run is cancelled during the lookup, and the stored prices stay', async () => {
+    const controller = new AbortController();
+    lookupBySteamAppIds.mockImplementation(async () => {
+      controller.abort();
+      return new Map([[dead.steamAppId, 'current-entry']]);
+    });
+
+    const { stats } = await syncPrices(undefined, controller.signal, 'default');
+
+    // The lookup gets the signal, so it can stop between two games.
+    expect(lookupBySteamAppIds.mock.calls[0][2]).toBe(controller.signal);
+    expect(getOverview).toHaveBeenCalledTimes(1);
+    expect(link(dead.id)).toBe('old-entry');
+    expect(days(live.id)).toBe(2);
+    expect(stats).toEqual({ attempted: 2, succeeded: 1, failed: 0, skipped: 0 });
+  });
+});
+
+describe('a reply that repeats an id', () => {
+  const cheaperElsewhere = {
+    id: 'live-entry',
+    current: { price: usd(12), regular: usd(20), cut: 40, shop: { id: 62, name: 'Elsewhere' } },
+    urls: {},
+  };
+  const prices = (id: number) =>
+    db.select({ price: priceSnapshots.priceCurrent }).from(priceSnapshots).where(eq(priceSnapshots.gameId, id)).all();
+
+  it.each([
+    ['the usable entry first', [priced('live-entry'), foreign('live-entry')]],
+    ['the usable entry last', [foreign('live-entry'), priced('live-entry')]],
+    ['two usable entries', [priced('live-entry'), cheaperElsewhere]],
+  ])('stores the first usable entry once: %s', async (_case, reply) => {
+    const game = follow('Repeated Game', 'live-entry');
+    getOverview.mockResolvedValue(reply);
+
+    const { stats } = await run();
+
+    expect(prices(game.id)).toEqual([{ price: 15 }]);
+    expect(stats).toEqual({ attempted: 1, succeeded: 1, failed: 0, skipped: 0 });
+    expect(missLines()[0]).toContain('no usable price 0');
+  });
+
+  it('counts the game once when no entry is usable', async () => {
+    const game = follow('Repeated Game', 'live-entry');
+    getOverview.mockResolvedValue([foreign('live-entry'), foreign('live-entry')]);
+
+    const { stats } = await run();
+
+    expect(prices(game.id)).toEqual([]);
+    expect(stats).toEqual({ attempted: 1, succeeded: 0, failed: 0, skipped: 1 });
+  });
 });
 
 describe('each followed game left without a price', () => {
@@ -306,7 +415,7 @@ describe('each followed game left without a price', () => {
 
 describe('the stored reasons', () => {
   const KEY = 'price_check_miss_reasons';
-  const EARLIER = { 77: 'noAnswer' };
+  const EARLIER = { checkedAt: '2024-01-01T04:00:00.000Z', reasons: { 77: 'noAnswer' } };
   const stored = () => {
     const row = db.select({ value: settings.value }).from(settings).where(eq(settings.key, KEY)).get();
     return row && JSON.parse(row.value);
@@ -322,17 +431,35 @@ describe('the stored reasons', () => {
     const silent = follow('Silent', 'silent-entry');
 
     await run();
-    expect(stored()).toEqual({ [unlinked.id]: 'noId', [silent.id]: 'noAnswer' });
+    expect(stored().reasons).toEqual({ [unlinked.id]: 'noId', [silent.id]: 'noAnswer' });
 
     known.add('silent-entry');
     await run();
-    expect(stored()).toEqual({ [unlinked.id]: 'noId' });
+    expect(stored()).toEqual({ checkedAt: expect.any(String), reasons: { [unlinked.id]: 'noId' } });
+  });
+
+  it('carry the time the check started, also when it ends on the next day', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-06-20T23:59:00.000Z'));
+      follow('Silent', 'silent-entry');
+      getOverview.mockImplementation(async () => {
+        vi.setSystemTime(new Date('2026-06-21T00:01:00.000Z'));
+        return [];
+      });
+
+      await run();
+
+      expect(stored().checkedAt).toBe('2026-06-20T23:59:00.000Z');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('are emptied by a run with no followed games', async () => {
     await run();
 
-    expect(stored()).toEqual({});
+    expect(stored().reasons).toEqual({});
   });
 
   it('are replaced by a run in which no followed game has an id', async () => {
@@ -340,7 +467,7 @@ describe('the stored reasons', () => {
 
     await run();
 
-    expect(stored()).toEqual({ [unlinked.id]: 'noId' });
+    expect(stored().reasons).toEqual({ [unlinked.id]: 'noId' });
   });
 
   it('stay as they were after a cancelled run', async () => {

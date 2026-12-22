@@ -18,6 +18,7 @@ import {
   getFirstUserId,
   getScoringConfig,
 } from '../db/queries';
+import type { ITADOverviewPrice } from '../itad/types';
 import type { SyncResult, ProgressCallback } from './types';
 import { BASE_CURRENCY } from './types';
 import { SUCCESS_RATE_THRESHOLDS } from './health';
@@ -60,6 +61,21 @@ function reportMisses(misses: Misses, succeeded: number, linked: number): string
   return `Priced ${succeeded} of ${linked} linked games. Without a price: ${missCounts(misses)}.`;
 }
 
+/** The entry's current price, or null when it has none or it is not in USD. */
+function usablePrice(overview: ITADOverviewPrice): { currentPrice: number; regularPrice: number } | null {
+  // v2 uses "current" not "price"
+  const currentPrice = overview.current?.price?.amount;
+  const regularPrice = overview.current?.regular?.amount;
+  if (currentPrice === undefined || regularPrice === undefined) return null;
+
+  // Refuse foreign-currency deals — a regional storefront's native-currency amount
+  // (e.g. GamesPlanet UK in GBP) charted on the USD axis fabricates sub-ATL dips.
+  const currency = overview.current?.price?.currency ?? BASE_CURRENCY;
+  if (currency !== BASE_CURRENCY) return null;
+
+  return { currentPrice, regularPrice };
+}
+
 export async function syncPrices(onProgress?: ProgressCallback, signal?: AbortSignal, userId?: string): Promise<SyncResult> {
   const config = getEffectiveConfig();
   const effectiveUserId = userId ?? getFirstUserId();
@@ -85,9 +101,10 @@ export async function syncPrices(onProgress?: ProgressCallback, signal?: AbortSi
       failedBatch: [],
       notSaved: [],
     };
+    const checkedAt = new Date();
     // Only a finished run replaces the reasons the game page reads.
     const storeReasons = () => {
-      if (!signal?.aborted) saveMissReasons(misses);
+      if (!signal?.aborted) saveMissReasons(misses, checkedAt);
     };
 
     if (gamesToSync.length === 0) {
@@ -143,132 +160,139 @@ export async function syncPrices(onProgress?: ProgressCallback, signal?: AbortSi
       return { stats: { attempted: 0, succeeded: 0, failed: 0, skipped: 0 }, syncLogId, message };
     }
 
-    // Step 3: Fetch overviews (best price + historical low per game)
+    const attempted = linked;
+    let succeeded = 0;
+    const handled = new Set<number>();
+    // Stores the reply to one overview request, one outcome per requested id.
+    const storePrices = (ids: string[], reply: ITADOverviewPrice[]) => {
+      // ITAD may repeat an id: the first usable entry wins, wherever it stands.
+      const entries = new Map<string, ITADOverviewPrice>();
+      for (const overview of reply) {
+        const kept = entries.get(overview.id);
+        if (!kept || (!usablePrice(kept) && usablePrice(overview))) entries.set(overview.id, overview);
+      }
+
+      for (const id of ids) {
+        if (signal?.aborted) break;
+
+        const overview = entries.get(id);
+        const game = itadToGame.get(id);
+        if (!overview || !game) continue;
+        handled.add(game.id);
+
+        const usable = usablePrice(overview);
+        if (!usable) {
+          misses.noPrice.push(game);
+          continue;
+        }
+        const { currentPrice, regularPrice } = usable;
+        const { current, lowest } = overview;
+
+        // Guard the historical-low with the same BASE_CURRENCY check applied to
+        // current — ITAD's `lowest` shop can differ from `current` and may carry
+        // a foreign-currency amount (e.g. GamesPlanet UK in GBP). Storing a raw
+        // foreign-currency amount as the USD historical-low would cause a phantom
+        // sub-ATL comparison identical to the one fixed for current prices.
+        const historicalLowPrice =
+          lowest?.price?.currency === BASE_CURRENCY ? lowest.price.amount : undefined;
+
+        // isAtATL is false when historicalLowPrice is undefined (never coerce to 0).
+        const isAtATL = historicalLowPrice !== undefined && currentPrice <= historicalLowPrice;
+
+        // Compute deal score for SQL-level sorting using real game data
+        let dealScoreValue: number | undefined;
+        try {
+          const { weights, thresholds } = getScoringConfig();
+          const score = calculateDealScore({
+            currentPrice,
+            regularPrice,
+            historicalLow: historicalLowPrice ?? currentPrice,
+            reviewPercent: game.reviewScore,
+            hltbMainHours: resolvePurchaseBasis({
+              playtimePreference: game.playtimeSource,
+              hltbMain: game.hltbMain,
+              hltbManual: game.hltbManual,
+              steamPlaytimeMedian: game.steamPlaytimeMedian,
+              steamPlaytimeSampleSize: game.steamPlaytimeSampleSize,
+              isReleased: game.isReleased,
+            }).hours,
+            personalInterest: game.personalInterest ?? 3,
+          }, weights, thresholds);
+          dealScoreValue = score.overall;
+        } catch {
+          // Score computation failed — store without score
+        }
+
+        // Isolate the DB write per item: a single failing snapshot insert should
+        // skip that game and keep going, not abort the loop and lose every
+        // remaining game's price data at the outer catch.
+        try {
+          insertPriceSnapshot({
+            gameId: game.id,
+            store: current?.shop?.name ?? 'Best Price',
+            priceCurrent: currentPrice,
+            priceRegular: regularPrice,
+            discountPercent: current?.cut ?? 0,
+            currency: BASE_CURRENCY,
+            url: current?.url ?? overview.urls?.game,
+            isHistoricalLow: isAtATL,
+            historicalLowPrice,
+            dealScore: dealScoreValue,
+          });
+
+          succeeded++;
+          onProgress?.(succeeded, attempted, { gameName: game.title });
+        } catch (error) {
+          console.error(`[PriceSync] Failed to store snapshot for "${game.title}" (game ${game.id}):`, error);
+          misses.notSaved.push(game);
+        }
+      }
+    };
+
+    // Step 3: Fetch overviews (best price + historical low per game) and store them
     const itadIds = [...itadToGame.keys()];
     const failedIds = new Set<string>();
     const noteFailed = (ids: string[]) => {
       for (const id of ids) failedIds.add(id);
     };
-    let overviews = await client.getOverview(itadIds, 'US', noteFailed);
+    const overviews = await client.getOverview(itadIds, 'US', noteFailed);
+    storePrices(itadIds, overviews);
 
     // Step 4: A stored id that a successful batch did not answer may be dead. Look
     // those games up once. No answer for any game is an outage, so look nothing up.
+    // This is optional: the prices above are stored, and no error here fails the run.
     const answered = new Set(overviews.map((o) => o.id).filter((id) => itadToGame.has(id)));
-    if (answered.size > 0 && !signal?.aborted) {
-      const unanswered = [...itadToGame].filter(([id]) => !answered.has(id) && !failedIds.has(id));
-      if (unanswered.length > 0) {
-        const found = await client.lookupBySteamAppIds(unanswered.map(([, game]) => game.steamAppId));
-        const newIds: string[] = [];
-        for (const [oldId, game] of unanswered) {
-          const newId = relinkItadId({ ...game, itadGameId: oldId }, found.get(game.steamAppId));
-          if (!newId) continue;
-          itadToGame.delete(oldId);
-          itadToGame.set(newId, game);
-          newIds.push(newId);
-        }
-        if (newIds.length > 0 && !signal?.aborted) {
-          overviews = [...overviews, ...(await client.getOverview(newIds, 'US', noteFailed))];
-        }
-      }
-    }
-
-    const attempted = linked;
-    let succeeded = 0;
-    const handled = new Set<number>();
-    for (const overview of overviews) {
-      if (signal?.aborted) {
-        console.log(`[PriceSync] Cancelled after ${succeeded} games`);
-        break;
-      }
-
-      const game = itadToGame.get(overview.id);
-      if (!game || handled.has(game.id)) continue;
-      handled.add(game.id);
-
-      // Extract pricing from overview (v2 uses "current" not "price")
-      const current = overview.current;
-      const lowest = overview.lowest;
-
-      const currentPrice = current?.price?.amount;
-      const regularPrice = current?.regular?.amount;
-      const cut = current?.cut ?? 0;
-      // Guard the historical-low with the same BASE_CURRENCY check applied to
-      // current — ITAD's `lowest` shop can differ from `current` and may carry
-      // a foreign-currency amount (e.g. GamesPlanet UK in GBP). Storing a raw
-      // foreign-currency amount as the USD historical-low would cause a phantom
-      // sub-ATL comparison identical to the one fixed for current prices.
-      const historicalLowPrice =
-        lowest?.price?.currency === BASE_CURRENCY ? lowest.price.amount : undefined;
-      const currency = current?.price?.currency ?? BASE_CURRENCY;
-      const storeName = current?.shop?.name;
-
-      // Skip if no price data available
-      if (currentPrice === undefined || regularPrice === undefined) {
-        misses.noPrice.push(game);
-        continue;
-      }
-
-      // Skip foreign-currency deals — a regional storefront's native-currency amount
-      // (e.g. GamesPlanet UK in GBP) charted on the USD axis fabricates sub-ATL dips.
-      if (currency !== BASE_CURRENCY) {
-        misses.noPrice.push(game);
-        continue;
-      }
-
-      // isAtATL is false when historicalLowPrice is undefined (never coerce to 0).
-      const isAtATL = historicalLowPrice !== undefined && currentPrice <= historicalLowPrice;
-
-      // Compute deal score for SQL-level sorting using real game data
-      let dealScoreValue: number | undefined;
+    const unanswered = answered.size > 0
+      ? [...itadToGame].filter(([id]) => !answered.has(id) && !failedIds.has(id))
+      : [];
+    if (unanswered.length > 0 && !signal?.aborted) {
+      const newIds: string[] = [];
       try {
-        const { weights, thresholds } = getScoringConfig();
-        const score = calculateDealScore({
-          currentPrice,
-          regularPrice,
-          historicalLow: historicalLowPrice ?? currentPrice,
-          reviewPercent: game.reviewScore,
-          hltbMainHours: resolvePurchaseBasis({
-            playtimePreference: game.playtimeSource,
-            hltbMain: game.hltbMain,
-            hltbManual: game.hltbManual,
-            steamPlaytimeMedian: game.steamPlaytimeMedian,
-            steamPlaytimeSampleSize: game.steamPlaytimeSampleSize,
-            isReleased: game.isReleased,
-          }).hours,
-          personalInterest: game.personalInterest ?? 3,
-        }, weights, thresholds);
-        dealScoreValue = score.overall;
-      } catch {
-        // Score computation failed — store without score
-      }
-
-      // Isolate the DB write per item: a single failing snapshot insert should
-      // skip that game and keep going, not abort the loop and lose every
-      // remaining game's price data at the outer catch.
-      try {
-        insertPriceSnapshot({
-          gameId: game.id,
-          store: storeName ?? 'Best Price',
-          priceCurrent: currentPrice,
-          priceRegular: regularPrice,
-          discountPercent: cut,
-          currency,
-          url: current?.url ?? overview.urls?.game,
-          isHistoricalLow: isAtATL,
-          historicalLowPrice,
-          dealScore: dealScoreValue,
-        });
-
-        succeeded++;
-        onProgress?.(succeeded, attempted, { gameName: game.title });
+        const appIds = unanswered.map(([, game]) => game.steamAppId);
+        const found = await client.lookupBySteamAppIds(appIds, undefined, signal);
+        if (!signal?.aborted) {
+          for (const [oldId, game] of unanswered) {
+            const newId = relinkItadId({ ...game, itadGameId: oldId }, found.get(game.steamAppId));
+            if (!newId) continue;
+            itadToGame.delete(oldId);
+            itadToGame.set(newId, game);
+            newIds.push(newId);
+          }
+          if (newIds.length > 0) {
+            storePrices(newIds, await client.getOverview(newIds, 'US', noteFailed));
+          }
+        }
       } catch (error) {
-        console.error(`[PriceSync] Failed to store snapshot for "${game.title}" (game ${game.id}):`, error);
-        misses.notSaved.push(game);
+        console.error('[PriceSync] Could not finish looking up unanswered games:', error);
+        // Games linked again before the error were never answered for.
+        noteFailed(newIds);
       }
     }
 
     // A cancelled run says nothing about the games it did not reach.
-    if (!signal?.aborted) {
+    if (signal?.aborted) {
+      console.log(`[PriceSync] Cancelled after ${succeeded} games`);
+    } else {
       for (const [id, game] of itadToGame) {
         if (handled.has(game.id)) continue;
         if (failedIds.has(id)) misses.failedBatch.push(game);

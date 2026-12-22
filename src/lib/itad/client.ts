@@ -132,15 +132,18 @@ export class ITADClient {
    * Batch lookup: resolve multiple Steam App IDs to ITAD game IDs.
    * Uses individual GET requests (ITAD lookup/v1 is GET-only, no batch).
    * Returns a Map of steamAppId → ITAD game ID (string).
+   * An aborted `signal` stops before the next request; the ids found so far are returned.
    */
   async lookupBySteamAppIds(
     appIds: number[],
-    onProgress?: (done: number, total: number) => void
+    onProgress?: (done: number, total: number) => void,
+    signal?: AbortSignal
   ): Promise<Map<number, string>> {
     const results = new Map<number, string>();
     if (appIds.length === 0) return results;
 
     for (let i = 0; i < appIds.length; i++) {
+      if (signal?.aborted) break;
       const appId = appIds[i];
 
       try {
