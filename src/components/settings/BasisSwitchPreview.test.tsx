@@ -6,7 +6,8 @@ import type { BasisFigures, BasisPreview, BasisPreviewRow } from '@/lib/scoring/
 import { BasisSwitchPreview } from './BasisSwitchPreview';
 
 vi.mock('next/link', () => ({
-  default: ({ children, href }: { children?: ReactNode; href: string }) => createElement('a', { href }, children),
+  default: ({ children, href, className }: { children?: ReactNode; href: string; className?: string }) =>
+    createElement('a', { href, className }, children),
 }));
 
 const STALE = 'Some of these games changed since you opened this page. This request switched nothing.';
@@ -154,6 +155,29 @@ describe('choosing games', () => {
     open(rows(50));
     expect(screen.getByTestId('basis-action-bar').className).toMatch(/(^| )fixed /);
     expect(screen.getByTestId('basis-list').className).toMatch(/(^| )pb-36( |$)/);
+  });
+
+  // jsdom has no layout, so these two check the classes that a browser needs.
+  it('a long unbroken title can wrap inside its link, in the list and in the result', async () => {
+    const title = 'Extraordinarily'.repeat(6);
+    open([row(1, { title }), row(2)]);
+    expect(screen.getByRole('link', { name: title }).className).toContain('[overflow-wrap:anywhere]');
+    fetchMock.mockResolvedValueOnce(applied(1)).mockResolvedValueOnce(freshPreview([row(2)]));
+    fireEvent.click(screen.getByRole('checkbox', { name: `Switch ${title} to Automatic` }));
+    click('Review 1 game');
+    await settle(() => click('Switch 1 game'));
+    expect(screen.getByRole('link', { name: title }).className).toContain('[overflow-wrap:anywhere]');
+  });
+
+  it('focus scrolls clear of the action bar', () => {
+    open(rows(120));
+    fireEvent.click(checkbox(1));
+    click('Review 1 game');
+    expect(screen.getByRole('heading', { name: 'Review 1 game' }).className).toContain('scroll-mb-96');
+    const controls = [
+      checkbox(1), screen.getByRole('link', { name: 'Game 001' }), button('Show 50 more'), button('Switch 1 game'), button('Cancel'),
+    ];
+    for (const control of controls) expect(control.className).toContain('scroll-mb-36');
   });
 });
 

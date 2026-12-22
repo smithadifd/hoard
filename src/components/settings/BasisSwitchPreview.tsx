@@ -40,6 +40,8 @@ const buttonBase =
   'inline-flex items-center justify-center gap-2 px-4 py-2 min-h-[44px] rounded-md text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 disabled:cursor-not-allowed';
 const primaryButton = `${buttonBase} bg-primary text-primary-foreground hover:bg-primary/90`;
 const secondaryButton = `${buttonBase} bg-secondary text-secondary-foreground hover:bg-secondary/80`;
+// The action bar covers the bottom of the scroll area; keep a focused control above it.
+const clearOfBar = 'scroll-mb-36';
 
 function games(count: number): string {
   return `${count} game${count === 1 ? '' : 's'}`;
@@ -174,13 +176,13 @@ function PreviewCard({ row, rankedCount, checked, disabled, changed, onToggle }:
             onChange={onToggle}
             disabled={disabled}
             aria-label={`Switch ${row.title} to Automatic`}
-            className="h-5 w-5 accent-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+            className={`h-5 w-5 accent-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${clearOfBar}`}
           />
         </label>
         <div className="min-w-0 flex-1">
           <Link
             href={`/games/${row.gameId}`}
-            className="inline-flex min-h-[44px] items-center text-sm font-medium break-words hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={`inline-flex min-h-[44px] items-center text-sm font-medium [overflow-wrap:anywhere] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-ring ${clearOfBar}`}
           >
             {row.title}
           </Link>
@@ -214,7 +216,7 @@ function GameLinks({ items }: { items: NamedGame[] }) {
         <li key={game.gameId}>
           <Link
             href={`/games/${game.gameId}`}
-            className="inline-flex min-h-[44px] items-center text-sm underline break-words focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex min-h-[44px] items-center text-sm underline [overflow-wrap:anywhere] focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {game.title}
           </Link>
@@ -586,7 +588,7 @@ export function BasisSwitchPreview({ initialPreview }: { initialPreview: BasisPr
           <button
             type="button"
             onClick={() => setVisibleCount(visibleCount + PAGE_SIZE)}
-            className={`${secondaryButton} w-full`}
+            className={`${secondaryButton} ${clearOfBar} w-full`}
           >
             Show {PAGE_SIZE} more
           </button>
@@ -598,7 +600,7 @@ export function BasisSwitchPreview({ initialPreview }: { initialPreview: BasisPr
               id="basis-review-heading"
               ref={panelHeadingRef}
               tabIndex={-1}
-              className="text-base font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="scroll-mb-96 text-base font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               Review {games(selected.size)}
             </h3>
@@ -610,11 +612,11 @@ export function BasisSwitchPreview({ initialPreview }: { initialPreview: BasisPr
             <p>A game with no median yet can change later, when one is collected.</p>
             <p>Games whose score reaches 55 can appear in your daily low-price digest while they are at their low.</p>
             <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={confirm} disabled={locked || demoMode} className={primaryButton}>
+              <button type="button" onClick={confirm} disabled={locked || demoMode} className={`${primaryButton} ${clearOfBar}`}>
                 {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
                 {submitting ? 'Switching…' : `Switch ${games(selected.size)}`}
               </button>
-              <button type="button" onClick={cancelReview} disabled={submitting} className={secondaryButton}>
+              <button type="button" onClick={cancelReview} disabled={submitting} className={`${secondaryButton} ${clearOfBar}`}>
                 Cancel
               </button>
             </div>
