@@ -8,7 +8,7 @@
  * per-source health cards, sparklines, and API-call usage widgets.
  */
 
-export type SyncService = 'steam' | 'itad' | 'hltb' | 'discord' | 'internal';
+export type SyncService = 'steam' | 'itad' | 'discord' | 'internal';
 
 export interface SyncSourceDef {
   /** Sync log source key (matches `sync_log.source`). */
@@ -80,15 +80,6 @@ export const SYNC_SOURCES: SyncSourceDef[] = [
     taskName: null,
     supportsManualRun: true,
     manualRunType: 'price-history-prime',
-  },
-  {
-    key: 'hltb',
-    label: 'HowLongToBeat',
-    description: 'Game duration estimates from HLTB',
-    service: 'hltb',
-    taskName: 'hltb-sync',
-    supportsManualRun: true,
-    manualRunType: 'hltb',
   },
   {
     key: 'reviews',

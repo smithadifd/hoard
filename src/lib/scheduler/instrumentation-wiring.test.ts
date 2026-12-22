@@ -8,11 +8,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
  */
 
 const evaluateSyncHealth = vi.fn().mockResolvedValue(undefined);
-const syncHltb = vi.fn();
+const syncReviews = vi.fn();
 const isDraining = vi.fn().mockReturnValue(false);
 
 vi.mock('@/lib/sync/health', () => ({ evaluateSyncHealth: (...a: unknown[]) => evaluateSyncHealth(...a) }));
-vi.mock('@/lib/sync/hltb', () => ({ syncHltb: () => syncHltb() }));
 vi.mock('@/lib/sync/steam-playtime-health', () => ({
   checkSteamPlaytimeHealth: vi.fn(),
   initializeSteamPlaytimeSchedule: vi.fn(),
@@ -23,7 +22,6 @@ vi.mock('@/lib/config', () => ({
     cronPriceCheck: '0 0 1 1 *',
     cronLibrarySync: '0 0 1 1 *',
     cronWishlistSync: '0 0 1 1 *',
-    cronHltbSync: '0 0 1 1 *',
     cronReviewSync: '0 0 1 1 *',
     cronSteamPlaytimeSync: '0 0 1 1 *',
     cronPriceHistoryBackfill: '0 0 1 1 *',
@@ -34,7 +32,7 @@ vi.mock('@/lib/config', () => ({
 vi.mock('@/lib/sync/prices', () => ({ syncPrices: vi.fn() }));
 vi.mock('@/lib/sync/library', () => ({ syncLibrary: vi.fn() }));
 vi.mock('@/lib/sync/wishlist', () => ({ syncWishlist: vi.fn() }));
-vi.mock('@/lib/sync/reviews', () => ({ syncReviews: vi.fn() }));
+vi.mock('@/lib/sync/reviews', () => ({ syncReviews: () => syncReviews() }));
 vi.mock('@/lib/sync/steam-playtime', () => ({ syncSteamPlaytime: vi.fn() }));
 vi.mock('@/lib/sync/price-history-backfill', () => ({ syncPriceHistoryBackfill: vi.fn() }));
 vi.mock('@/lib/sync/metadata', () => ({ refreshMetadata: vi.fn() }));
@@ -80,7 +78,7 @@ describe('instrumentation -> scheduler -> sync health', () => {
     vi.stubEnv('NEXT_RUNTIME', 'nodejs');
     vi.stubEnv('DEMO_MODE', 'false');
     evaluateSyncHealth.mockClear();
-    syncHltb.mockReset();
+    syncReviews.mockReset();
     isDraining.mockReturnValue(false);
   });
 
@@ -90,27 +88,38 @@ describe('instrumentation -> scheduler -> sync health', () => {
   });
 
   it('passes a task result through to evaluateSyncHealth', async () => {
-    const stats = { attempted: 20, succeeded: 0, failed: 0, skipped: 20 };
-    syncHltb.mockResolvedValue({ stats, syncLogId: 1 });
+    const stats = { attempted: 20, succeeded: 0, failed: 20, skipped: 0 };
+    syncReviews.mockResolvedValue({ stats, syncLogId: 1 });
 
     const { register } = await import('@/instrumentation');
     await register();
     const { runTaskNow } = await import('./index');
-    await runTaskNow('hltb-sync');
+    await runTaskNow('review-enrichment');
 
-    expect(evaluateSyncHealth).toHaveBeenCalledWith('hltb', stats);
+    expect(evaluateSyncHealth).toHaveBeenCalledWith('reviews', stats);
+  });
+
+  it('schedules no HLTB task and keeps the Steam reviewer-hours tasks', async () => {
+    const { register } = await import('@/instrumentation');
+    await register();
+    const { getTaskStatus, runTaskNow } = await import('./index');
+    const names = getTaskStatus().map((task) => task.name);
+
+    expect(names.filter((name) => /hltb/i.test(name))).toEqual([]);
+    expect(names).toEqual(expect.arrayContaining(['steam-playtime', 'steam-playtime-health', 'review-enrichment']));
+    expect(await runTaskNow('hltb-sync')).toBe(false);
   });
 
   it('does not run the task or evaluate health while the onboarding drain is running', async () => {
     isDraining.mockReturnValue(true);
-    syncHltb.mockResolvedValue({ stats: { attempted: 20, succeeded: 0, failed: 0, skipped: 20 }, syncLogId: 1 });
+    syncReviews.mockResolvedValue({ stats: { attempted: 20, succeeded: 0, failed: 20, skipped: 0 }, syncLogId: 1 });
 
     const { register } = await import('@/instrumentation');
     await register();
     const { runTaskNow } = await import('./index');
-    await runTaskNow('hltb-sync');
+    await runTaskNow('review-enrichment');
 
-    expect(syncHltb).not.toHaveBeenCalled();
+    expect(syncReviews).not.toHaveBeenCalled();
     expect(evaluateSyncHealth).not.toHaveBeenCalled();
   });
 });

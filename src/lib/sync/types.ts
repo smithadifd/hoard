@@ -1,7 +1,7 @@
 /**
  * Shared types for sync operations.
  *
- * All sync functions (library, wishlist, prices, hltb, reviews, alerts)
+ * All sync functions (library, wishlist, prices, reviews, alerts)
  * share these types for consistent stats tracking and SSE progress reporting.
  */
 

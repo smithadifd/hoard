@@ -470,7 +470,7 @@ describe('settingsUpdateSchema', () => {
 
 describe('syncTriggerSchema', () => {
   it('accepts valid sync types', () => {
-    for (const type of ['library', 'wishlist', 'prices', 'hltb', 'reviews']) {
+    for (const type of ['library', 'wishlist', 'prices', 'reviews']) {
       const result = syncTriggerSchema.safeParse({ type });
       expect(result.success).toBe(true);
     }

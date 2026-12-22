@@ -1,9 +1,9 @@
 ---
 title: Data sources
-description: Steam, ITAD, HLTB, Discord — what each provides, auth, rate limits, and known quirks.
+description: Steam, ITAD, Discord, and cached HowLongToBeat story times — what each provides, auth, rate limits, and known quirks.
 ---
 
-Hoard pulls from four external sources. Three of them feed into the database on a schedule; the fourth is outbound-only. The UI reads exclusively from SQLite — no live API calls at render time.
+Hoard pulls from three external services. Steam and IsThereAnyDeal feed the database on a schedule; Discord is outbound-only. HowLongToBeat is no longer fetched: story times already stored, or entered by hand, stay. The UI reads exclusively from SQLite — no live API calls at render time.
 
 ## Steam Web API
 
@@ -47,10 +47,9 @@ A too-small re-sample keeps the old median but retries after 2 days (30 days aft
 **New games:** Steam data on a game moves fastest in its first weeks, so games launched within the last 90 days get extra attention:
 
 - They go to the front of the metadata refresh once their data is a day old, so review counts track launch week.
-- Playtime and HLTB misses before launch don't count, and both miss counters reset when the game releases.
-- With no HLTB match, they retry HLTB weekly whatever their backoff.
+- Playtime misses before launch don't count, and the miss counter resets when the game releases.
 
-**Manual refresh:** the **Refresh from Steam** button under Data Status on a game page re-pulls reviews and store details and re-samples reviewer playtime right away, ignoring Steam schedules and give-up caps. It never requests HLTB or changes stored story times, exclusions, or your per-game playtime-source choice. It leaves release and Early Access status to the scheduled jobs, which send those notifications.
+**Manual refresh:** the **Refresh from Steam** button under Data Status on a game page re-pulls reviews and store details and re-samples reviewer playtime right away, ignoring Steam schedules and give-up caps. It never changes stored story times or your per-game playtime-source choice. It leaves release and Early Access status to the scheduled jobs, which send those notifications.
 
 **Gotchas:**
 
@@ -101,48 +100,15 @@ A too-small re-sample keeps the old median but retries after 2 days (30 days aft
 
 ---
 
-## HowLongToBeat
+## HowLongToBeat (retired)
 
-**What it provides:** three duration estimates per game — Main Story (`gameplayMain`), Main + Extras (`gameplayMainExtra`), and Completionist (`gameplayCompletionist`), all in decimal hours. These feed directly into the $/hour value score.
+**Status:** Hoard no longer contacts HowLongToBeat. There is no scheduled HLTB job, no manual HLTB sync, no HLTB stage in the onboarding drain, and no HLTB health check or overdue warning. The unofficial client that scraped the site was removed.
 
-**Interactive use:** opening a game, looking it up, refreshing it from Steam, and triaging missing durations do not request HLTB. Existing estimates are labelled **Cached HLTB**; manually entered values are labelled **Manually entered**. Missing story times stay unknown — Steam reviewer hours are not a finish-time estimate.
+**What stays:** the story times already stored (Main Story, Main + Extras, Completionist, in hours) keep feeding the $/hour value score, backlog sizing and value received. Existing estimates are labelled **Cached HLTB**; manually entered values are labelled **Manually entered**. Missing story times stay unknown — Steam reviewer hours are not a finish-time estimate, and Hoard never fills a story time in from them.
 
-**Manual entry:** on a saved game's detail page or in missing-duration triage, choose **Enter story times** (or **Edit story times**). Main Story, Main + Extras, and Completionist are separate fields in hours. Save to protect the values from scheduled sync; a blank field clears only that field. **Clear story times** clears all three and allows scheduled sync to retry. **Exclude from HLTB sync** stops scheduled lookups for a game with no times; **Resume scheduled sync** reverses that choice. Old lookup misses do not create exclusions. Scheduled HLTB enrichment still runs independently.
+**Manual entry:** on a saved game's detail page or in missing-duration triage, choose **Enter story times** (or **Edit story times**). Main Story, Main + Extras, and Completionist are separate fields in hours; a blank field clears only that field, and **Clear story times** clears all three. Nothing overwrites them automatically.
 
-**Auth:** none. HLTB has no official API and no API key.
-
-**The mechanism:** HLTB's site is a Next.js app. The client reverse-engineers its search API at runtime:
-
-1. Fetches the HLTB homepage and scans all `/_next/*.js` bundles for a `fetch()` call with `method: "POST"` to `/api/{something}`.
-2. Hits `{discovered_path}/init?t={timestamp}` to get an auth token plus fingerprint parameters (`hpKey`/`hpVal`).
-3. POSTs searches to the discovered path with `x-auth-token`, `x-hp-key`, and `x-hp-val` headers, plus `hpKey`/`hpVal` embedded in the request body.
-
-Auth state is cached in module-level variables and refreshed every 5 minutes (`AUTH_TTL_MS = 5 * 60 * 1000`). The fallback search path is `api/finder/` if discovery fails. On a 401/403/404 response, the client invalidates the cache and retries once with fresh auth.
-
-**Title normalization:** game titles from Steam often don't match HLTB's catalog directly. The client runs three search attempts in order before giving up:
-
-1. Original title (cleaned of trademark symbols and special characters)
-2. Edition-normalized title — strips suffixes like "Deluxe Edition," "GOTY," "Enhanced," "Remastered," and parenthetical years like `(2009)`
-3. Subtitle-stripped title — keeps only the part before the first colon, provided the prefix is at least 8 characters (avoids searching for stubs like "Re:" or "FF:")
-
-A result must clear a similarity score of 0.4 (computed as a character-overlap ratio against the cleaned search term) to be accepted.
-
-**Batch behavior:** `batchSearch` processes one title at a time with a default 1,500 ms delay. The HLTB sync job processes up to 100 games per run (`BATCH_SIZE = 100` in `src/lib/sync/hltb.ts`).
-
-**Stale threshold:** HLTB data refreshes after 90 days. Games that were searched but not found get a backoff: miss count 0–2 retries after 7 days, 3–4 after 30 days, 5–7 after 90 days, 8+ are skipped indefinitely. Misses before a game's release don't count, the count resets at launch, and games launched within the last 90 days retry weekly regardless (see [Steam Web API](#steam-web-api)).
-
-**Default schedule:** twice a week, Sunday and Wednesday at 2:00 am (`CRON_HLTB_SYNC`, default `0 2 * * 0,3`).
-
-**Fragility:** this is the most fragile source — see [Design decisions](/design-decisions/#custom-hltb-client) for the why. HLTB can break with any of these changes:
-
-- The search path changes in the JS bundle (the discovery regex would need updating)
-- The `init` endpoint moves or changes its response shape
-- HLTB adds bot detection that the current User-Agent spoof doesn't clear
-- The response JSON shape (`json.data`, `comp_main`, `comp_plus`, `comp_100`) changes
-
-The API returns durations in seconds; the client converts to hours before storing. If HLTB is down or returns garbage, the sync logs a warning and the game keeps whatever duration it had before (or none). The scoring engine returns a neutral value score of 50 when HLTB hours are null or zero.
-
-**Request timeout:** 15,000 ms (`REQUEST_TIMEOUT_MS`).
+**Comparisons without story times:** Steam reviewer hours (see [Steam Web API](#steam-web-api)) need no account and are collected during onboarding and nightly. They describe how long reviewers played, not how long a game takes to finish.
 
 ---
 
@@ -182,6 +148,6 @@ See [Discord alerts](/features/alerts/) for alert types, throttle behavior, and 
 
 **No ITAD key** — price sync throws on startup. No price data means no deal scores, no ATL tracking, and no price alerts. The backlog and library pages still work, but without deal indicators.
 
-**No HLTB data** — the value score loses the $/hour axis. The scoring engine returns 50 (neutral) for any game without duration data. Deal scores still compute from price-to-ATL and review percentage.
+**No story time** — the value score loses the $/hour axis unless you switch the game to the Steam reviewer-hours basis. The scoring engine returns 50 (neutral) for any game without duration data. Deal scores still compute from price-to-ATL and review percentage.
 
 **No Discord webhook** — notifications are silently skipped. All price tracking, alerts configuration, and sync scheduling continue to work normally.

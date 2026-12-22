@@ -14,7 +14,7 @@ it('shows persistent playtime warnings from the authenticated source and keeps t
   };
   let unavailable = false;
   const fetchMock = vi.fn(async (path: string) => {
-    if (path === '/api/health') return new Response(JSON.stringify({ checks: { lastSyncs: Object.fromEntries(['steam_library', 'steam_wishlist', 'itad_prices', 'hltb', 'metadata_refresh', 'backup'].map(source => [source, now])) } }));
+    if (path === '/api/health') return new Response(JSON.stringify({ checks: { lastSyncs: Object.fromEntries(['steam_library', 'steam_wishlist', 'itad_prices', 'metadata_refresh', 'backup'].map(source => [source, now])) } }));
     if (unavailable) return new Response('{}', { status: 503 });
     return new Response(JSON.stringify({ data: { sources: [{ source: 'steam_playtime', playtime: { warning } }] } }));
   });
@@ -31,4 +31,17 @@ it('shows persistent playtime warnings from the authenticated source and keeps t
   warning = null;
   await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
   expect(screen.queryByRole('status')).toBeNull();
+});
+
+it('does not call a retired HLTB sync overdue when it has never run', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(now));
+  const fetchMock = vi.fn(async (path: string) => {
+    if (path === '/api/health') return new Response(JSON.stringify({ checks: { lastSyncs: Object.fromEntries(['steam_library', 'steam_wishlist', 'itad_prices', 'metadata_refresh', 'backup'].map(source => [source, now])) } }));
+    return new Response(JSON.stringify({ data: { sources: [] } }));
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  await act(async () => { render(<StaleDataBanner />); });
+  expect(screen.queryByText(/overdue/)).toBeNull();
+  expect(screen.queryByText(/HLTB/)).toBeNull();
 });

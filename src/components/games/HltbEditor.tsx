@@ -24,7 +24,6 @@ export function HltbEditor({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const hasData = hltbMain !== undefined || hltbMainExtra !== undefined || hltbCompletionist !== undefined;
-  const isExcluded = hltbManual === true && !hasData;
 
   const save = async (data: Record<string, number | boolean | null>) => {
     setSaving(true);
@@ -91,8 +90,8 @@ export function HltbEditor({
             </div>
           ))}
           <p className="text-xs text-muted-foreground">
-            Enter hours manually. Saved times are protected from scheduled HLTB sync.
-            Clearing all times allows scheduled sync to retry; exclude the game to stop it.
+            Enter hours manually. Hoard no longer looks story times up on its own, so cached and
+            entered times stay as they are until you change them.
           </p>
           <div className="flex flex-wrap gap-2">
             <button type="submit" disabled={saving} className="px-3 py-2 rounded-md bg-primary text-primary-foreground text-sm min-h-[44px] disabled:opacity-50">
@@ -120,18 +119,13 @@ export function HltbEditor({
             </div>
           ) : (
             <p className="text-xs text-muted-foreground">
-              {isExcluded ? 'Excluded from HLTB sync' : 'Story time unknown. Enter hours manually.'}
+              Story time unknown. Enter hours manually.
             </p>
           )}
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={saving} onClick={() => setIsEditing(true)} className="px-3 py-2 rounded-md bg-secondary text-sm min-h-[44px] disabled:opacity-50">
               {hasData ? 'Edit story times' : 'Enter story times'}
             </button>
-            {!hasData && (
-              <button type="button" disabled={saving} onClick={() => void save({ hltbExcluded: !isExcluded })} className="px-3 py-2 rounded-md bg-secondary text-xs min-h-[44px] disabled:opacity-50">
-                {isExcluded ? 'Resume scheduled sync' : 'Exclude from HLTB sync'}
-              </button>
-            )}
           </div>
         </>
       )}

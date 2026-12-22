@@ -60,13 +60,13 @@ describe('story time editor', () => {
     }));
   });
 
-  it.each([false, true])('changes exclusion only on request (excluded=%s)', async (excluded) => {
+  it.each([false, true])('offers no scheduled-sync control for an unknown time (excluded before=%s)', async (excluded) => {
     render(<HltbEditor gameId={1} hltbManual={excluded} />);
+    expect(screen.getByText('Story time unknown. Enter hours manually.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /sync|exclude/i })).toBeNull();
+    await click('Enter story times');
+    expect(screen.queryByText(/scheduled|HLTB sync/i)).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
-    await click(excluded ? 'Resume scheduled sync' : 'Exclude from HLTB sync');
-    expect(fetchMock).toHaveBeenCalledExactlyOnceWith('/api/games/1', expect.objectContaining({
-      body: JSON.stringify({ hltbExcluded: !excluded }),
-    }));
   });
 
   it('keeps the editor open and does not reload after a demo denial', async () => {

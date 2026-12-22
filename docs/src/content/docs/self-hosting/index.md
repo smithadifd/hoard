@@ -17,7 +17,7 @@ You need:
 
 Optional but worth having:
 
-- **An IsThereAnyDeal API key** — register at [isthereanydeal.com/dev/app](https://isthereanydeal.com/dev/app/). Without this, price history and deal tracking are unavailable and the wizard hides the "Full" drain mode.
+- **An IsThereAnyDeal API key** — register at [isthereanydeal.com/dev/app](https://isthereanydeal.com/dev/app/). Without this, price history and deal tracking are unavailable and the wizard disables the "Full" drain mode. Steam reviewer hours need no extra account: the "Lite" drain collects them (with metadata) without an ITAD key.
 - **A Discord webhook URL** — for price alerts and onboarding milestone embeds. Create one under Server Settings → Integrations → Webhooks. A second webhook (`DISCORD_OPS_WEBHOOK_URL`) can receive operational alerts (sync failures, health summaries) separately from deal alerts; if omitted it falls back to the main webhook.
 
 ## Quick start
@@ -106,11 +106,15 @@ Step 5 of the wizard asks you to pick a drain mode. The drain orchestrator runs 
 
 | Mode | Stages | Library size estimate | When to pick it |
 |---|---|---|---|
-| **Full** | Price history → metadata → HLTB (capped at 300 games) → reviews → Steam reviewer hours | ~45 min for 500 games | You want the dashboard fully populated tonight. |
-| **Lite** | Price history → metadata | ~12 min for 500 games | You want price charts now and are happy to wait for HLTB and reviews to fill in over the week. |
-| **Cron-only** | _(no drain)_ | Instant | You'll let the scheduled cron tasks chew through the queue on their own. |
+| **Full** | Steam reviewer hours (up to 500 games) → price history → metadata → reviews | ~1.4 hr for 500 games | You want the dashboard fully populated tonight. |
+| **Lite** | Steam reviewer hours (up to 500 games) → price history → metadata | ~1 hr for 500 games | You want reviewer hours and price charts now and are happy to wait for review scores to fill in over the week. |
+| **Cron-only** | _(no drain)_ | Instant | You'll let the scheduled cron tasks chew through the queue on their own, Steam reviewer hours included. Nothing is fetched now. |
 
-If the drain hits an upstream rate-limit it pauses for 24 hours and surfaces a banner; cron picks up the queue on its next firing. The Steam reviewer-hours stage is the exception: it samples in the same batches as the nightly job, and a throttled Steam response ends only that stage, so the drain still finishes and the nightly job samples the games it did not reach. You can resume manually from **Settings → Onboarding → Run drain again**.
+Steam reviewer hours go first in both Full and Lite: they need only your Steam import, so the first medians appear on game pages within seconds and a missing or failing IsThereAnyDeal key cannot hold them back. Without an IsThereAnyDeal key the price stage is skipped rather than attempted, and the progress page says so; a Lite drain then collects Steam reviewer hours and metadata only. The wizard's estimate shows the time and calls for the stages your keys allow.
+
+If the drain hits an upstream rate-limit it pauses for 24 hours and surfaces a banner; cron picks up the queue on its next firing. The Steam reviewer-hours stage is the exception: it samples in the same batches as the nightly job, and a throttled Steam response ends only that stage, so the drain moves on and the nightly job samples the games it did not reach. If the server restarts mid-drain, the progress page shows the drain as stopped instead of still running; cron carries on with the rest. You can resume manually from **Settings → Onboarding → Run drain again**.
+
+HowLongToBeat is no longer part of the drain or of any scheduled job. Story times you already have, cached or entered by hand, stay as they are; you can still enter or edit them on a game's page.
 
 ## What runs on cron after onboarding
 
@@ -121,7 +125,7 @@ The wizard's drain is a one-time accelerator. From then on, cron keeps everythin
 | Library sync | 3 am daily |
 | Wishlist sync | 1 am daily |
 | Price check | Every 12 hours |
-| HLTB sync | 2 am Sunday and Wednesday |
+| Steam reviewer hours | 2:30 am daily |
 | Review enrichment | 4 am Tuesday and Friday |
 | Price history backfill | 5 am daily |
 | Database backup | 4 am daily |

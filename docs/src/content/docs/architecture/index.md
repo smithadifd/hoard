@@ -7,7 +7,7 @@ description: Data flow, sync pipeline, scheduler chain, and cache-first architec
 This page is the deep reference. For a self-contained orientation — stack, exact commands, repo map, conventions, and gotchas — start with [`AGENTS.md`](https://github.com/smithadifd/hoard/blob/main/AGENTS.md) at the repo root.
 :::
 
-Every page in Hoard reads from SQLite. No page or API route calls Steam, IsThereAnyDeal, or HowLongToBeat at request time. External data comes in through scheduled sync tasks that write to the database; the UI reads whatever is there. This means the app stays fast regardless of upstream API latency or outages, and all the data is local.
+Every page in Hoard reads from SQLite. No page or API route calls Steam or IsThereAnyDeal at request time (HowLongToBeat is no longer called at all). External data comes in through scheduled sync tasks that write to the database; the UI reads whatever is there. This means the app stays fast regardless of upstream API latency or outages, and all the data is local.
 
 ## Data flow
 
@@ -15,7 +15,6 @@ Every page in Hoard reads from SQLite. No page or API route calls Steam, IsThere
 flowchart LR
     Steam["Steam Web API"] -->|syncLibrary / syncWishlist / syncReviews| Sync
     ITAD["IsThereAnyDeal API v2"] -->|syncPrices| Sync
-    HLTB["HowLongToBeat"] -->|syncHltb| Sync
     Sync["Sync layer\nsrc/lib/sync/"] -->|writes| DB[(SQLite)]
     DB -->|reads| UI["Next.js UI\n(App Router)"]
     DB -->|reads| Alerts["Alert checker\nsrc/lib/sync/alerts.ts"]
@@ -30,12 +29,11 @@ Each external API has a dedicated client class in `src/lib/{source}/`:
 
 - `src/lib/steam/client.ts` — exports `getSteamClient(): SteamClient`
 - `src/lib/itad/client.ts` — exports `getITADClient(): ITADClient`
-- `src/lib/hltb/client.ts` — exports `getHLTBClient(): HLTBClient`
 - `src/lib/discord/client.ts` — exports `getDiscordClient(): DiscordClient`
 
-Each `getXxxClient()` function returns a singleton instance — the object is constructed once and reused across calls within the same process. Error handling is isolated inside each client; a failure in HLTB won't propagate to a price sync, and vice versa.
+Each `getXxxClient()` function returns a singleton instance — the object is constructed once and reused across calls within the same process. Error handling is isolated inside each client; a failure in Steam won't propagate to a price sync, and vice versa.
 
-Rate limiting lives inside each sync module, not the client. `syncHltb` waits 1 second between searches. `syncReviews` waits 3 seconds between games (it makes two Steam API calls per game). The ITAD client sends games in batches of up to 200 in a single request.
+Rate limiting lives inside each sync module, not the client. `syncSteamPlaytime` waits 3 seconds between games. `syncReviews` waits 3 seconds between games (it makes two Steam API calls per game). The ITAD client sends games in batches of up to 200 in a single request.
 
 All clients are server-side only. None are imported in any `'use client'` component.
 
@@ -50,7 +48,6 @@ Tasks are registered and started in `src/instrumentation.ts`, which Next.js runs
 | `price-check` | `0 */12 * * *` (every 12 h) | `CRON_PRICE_CHECK` | Chains into alert check + release status check on completion |
 | `library-sync` | `0 3 * * *` (3 am daily) | `CRON_LIBRARY_SYNC` | |
 | `wishlist-sync` | `0 1 * * *` (1 am daily) | `CRON_WISHLIST_SYNC` | |
-| `hltb-sync` | `0 2 * * 0,3` (2 am Sun + Wed) | `CRON_HLTB_SYNC` | Processes up to 100 games per run; stale after 90 days; recently launched unmatched games first |
 | `review-enrichment` | `0 4 * * 0` (4 am Sunday) | `CRON_REVIEW_SYNC` | Processes up to 100 games per run; stale after 30 days |
 | `steam-playtime` | `30 2 * * *` (2:30 am daily) | `CRON_STEAM_PLAYTIME_SYNC` | Samples reviewer playtime for up to 50 games per run, wishlist first with 10 places kept for owned games; stops when Steam throttles; re-samples weekly for 90 days after launch |
 | `metadata-refresh` | `0 6 * * *` (6 am daily) | `CRON_METADATA_REFRESH` | Release, Early Access and review fields for 100 games per run; recently launched games first |
@@ -116,6 +113,6 @@ The schema is defined in `src/lib/db/schema.ts`. Core tables:
 
 ## Why this shape
 
-The cache-first model trades immediacy for resilience. A live API call on every page load would mean any upstream hiccup — HLTB rate-limiting, Steam being slow — becomes a user-facing failure. With everything in SQLite, the UI degrades gracefully: data might be a few hours old, but it's always there.
+The cache-first model trades immediacy for resilience. A live API call on every page load would mean any upstream hiccup — ITAD rate-limiting, Steam being slow — becomes a user-facing failure. With everything in SQLite, the UI degrades gracefully: data might be a few hours old, but it's always there.
 
 The tradeoffs behind these choices — SQLite over PostgreSQL, in-process cron over a separate worker, Drizzle over raw SQL — are covered in [Design decisions](/design-decisions/).
