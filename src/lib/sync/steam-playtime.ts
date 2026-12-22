@@ -188,7 +188,7 @@ export async function syncSteamPlaytime(
     const threshold = SUCCESS_RATE_THRESHOLDS['steam_playtime'] ?? 0.3;
     const logStatus = throttled || successRate < threshold ? 'partial' : 'success';
     completeSyncLog(syncLogId, logStatus, succeeded, undefined, attempted, failed, getAndResetSteamApiCalls());
-    return { stats: { attempted, succeeded, failed, skipped }, syncLogId, message };
+    return { stats: { attempted, succeeded, failed, skipped }, syncLogId, message, throttled };
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown error';
     completeSyncLog(syncLogId, 'error', 0, message, undefined, undefined, getAndResetSteamApiCalls());

@@ -26,6 +26,8 @@ export interface SyncResult {
   stats: SyncStats;
   syncLogId: number;
   message?: string;
+  /** True when the run stopped early because the upstream throttled it. */
+  throttled?: boolean;
 }
 
 export type ProgressContext = {
