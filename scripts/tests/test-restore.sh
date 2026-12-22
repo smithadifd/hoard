@@ -180,8 +180,8 @@ case "$1" in
     if [ -n "${STUB_INSPECT_WARNING:-}" ]; then
       printf '%s\n' "$STUB_INSPECT_WARNING" >&2
     fi
-    if [ -n "${STUB_INSPECT_ERROR:-}" ]; then
-      printf '%s\n' "$STUB_INSPECT_ERROR" >&2
+    if [ -n "${STUB_INSPECT_ERROR:-}" ] || [ "${STUB_INSPECT_EMPTY_ERROR:-0}" = "1" ]; then
+      printf '%s\n' "${STUB_INSPECT_ERROR:-}" >&2
       exit 1
     fi
     if [ "${STUB_CONTAINER_AVAILABLE:-1}" != "1" ]; then
@@ -196,6 +196,10 @@ case "$1" in
         [ -f "$STUB_STATE_DIR/running-calls" ] && calls=$(<"$STUB_STATE_DIR/running-calls")
         calls=$((calls + 1))
         printf '%s' "$calls" > "$STUB_STATE_DIR/running-calls"
+        if [ "${STUB_INSPECT_FAIL_FIRST:-0}" = "1" ] && [ "$calls" -eq 1 ]; then
+          printf 'stub: first running-state inspect failed\n' >&2
+          exit 1
+        fi
         if [ -n "${STUB_RUNNING_AFTER_CALLS:-}" ] && [ "$calls" -gt "$STUB_RUNNING_AFTER_CALLS" ]; then
           printf 'true\n'
         else
@@ -261,7 +265,7 @@ case "$1" in
     for argument in "$@"; do
       mapped+=("$(map_path "$argument")")
     done
-    node "${mapped[@]}"
+    TMPDIR="$STUB_STATE_DIR" node "${mapped[@]}"
     if [[ "${mapped[1]}" == *"const [dir, name, snapshot]"* ]] &&
        [ "${STUB_FAIL_SNAPSHOT_AFTER_METADATA:-0}" = "1" ]; then
       printf 'stub: snapshot failed after valid metadata\n' >&2
@@ -411,7 +415,7 @@ pass "real sqlite3 apostrophe-path safety snapshot folds committed WAL-only rows
 NO_DOCKER_BIN="$SCRATCH/no-docker-bin"
 NO_SQLITE_BIN="$SCRATCH/no-sqlite-bin"
 mkdir -p "$NO_DOCKER_BIN" "$NO_SQLITE_BIN"
-for tool in bash cp date dirname mktemp node rm; do
+for tool in bash cp date dirname node rm; do
   ln -s "$(command -v "$tool")" "$NO_DOCKER_BIN/$tool"
   ln -s "$(command -v "$tool")" "$NO_SQLITE_BIN/$tool"
 done
@@ -552,6 +556,85 @@ for inspect_error in "Cannot connect to the Docker daemon" "permission denied wh
   assert_untouched "inspect-error refusal"
   [ -z "$(snapshot "$CASE_BACKUPS")" ] || fail "inspect-error refusal should write no safety copy"
   pass "docker inspect error refuses with nothing changed: $inspect_error"
+done
+
+# Restore must not need a host temporary file, even when mktemp ignores TMPDIR.
+NO_TEMP_BIN="$SCRATCH/no-temp-bin"
+NO_TEMP_DIR="$SCRATCH/unwritable-temp"
+mkdir -p "$NO_TEMP_BIN" "$NO_TEMP_DIR"
+chmod 500 "$NO_TEMP_DIR"
+[ ! -w "$NO_TEMP_DIR" ] || fail "fixture: host TMPDIR must be unwritable"
+cat > "$NO_TEMP_BIN/mktemp" <<'MKTEMP_STUB'
+#!/bin/bash
+printf 'stub: mktemp cannot create a temporary file\n' >&2
+exit 1
+MKTEMP_STUB
+chmod +x "$NO_TEMP_BIN/mktemp"
+for temp_case in stopped running inspect-error no-such-container; do
+  setup_container_case "no-temp-$temp_case"
+  PRISTINE_VOLUME=$(snapshot "$VOLUME")
+  NO_TEMP_OUTPUT="$CASE_DIR/output.txt"
+  TEMP_SETTINGS=(STUB_RUNNING=false)
+  case "$temp_case" in
+    running) TEMP_SETTINGS=(STUB_RUNNING=true) ;;
+    inspect-error) TEMP_SETTINGS=(STUB_INSPECT_ERROR="stub: inspect permission denied") ;;
+    no-such-container) TEMP_SETTINGS=(STUB_INSPECT_ERROR="Error: No such container: hoard_app") ;;
+  esac
+  if run_container_restore "$NO_TEMP_OUTPUT" \
+    PATH="$NO_TEMP_BIN:$BIN_DIR:$PATH" TMPDIR="$NO_TEMP_DIR" "${TEMP_SETTINGS[@]}"; then
+    case "$temp_case" in
+      stopped)
+        cmp -s "$VOLUME/hoard.db" "$ROUND_TRIP_BACKUP" || fail "no-temp stopped restore should install backup bytes"
+        [ "$(titles "$VOLUME/hoard.db")" = "Alpha,Bravo,Charlie" ] || fail "no-temp stopped restore should install backup rows"
+        [ ! -e "$CASE_DIR/no-host-database.db" ] || fail "no-temp stopped restore should not create a host database"
+        ;;
+      no-such-container)
+        cmp -s "$CASE_DIR/no-host-database.db" "$ROUND_TRIP_BACKUP" || fail "no-temp missing-container recovery should install backup bytes"
+        [ "$(titles "$CASE_DIR/no-host-database.db")" = "Alpha,Bravo,Charlie" ] || fail "no-temp host recovery should install backup rows"
+        [ "$(snapshot "$VOLUME")" = "$PRISTINE_VOLUME" ] || fail "no-temp host recovery should preserve the volume"
+        [ -z "$(snapshot "$CASE_BACKUPS")" ] || fail "no-temp host recovery should leave the backup folder unchanged"
+        ;;
+      *) fail "no-temp $temp_case should refuse the restore" ;;
+    esac
+  else
+    NO_TEMP_STATUS=$?
+    [ "$NO_TEMP_STATUS" -eq 1 ] || fail "no-temp refusal should exit 1, got: $NO_TEMP_STATUS"
+    case "$temp_case" in
+      running) EXPECTED_TEMP_MESSAGE="Container hoard_app is running; nothing was restored" ;;
+      inspect-error) EXPECTED_TEMP_MESSAGE="Could not inspect container hoard_app; nothing was restored: stub: inspect permission denied" ;;
+      *) fail "no-temp $temp_case should restore normally; output: $(<"$NO_TEMP_OUTPUT")" ;;
+    esac
+    [[ "$(<"$NO_TEMP_OUTPUT")" == *"$EXPECTED_TEMP_MESSAGE"* ]] ||
+      fail "no-temp $temp_case should retain its refusal text; output: $(<"$NO_TEMP_OUTPUT")"
+    assert_untouched "no-temp $temp_case refusal"
+    [ -z "$(snapshot "$CASE_BACKUPS")" ] || fail "no-temp refusal should leave the backup folder unchanged"
+  fi
+  pass "failing mktemp and unwritable TMPDIR preserve $temp_case behavior"
+done
+
+# A successful retry cannot prove that the first failure meant "not found".
+for retry_state in false true; do
+  for retry_warning in "" "Error: No such container: hoard_app"; do
+    setup_container_case "inspect-retry-$CASES"
+    PRISTINE_VOLUME=$(snapshot "$VOLUME")
+    RETRY_OUTPUT="$CASE_DIR/output.txt"
+    if run_container_restore "$RETRY_OUTPUT" STUB_INSPECT_FAIL_FIRST=1 \
+      STUB_RUNNING="$retry_state" STUB_INSPECT_WARNING="$retry_warning"; then
+      fail "successful inspect retry ($retry_state, $retry_warning) must refuse"
+    else
+      RETRY_STATUS=$?
+    fi
+    [ "$RETRY_STATUS" -eq 1 ] || fail "successful inspect retry should exit 1, got: $RETRY_STATUS"
+    [[ "$(<"$RETRY_OUTPUT")" == *"Could not inspect container hoard_app; nothing was restored:"* ]] ||
+      fail "successful inspect retry should refuse by name; output: $(<"$RETRY_OUTPUT")"
+    [ "$(<"$CASE_STATE/running-calls")" = 2 ] || fail "successful inspect retry should make exactly two running-state calls"
+    assert_untouched "successful inspect retry"
+    [ -z "$(snapshot "$CASE_BACKUPS")" ] || fail "successful inspect retry should leave the backup folder unchanged"
+    RETRY_CALLS=$(<"$CASE_LOG")
+    [[ "$RETRY_CALLS" != *"cp "* && "$RETRY_CALLS" != *"run "* ]] ||
+      fail "successful inspect retry should make no docker cp or run call; calls: $RETRY_CALLS"
+    pass "successful inspect retry refuses running=$retry_state with stderr='$retry_warning' and nothing changed"
+  done
 done
 
 for target_kind in directory fifo dangling-link; do
@@ -770,6 +853,9 @@ fi
 [[ "$(<"$STARTED_OUTPUT")" == *"Container hoard_app started during the restore; nothing was restored"* ]] ||
   fail "container started mid-restore should be reported; output: $(<"$STARTED_OUTPUT")"
 assert_untouched "container-started refusal"
+[ "$(<"$CASE_STATE/running-calls")" = 2 ] || fail "starts-before-swap case should reach the second running-state check"
+[[ "$(<"$STARTED_OUTPUT")" == *"Copied backup matches the source:"* ]] ||
+  fail "starts-before-swap case should stage and verify the backup before refusing"
 pass "a container started during the restore stops it with the volume unchanged"
 
 pass "$CASES restore script cases"

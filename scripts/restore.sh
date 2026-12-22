@@ -140,9 +140,7 @@ fi
 
 RESTORE_MODE="host"
 if [ ! -f "$DB_PATH" ] && command -v docker > /dev/null 2>&1; then
-  INSPECT_ERROR_FILE=$(mktemp)
-  if CONTAINER_RUNNING=$(docker inspect --format '{{.State.Running}}' "$HOARD_CONTAINER" 2>"$INSPECT_ERROR_FILE"); then
-    rm -f "$INSPECT_ERROR_FILE"
+  if CONTAINER_RUNNING=$(docker inspect --format '{{.State.Running}}' "$HOARD_CONTAINER" 2>/dev/null); then
     RESTORE_MODE="container"
     if [ "$CONTAINER_RUNNING" != "false" ]; then
       if [ "$CONTAINER_RUNNING" = "true" ]; then
@@ -155,8 +153,10 @@ if [ ! -f "$DB_PATH" ] && command -v docker > /dev/null 2>&1; then
       exit 1
     fi
   else
-    CONTAINER_INSPECT_ERROR=$(<"$INSPECT_ERROR_FILE")
-    rm -f "$INSPECT_ERROR_FILE"
+    if CONTAINER_INSPECT_ERROR=$(docker inspect --format '{{.State.Running}}' "$HOARD_CONTAINER" 2>&1 >/dev/null); then
+      log_error "Could not inspect container $HOARD_CONTAINER; nothing was restored: $CONTAINER_INSPECT_ERROR"
+      exit 1
+    fi
     case "$CONTAINER_INSPECT_ERROR" in
       *"No such object:"*|*"No such container:"*) ;;
       *)
