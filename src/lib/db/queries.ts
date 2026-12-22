@@ -894,6 +894,12 @@ const LATEST_PRICE_ORDER = sql`ps_pick.snapshot_date DESC,
  * whose created_at is at or before that stamp (the existence clock; the column
  * is never rewritten). No qualifying row yields no id — never a row from
  * another game or date.
+ *
+ * Correlate `gameIdExpr` to a game (a games row or a bound id), never to a
+ * scanned price_snapshots row: the pick reads and sorts the game's whole
+ * history, so there it repeats for every price row of that game, and the
+ * synchronous driver blocks the whole app meanwhile. To read many games' latest
+ * rows, filter with latestSnapshotIdsSql.
  */
 export function latestSnapshotIdSql(
   gameIdExpr: SQLWrapper,
@@ -917,6 +923,15 @@ export function latestSnapshotIdSql(
     ORDER BY ${LATEST_PRICE_ORDER}
     LIMIT 1
   )`;
+}
+
+/**
+ * List of latest-price row ids, for `price_snapshots.id IN (...)`: one pick per
+ * game, for `gameIds` or for every game when omitted.
+ */
+function latestSnapshotIdsSql(gameIds?: number[]): SQL {
+  const where = gameIds === undefined ? sql`` : sql` WHERE ${inArray(sql`g.id`, gameIds)}`;
+  return sql`(SELECT ${latestSnapshotIdSql(sql`g.id`)} FROM games g${where})`;
 }
 
 /**
@@ -3587,12 +3602,7 @@ export function getLatestPriceSnapshots(gameIds: number[]): Map<number, PriceSna
   const rows = db
     .select()
     .from(priceSnapshots)
-    .where(
-      and(
-        inArray(priceSnapshots.gameId, gameIds),
-        sql`${priceSnapshots.id} = ${latestSnapshotIdSql(priceSnapshots.gameId)}`,
-      )
-    )
+    .where(sql`${priceSnapshots.id} IN ${latestSnapshotIdsSql(gameIds)}`)
     .all();
 
   const result = new Map<number, PriceSnapshotRow>();
@@ -4814,7 +4824,7 @@ export function getDealsCount(): number {
     .where(
       and(
         sql`${priceSnapshots.discountPercent} > 0`,
-        sql`${priceSnapshots.id} = ${latestSnapshotIdSql(priceSnapshots.gameId)}`,
+        sql`${priceSnapshots.id} IN ${latestSnapshotIdsSql()}`,
       )
     )
     .get();
