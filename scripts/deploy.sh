@@ -2,30 +2,22 @@
 set -euo pipefail
 
 # ===========================================
-# Hoard - Deploy to Synology NAS
+# Hoard - Deploy to the configured host
 # ===========================================
 # Usage: ./scripts/deploy.sh
 #
-# Deploys the current main branch to the Synology NAS
-# via SSH. Builds the Docker image on the NAS and
+# Deploys the current main branch to the deploy host
+# via SSH. Builds the Docker image on that host and
 # restarts the container.
 #
+# Required settings (environment or .deploy.env):
+#   - DEPLOY_REMOTE       SSH host or alias to deploy to
+#   - DEPLOY_REMOTE_PATH  project directory on that host
+#
 # Prerequisites:
-#   - SSH key auth configured (ssh synology)
-#   - .env.production on NAS at /volume3/docker/hoard/.env.production
-#   - Git installed on NAS (via Synology package or entware)
-
-# Configuration — override via environment or .deploy.env
-if [ -f "$(dirname "$0")/../.deploy.env" ]; then
-    # shellcheck disable=SC1091
-    source "$(dirname "$0")/../.deploy.env"
-fi
-REMOTE="${DEPLOY_REMOTE:-synology}"
-REMOTE_PATH="${DEPLOY_REMOTE_PATH:-/volume3/docker/hoard}"
-REMOTE_DOCKER_PATH="${DEPLOY_DOCKER_PATH:-export PATH=/usr/local/bin:/usr/syno/bin:\$PATH}"
-REPO_URL="${DEPLOY_REPO_URL:-$(git remote get-url origin 2>/dev/null || echo 'git@github.com:user/hoard.git')}"
-COMPOSE_FILE="${DEPLOY_COMPOSE_FILE:-docker-compose.prod.yml}"
-APP_PORT="${DEPLOY_APP_PORT:-3001}"
+#   - SSH key auth configured for DEPLOY_REMOTE
+#   - .env.production in DEPLOY_REMOTE_PATH on the deploy host
+#   - Git and Docker installed on the deploy host
 
 # Colors
 RED='\033[0;31m'
@@ -36,6 +28,27 @@ NC='\033[0m'
 info()  { echo -e "${GREEN}[INFO]${NC} $1"; }
 warn()  { echo -e "${YELLOW}[WARN]${NC} $1"; }
 error() { echo -e "${RED}[ERROR]${NC} $1"; }
+
+# Configuration — set via environment or .deploy.env
+if [ -f "$(dirname "$0")/../.deploy.env" ]; then
+    # shellcheck disable=SC1091
+    source "$(dirname "$0")/../.deploy.env"
+fi
+
+# There is no default target: a guessed one could deploy to the wrong machine.
+for setting in DEPLOY_REMOTE DEPLOY_REMOTE_PATH; do
+    if [ -z "${!setting:-}" ]; then
+        error "$setting is not set. Set it in .deploy.env or the environment; nothing was deployed."
+        exit 1
+    fi
+done
+
+REMOTE="$DEPLOY_REMOTE"
+REMOTE_PATH="$DEPLOY_REMOTE_PATH"
+REMOTE_DOCKER_PATH="${DEPLOY_DOCKER_PATH:-export PATH=/usr/local/bin:\$PATH}"
+REPO_URL="${DEPLOY_REPO_URL:-$(git remote get-url origin 2>/dev/null || echo 'git@github.com:user/hoard.git')}"
+COMPOSE_FILE="${DEPLOY_COMPOSE_FILE:-docker-compose.prod.yml}"
+APP_PORT="${DEPLOY_APP_PORT:-3001}"
 
 # ------------------------------------------
 # Pre-flight checks (local)
@@ -75,15 +88,15 @@ preflight() {
 }
 
 # ------------------------------------------
-# Deploy to NAS
+# Deploy to the configured host
 # ------------------------------------------
 deploy() {
     local commit_hash
     commit_hash=$(git rev-parse --short HEAD)
 
-    info "Connecting to NAS..."
+    info "Connecting to $REMOTE..."
 
-    # Check if repo exists on NAS, clone or pull
+    # Check if repo exists on the deploy host, clone or pull
     ssh "$REMOTE" bash -s <<REMOTE_SCRIPT
 set -euo pipefail
 $REMOTE_DOCKER_PATH
@@ -204,11 +217,11 @@ REMOTE_SCRIPT
 healthcheck() {
     info "Running health check..."
 
-    # Get NAS IP from SSH config
-    local nas_host
-    nas_host=$(ssh -G "$REMOTE" | awk '/^hostname / {print $2}')
+    # Get the deploy host's address from SSH config
+    local remote_host
+    remote_host=$(ssh -G "$REMOTE" | awk '/^hostname / {print $2}')
 
-    local url="http://${nas_host}:${APP_PORT}"
+    local url="http://${remote_host}:${APP_PORT}"
     local max_attempts=10
     local attempt=1
 
@@ -219,7 +232,7 @@ healthcheck() {
             # Verify app health endpoint
             info "Verifying app health..."
             local health_json
-            health_json=$(curl -sf --max-time 10 "http://${nas_host}:${APP_PORT}/api/health" 2>/dev/null) || true
+            health_json=$(curl -sf --max-time 10 "http://${remote_host}:${APP_PORT}/api/health" 2>/dev/null) || true
             if [ -n "$health_json" ]; then
                 local app_status
                 app_status=$(echo "$health_json" | python3 -c "import sys,json; print(json.loads(sys.stdin.read())['status'])" 2>/dev/null) || true
@@ -248,7 +261,9 @@ healthcheck() {
 main() {
     echo ""
     echo "========================================="
-    echo "  Hoard - Deploy to Synology NAS"
+    echo "  Hoard - Deploy"
+    echo "  Host: $REMOTE"
+    echo "  Path: $REMOTE_PATH"
     echo "========================================="
     echo ""
 
@@ -258,9 +273,9 @@ main() {
 
     echo ""
     info "Deployment successful!"
-    local nas_host
-    nas_host=$(ssh -G "$REMOTE" | awk '/^hostname / {print $2}')
-    info "App available at: http://${nas_host}:${APP_PORT}"
+    local remote_host
+    remote_host=$(ssh -G "$REMOTE" | awk '/^hostname / {print $2}')
+    info "App available at: http://${remote_host}:${APP_PORT}"
     echo ""
 }
 
