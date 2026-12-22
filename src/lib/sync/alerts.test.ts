@@ -1512,6 +1512,26 @@ describe('checkPriceAlerts', () => {
     }));
   });
 
+  it('an auto candidate with no story hours and a stored \'hltb\' preference prices $/hr on the median', async () => {
+    mockGetAutoAlertCandidates.mockReturnValue([makeCandidate({
+      currentPrice: 10.00,
+      historicalLowPrice: 10.00,
+      hltbMain: null,
+      steamPlaytimeMedian: 25,
+      playtimeSource: 'hltb',
+      isReleased: true,
+      priceRecurrence: rec('new'),
+    })]);
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+
+    await checkPriceAlerts();
+
+    expect(mockDiscord.sendPriceAlert).toHaveBeenCalledWith(
+      expect.objectContaining({ dollarsPerHour: 10.00 / 25 })
+    );
+  });
+
   it('omits $/hr when hltbMain is null', async () => {
     const alert = makeAlert({
       currentPrice: 10.00,
