@@ -4057,6 +4057,62 @@ describe('same-day baseline when price history begins today', () => {
       expect(readRows(kind)[0]).toMatchObject({ currentPrice: 5, prevHistoricalLowPrice: 10 });
     });
 
+    it(`${kind}: an earlier-date row with a NULL historical low does not block the same-day baseline`, () => {
+      const gameId = seedWatchedGame(kind, 1007, 'Unknown Earlier Low');
+      // Day 1: the only row has no known historical low (foreign-currency low or backfill).
+      seedPriceSnapshot(testDb, gameId, {
+        store: 'steam', snapshotDate: '2026-12-20', priceCurrent: 12, priceRegular: 20,
+        discountPercent: 40, historicalLowPrice: null, dealScore: 80,
+        observedAt: '2026-12-20T12:00:00.000Z', createdAt: '2026-12-20 12:00:00',
+      });
+      // Day 2: $10, then $5 later the same day.
+      seedPriceSnapshot(testDb, gameId, {
+        store: 'gog', snapshotDate: '2026-12-21', priceCurrent: 10, priceRegular: 20,
+        discountPercent: 50, historicalLowPrice: 10, isHistoricalLow: true, dealScore: 85,
+        observedAt: '2026-12-21T01:00:00.000Z', createdAt: '2026-12-21 01:00:00',
+      });
+      seedPriceSnapshot(testDb, gameId, {
+        store: 'steam', snapshotDate: '2026-12-21', priceCurrent: 5, priceRegular: 20,
+        discountPercent: 75, historicalLowPrice: 5, isHistoricalLow: true, dealScore: 90,
+        observedAt: '2026-12-21T13:00:00.000Z', createdAt: '2026-12-21 13:00:00',
+      });
+
+      expect(readRows(kind)[0]).toMatchObject({ gameId, store: 'steam', currentPrice: 5, prevHistoricalLowPrice: 10 });
+      const sent = evaluateRun(kind).notifications;
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({ type: 'individual', gameId, alertPayload: { currentPrice: 5 } });
+      sent[0].onSent();
+      expect(evaluateRun(kind).notifications).toEqual([]);
+    });
+
+    it(`${kind}: a later earlier-date row with a NULL historical low does not hide the known earlier-date low`, () => {
+      const gameId = seedWatchedGame(kind, 1008, 'Known Then Unknown Low');
+      // Day 1: a known $10 low, then a later day-1 row with no known low.
+      seedPriceSnapshot(testDb, gameId, {
+        store: 'steam', snapshotDate: '2026-12-20', priceCurrent: 10, priceRegular: 20,
+        discountPercent: 50, historicalLowPrice: 10, isHistoricalLow: true, dealScore: 85,
+        observedAt: '2026-12-20T06:00:00.000Z', createdAt: '2026-12-20 06:00:00',
+      });
+      seedPriceSnapshot(testDb, gameId, {
+        store: 'gog', snapshotDate: '2026-12-20', priceCurrent: 11, priceRegular: 20,
+        discountPercent: 45, historicalLowPrice: null, dealScore: 80,
+        observedAt: '2026-12-20T18:00:00.000Z', createdAt: '2026-12-20 18:00:00',
+      });
+      // Day 2: $5.
+      seedPriceSnapshot(testDb, gameId, {
+        store: 'steam', snapshotDate: '2026-12-21', priceCurrent: 5, priceRegular: 20,
+        discountPercent: 75, historicalLowPrice: 5, isHistoricalLow: true, dealScore: 90,
+        observedAt: '2026-12-21T13:00:00.000Z', createdAt: '2026-12-21 13:00:00',
+      });
+
+      expect(readRows(kind)[0]).toMatchObject({ gameId, store: 'steam', currentPrice: 5, prevHistoricalLowPrice: 10 });
+      const sent = evaluateRun(kind).notifications;
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({ type: 'individual', gameId, alertPayload: { currentPrice: 5 } });
+      sent[0].onSent();
+      expect(evaluateRun(kind).notifications).toEqual([]);
+    });
+
     it(`${kind}: a $5 low after $20 and $15 earlier the same day alerts exactly once`, () => {
       const gameId = threeSameDayObservations(kind);
 
