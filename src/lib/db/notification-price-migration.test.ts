@@ -126,4 +126,61 @@ describe('notification-price migration', () => {
     const otherColumn = table === 'price_alerts' ? 'last_auto_alert_price' : 'notified_price';
     expect(db.prepare(`SELECT name FROM pragma_table_xinfo('${otherTable}') WHERE name = ?`).all(otherColumn)).toEqual([]);
   });
+
+  function journalCount(db: Database.Database, tag: string) {
+    return db.prepare('SELECT count(*) AS count FROM __drizzle_migrations WHERE hash = ?').get(tag);
+  }
+
+  function columnNames(db: Database.Database, table: string, column: string) {
+    return db.prepare(`SELECT name FROM pragma_table_xinfo('${table}') WHERE name = ?`).all(column);
+  }
+
+  it('refuses a journaled 0022 marker whose price_snapshots.observed_at is missing', async () => {
+    const { db, file } = fixture();
+    db.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, 1)').run(OBSERVED_TAG);
+
+    await expect(boot(file)).rejects.toThrow(`Applied ${OBSERVED_TAG} migration is missing price_snapshots.observed_at`);
+    expect(columnNames(db, 'price_snapshots', 'observed_at')).toEqual([]);
+    expect(journalCount(db, OBSERVED_TAG)).toEqual({ count: 1 });
+    expect(journalCount(db, TAG)).toEqual({ count: 0 });
+  });
+
+  // A journaled 0023 still reaches the additive-column check: the startup loop
+  // revalidates it instead of skipping it as already applied.
+  it.each(additions.slice(1))('refuses a journaled 0023 marker whose %s.%s is missing', async (table, column) => {
+    const { db, file } = fixture();
+    db.exec(readFileSync(join(ROOT, 'drizzle', `${OBSERVED_TAG}.sql`), 'utf8'));
+    db.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, 1)').run(OBSERVED_TAG);
+    for (const [otherTable, otherColumn, type] of additions.slice(1)) {
+      if (otherColumn !== column) db.exec(`ALTER TABLE ${otherTable} ADD COLUMN ${otherColumn} ${type}`);
+    }
+    db.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, 1)').run(TAG);
+
+    await expect(boot(file)).rejects.toThrow(`Applied ${TAG} migration is missing ${table}.${column}`);
+    expect(columnNames(db, table, column)).toEqual([]);
+    expect(journalCount(db, TAG)).toEqual({ count: 1 });
+  });
+
+  it.each(additions)('refuses a NOT NULL %s.%s', async (table, column, type) => {
+    const { db, file } = fixture();
+    // SQLite adds a NOT NULL column with no default only to an empty table.
+    db.exec(`DELETE FROM ${table}`);
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type} NOT NULL`);
+    expect(db.prepare(`SELECT "notnull", dflt_value FROM pragma_table_xinfo('${table}') WHERE name = ?`).get(column))
+      .toEqual({ notnull: 1, dflt_value: null });
+
+    await expect(boot(file)).rejects.toThrow(`Incompatible ${table}.${column} schema`);
+    expect(journalCount(db, table === 'price_snapshots' ? OBSERVED_TAG : TAG)).toEqual({ count: 0 });
+  });
+
+  it.each(additions)('refuses %s.%s with a non-NULL default', async (table, column, type) => {
+    const { db, file } = fixture();
+    const fallback = type === 'TEXT' ? "'2026-12-20T00:00:00.000Z'" : '0';
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type} DEFAULT ${fallback}`);
+    expect(db.prepare(`SELECT "notnull", dflt_value FROM pragma_table_xinfo('${table}') WHERE name = ?`).get(column))
+      .toEqual({ notnull: 0, dflt_value: fallback });
+
+    await expect(boot(file)).rejects.toThrow(`Incompatible ${table}.${column} schema`);
+    expect(journalCount(db, table === 'price_snapshots' ? OBSERVED_TAG : TAG)).toEqual({ count: 0 });
+  });
 });

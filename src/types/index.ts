@@ -6,6 +6,7 @@
 export type { InferSelectModel, InferInsertModel } from 'drizzle-orm';
 import type { ValueReceivedTier, ValueReceivedLens, BetPayoff } from '@/lib/scoring/valueReceived';
 import type { CompletionStatus, BacklogState } from '@/lib/backlog/lifecycle';
+import type { PriceRecurrence } from '@/lib/scoring/priceRecurrence';
 
 export type { CompletionStatus, BacklogState } from '@/lib/backlog/lifecycle';
 
@@ -136,6 +137,12 @@ export interface EnrichedGame {
   dealBadge?: 'new-atl' | 'discount' | 'below-avg';
   /** % below 90-day average price (populated for view='heating-up'). */
   belowAvgPercent?: number;
+  /**
+   * Whether the current price is a new low, a repeat of an earlier sale, or not
+   * judgeable (src/lib/scoring/priceRecurrence.ts). Set for the returned page's
+   * games and on the detail response; undefined when the game has no price row.
+   */
+  priceRecurrence?: PriceRecurrence;
 
   // Source tracking — 'sync' (came from Steam library/wishlist sync) or 'lookup'
   // (created on-demand via the search Cmd+K Steam result click)
