@@ -40,6 +40,9 @@ jobs:
       - name: Test backup script
         run: bash scripts/tests/test-backup-container-db.sh
 
+      - name: Test restore script
+        run: bash scripts/tests/test-restore.sh
+
       - name: Test audit gate
         run: node --test scripts/tests/audit-gate.test.mjs
 

@@ -223,13 +223,23 @@ fi
 BACKUP_SIZE=$(du -h "$BACKUP_FILE" | cut -f1)
 log_info "Backup created: $BACKUP_FILE ($BACKUP_SIZE)"
 
-# Clean up old backups (keep last N days)
+# Clean up old backups (keep last N days). Each deleted database takes its
+# -wal and -shm sidecars with it; a sidecar whose database is gone is deleted
+# once it is itself older than the retention window.
 if [ "$RETENTION_DAYS" -gt 0 ]; then
-  OLD_COUNT=$(find "$BACKUP_DIR" -name "hoard_*.db" -mtime +"$RETENTION_DAYS" 2>/dev/null | wc -l)
+  OLD_COUNT=0
+  while IFS= read -r -d '' OLD_BACKUP; do
+    rm -f "$OLD_BACKUP" "${OLD_BACKUP}-wal" "${OLD_BACKUP}-shm"
+    OLD_COUNT=$((OLD_COUNT + 1))
+  done < <(find "$BACKUP_DIR" -type f -name "hoard_*.db" -mtime +"$RETENTION_DAYS" -print0)
+  while IFS= read -r -d '' OLD_SIDECAR; do
+    SIDECAR_DB="${OLD_SIDECAR%-wal}"
+    SIDECAR_DB="${SIDECAR_DB%-shm}"
+    if [ ! -e "$SIDECAR_DB" ]; then
+      rm -f "$OLD_SIDECAR"
+    fi
+  done < <(find "$BACKUP_DIR" -type f \( -name "hoard_*.db-wal" -o -name "hoard_*.db-shm" \) -mtime +"$RETENTION_DAYS" -print0)
   if [ "$OLD_COUNT" -gt 0 ]; then
-    find "$BACKUP_DIR" -name "hoard_*.db" -mtime +"$RETENTION_DAYS" -delete
-    find "$BACKUP_DIR" -name "hoard_*.db-wal" -mtime +"$RETENTION_DAYS" -delete 2>/dev/null || true
-    find "$BACKUP_DIR" -name "hoard_*.db-shm" -mtime +"$RETENTION_DAYS" -delete 2>/dev/null || true
     log_info "Cleaned up $OLD_COUNT backup(s) older than $RETENTION_DAYS days"
   fi
 fi
