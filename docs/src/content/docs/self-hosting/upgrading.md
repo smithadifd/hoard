@@ -41,9 +41,20 @@ Run the script from your dev machine with the repo on `main` and no uncommitted 
 6. Creates a pre-deploy backup via the running container
 7. Runs `docker-compose -f docker-compose.prod.yml --env-file .env.production build`
 8. Restarts with `docker-compose -f docker-compose.prod.yml --env-file .env.production up -d`
-9. Polls `GET /api/health` until the container responds healthy
+9. Polls the app until it answers, and reports what `GET /api/health` says
+10. Runs the [page check](#the-page-check) inside the new container
 
 The script uses the hyphenated `docker-compose` command, so the deploy host needs it on the `PATH`.
+
+### The page check
+
+The health check has no login, so all it sees is the redirect to the login page: a version whose front page hangs can still pass it. The page check closes that gap. It runs every database query behind the front page and the library once, on your real data, through a read-only connection and in a process of its own beside the app. It prints how long each query took, and nothing from your library or account.
+
+All queries together get 5 seconds; a query that is still running then is stopped. To change the limit, set `DEPLOY_PAGE_CHECK_LIMIT_MS` in `.deploy.env`, in milliseconds, from 1 to 60000.
+
+If a query fails or the limit is passed, the deploy ends with an error that names the query. **Nothing is rolled back: the new version is still running.** Look at the container logs, then fix the problem or follow [Rollback](#rollback). Before the first account exists there is nothing to read, so the check says it was skipped and the deploy goes on.
+
+The page check does not render pages, load them in a browser or log in, and it covers only those two pages with their default filters. Open the front page yourself once after every deploy.
 
 ### Older games keep their estimates
 
@@ -106,8 +117,9 @@ git push origin main
 
 ## Post-upgrade checks
 
-Once the deploy script reports success and the health check passes, confirm the app is healthy:
+Once the deploy script reports success, confirm the app is healthy:
 
+- **Front page** — Log in and open it once. No automatic check does this.
 - **Health endpoint** — `GET /api/health` returns `{ "status": "healthy" }` when the database is reachable, the scheduler has registered tasks, and no sync rows are stuck. The deploy script checks this automatically; you can also hit it directly: `http://your-server:3001/api/health`.
 - **Steam sync** — Go to Settings → Sync and trigger a manual library sync. If it completes without error, the database, Steam API key, and scheduler are all working.
 - **Cron tasks** — The sync log on the Settings page shows the last run time for each task. Confirm the timestamps are recent and no tasks show a failed status.

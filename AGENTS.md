@@ -232,6 +232,10 @@ Deploys stay from `main` by `scripts/deploy.sh`, unchanged: a release or tag dep
   column" and crash-loop. Trust the container's migration runner.
 - **Back up before destructive schema changes.** `./scripts/backup.sh` (WAL-safe atomic SQLite
   `.backup`). A nightly `CRON_BACKUP` task also runs at 4am.
+- **Front page and library reads live in `src/lib/pageReads/`.** Add a new database read of either page
+  to its list there, not to the page: the check that `scripts/deploy.sh` runs after a deploy
+  (`scripts/page-check.mjs`) times exactly those lists on the real data, read-only.
+  `src/lib/pageReads/pageReads.test.ts` fails when a page reads around them.
 - **`proxy.ts`, not `middleware.ts`.** Next 16 renamed it (same API, Node runtime). Auth, rate
   limiting, CSP nonce, and demo blocking all live there.
 - **Clients are server-only.** Never import a `src/lib/{source}/client.ts` from a `'use client'`

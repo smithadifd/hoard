@@ -50,6 +50,14 @@ REPO_URL="${DEPLOY_REPO_URL:-$(git remote get-url origin 2>/dev/null || echo 'gi
 COMPOSE_FILE="${DEPLOY_COMPOSE_FILE:-docker-compose.prod.yml}"
 APP_PORT="${DEPLOY_APP_PORT:-3001}"
 
+# Time allowed for all page queries together, see pagecheck(). Checked here, so
+# that a bad value stops the deploy before the new version is running.
+PAGE_CHECK_LIMIT_MS="${DEPLOY_PAGE_CHECK_LIMIT_MS:-5000}"
+if ! [[ "$PAGE_CHECK_LIMIT_MS" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$PAGE_CHECK_LIMIT_MS" -gt 60000 ]; then
+    error "DEPLOY_PAGE_CHECK_LIMIT_MS must be a whole number of milliseconds from 1 to 60000; nothing was deployed."
+    exit 1
+fi
+
 # ------------------------------------------
 # Pre-flight checks (local)
 # ------------------------------------------
@@ -256,6 +264,29 @@ healthcheck() {
 }
 
 # ------------------------------------------
+# Page check
+# ------------------------------------------
+# The health check has no login, so it only ever sees the redirect to the login
+# page. This times the queries behind the front page and the library inside the
+# new container. The time limit is enforced in there too: ending docker exec
+# from outside would leave a stuck query running.
+pagecheck() {
+    info "Checking the front page and library queries..."
+
+    if ! ssh "$REMOTE" bash -s <<REMOTE_SCRIPT
+set -euo pipefail
+$REMOTE_DOCKER_PATH
+docker exec -e PAGE_CHECK_LIMIT_MS=$PAGE_CHECK_LIMIT_MS hoard_app node scripts/page-check.mjs
+REMOTE_SCRIPT
+    then
+        error "The page check did not pass; its output is above."
+        error "Nothing was rolled back: the new version is still running."
+        error "Check container logs: ssh $REMOTE 'cd $REMOTE_PATH && docker-compose -f $COMPOSE_FILE logs --tail 50'"
+        return 1
+    fi
+}
+
+# ------------------------------------------
 # Main
 # ------------------------------------------
 main() {
@@ -270,6 +301,7 @@ main() {
     preflight
     deploy
     healthcheck
+    pagecheck
 
     echo ""
     info "Deployment successful!"
