@@ -65,6 +65,15 @@ export { STEAM_PLAYTIME_GIVE_UP_MISSES };
 import { calculateValueReceived, type ValueReceivedTier } from '@/lib/scoring/valueReceived';
 import type { DealOutcomeInput } from '@/lib/scoring/dealOutcomes';
 import { buildDphTargetSql } from '@/lib/scoring/reviewTierLadder';
+import {
+  computePriceRecurrence,
+  historyHasContinuity,
+  parseMinSnapshots,
+  type PriceRecurrence,
+  type PriceRecurrenceInput,
+  type RecurrenceRow,
+} from '@/lib/scoring/priceRecurrence';
+import { assessHistoryReach } from '@/lib/sync/history-reach';
 import type { ScoringWeights, ScoringThresholds } from '@/lib/scoring/types';
 import { DEFAULT_WEIGHTS, DEFAULT_THRESHOLDS } from '@/lib/scoring/types';
 import type { NotificationPreferences, ChannelRouting, NotificationCategory } from '@/lib/notifications/preferences';
@@ -1227,6 +1236,30 @@ function computeDataCompleteness(
 }
 
 /**
+ * The new-atls predicate: no earlier usable row for the game at or under
+ * `priceExpr`, dated before `beforeDateExpr`. Usable means USD and not a
+ * temporary free row (price 0, regular above 0), the same rows the
+ * price-recurrence rule (src/lib/scoring/priceRecurrence.ts) keeps, so the
+ * new-atls view and that rule's `new` verdict agree. The one copy: the
+ * new-atls filter, sort and hit date, and the activity feed's new-low events
+ * (getRecentAtlEvents), all go through it.
+ */
+export function noEarlierRowAtOrUnderSql(
+  gameIdExpr: SQLWrapper,
+  beforeDateExpr: SQLWrapper,
+  priceExpr: SQLWrapper,
+): SQL {
+  return sql`NOT EXISTS (
+    SELECT 1 FROM price_snapshots ps_prior
+    WHERE ps_prior.game_id = ${gameIdExpr}
+      AND ps_prior.snapshot_date < ${beforeDateExpr}
+      AND ps_prior.price_current <= ${priceExpr}
+      AND COALESCE(ps_prior.currency, 'USD') = 'USD'
+      AND NOT (ps_prior.price_current = 0 AND ps_prior.price_regular > 0)
+  )`;
+}
+
+/**
  * Build the WHERE conditions for game queries from a GameFilters object.
  * Shared by getEnrichedGames, countGames, and any future query variants.
  */
@@ -1263,12 +1296,7 @@ function buildGameFilterConditions(filters: GameFilters, userId: string): SQL[] 
       WHERE ps_atl.game_id = ${games.id}
         AND ps_atl.is_historical_low = 1
         AND ps_atl.snapshot_date >= date('now', '-' || ${days} || ' days')
-        AND NOT EXISTS (
-          SELECT 1 FROM price_snapshots ps_prior
-          WHERE ps_prior.game_id = ps_atl.game_id
-            AND ps_prior.snapshot_date < ps_atl.snapshot_date
-            AND ps_prior.price_current <= ps_atl.price_current
-        )
+        AND ${noEarlierRowAtOrUnderSql(sql`ps_atl.game_id`, sql`ps_atl.snapshot_date`, sql`ps_atl.price_current`)}
     )`);
   }
   if (filters.view === 'deepest-discounts') {
@@ -1936,12 +1964,7 @@ export function getEnrichedGames(
           SELECT MAX(ps.snapshot_date) FROM price_snapshots ps
           WHERE ps.game_id = ${games.id}
             AND ps.is_historical_low = 1
-            AND NOT EXISTS (
-              SELECT 1 FROM price_snapshots ps_prior
-              WHERE ps_prior.game_id = ps.game_id
-                AND ps_prior.snapshot_date < ps.snapshot_date
-                AND ps_prior.price_current <= ps.price_current
-            )
+            AND ${noEarlierRowAtOrUnderSql(sql`ps.game_id`, sql`ps.snapshot_date`, sql`ps.price_current`)}
         )`
       : sql`(SELECT MAX(ps.snapshot_date) FROM price_snapshots ps WHERE ps.game_id = ${games.id} AND ps.is_historical_low = 1)`,
     discount: sql`(SELECT ps.discount_percent FROM price_snapshots ps WHERE ps.id = ${latestSnapshotIdSql(games.id)})`,
@@ -2049,12 +2072,7 @@ export function getEnrichedGames(
               SELECT MAX(ps.snapshot_date) FROM price_snapshots ps
               WHERE ps.game_id = ${games.id}
                 AND ps.is_historical_low = 1
-                AND NOT EXISTS (
-                  SELECT 1 FROM price_snapshots ps_prior
-                  WHERE ps_prior.game_id = ps.game_id
-                    AND ps_prior.snapshot_date < ps.snapshot_date
-                    AND ps_prior.price_current <= ps.price_current
-                )
+                AND ${noEarlierRowAtOrUnderSql(sql`ps.game_id`, sql`ps.snapshot_date`, sql`ps.price_current`)}
             )`
           : sql<string | null>`NULL`,
       belowAvgPercent:
@@ -2124,6 +2142,8 @@ export function getEnrichedGames(
 
   // Batch-fetch latest price snapshots
   const pricesByGame = getLatestPriceSnapshots(gameIds);
+  // New low vs repeat, for this page's games only (one batched read).
+  const recurrenceByGame = getPriceRecurrence(gameIds, new Date().toISOString().split('T')[0]);
 
   // Map to EnrichedGame
   const enriched: EnrichedGame[] = results.map((r) => {
@@ -2141,6 +2161,7 @@ export function getEnrichedGames(
             : undefined;
 
     const snapshot = pricesByGame.get(r.id);
+    base.priceRecurrence = recurrenceByGame.get(r.id);
     if (snapshot) {
       applySnapshotToGame(base, snapshot, {
         reviewScore: r.reviewScore,
@@ -2272,6 +2293,7 @@ export function getEnrichedGameById(gameId: number, userId: string): EnrichedGam
   game.priceHistoryMissCount = row.priceHistoryMissCount ?? 0;
   game.purchasedAt = row.purchasedAt ?? undefined;
   game.purchasedAtSuggested = row.purchasedAtSuggested ?? undefined;
+  game.priceRecurrence = getPriceRecurrence([gameId], new Date().toISOString().split('T')[0]).get(gameId);
 
   if (snapshot) {
     applySnapshotToGame(game, snapshot, {
@@ -3580,6 +3602,116 @@ export function getPriceHistory(gameId: number, limit: number = 90): PriceSnapsh
     dealScore: row.dealScore,
     snapshotDate: row.snapshotDate,
   }));
+}
+
+/**
+ * Inputs for the price-recurrence rule, for many games in one read.
+ *
+ * One statement returns every price row on or before `asOf` for `gameIds`,
+ * tagged with the game's shared latest-price row id (latestSnapshotIdSql, the
+ * row cards show), its launch string and backfill stamp, and whether each row
+ * is live (observed_at set, or created on its own snapshot day). Games with no
+ * row get no entry. Only USD rows reach the rule; the snapshot count, reach and
+ * continuity read every row, as the alert floor does.
+ */
+export function getPriceRecurrenceInputs(gameIds: number[], asOf: string): Map<number, PriceRecurrenceInput> {
+  const result = new Map<number, PriceRecurrenceInput>();
+  const ids = [...new Set(gameIds)];
+  if (ids.length === 0) return result;
+
+  const db = getDb();
+
+  interface RawRow {
+    gameId: number;
+    releaseDate: string | null;
+    backfilledAt: number | null;
+    currentId: number | null;
+    id: number;
+    store: string;
+    priceCurrent: number;
+    priceRegular: number;
+    discountPercent: number | null;
+    currency: string | null;
+    snapshotDate: string;
+    isLive: number;
+  }
+
+  const rows = db.all(sql`
+    WITH cur AS (
+      SELECT
+        g.id AS game_id,
+        g.release_date AS release_date,
+        g.price_history_backfilled_at AS backfilled_at,
+        ${latestSnapshotIdSql(sql`g.id`, asOf)} AS current_id
+      FROM games g
+      WHERE g.id IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})
+    )
+    SELECT
+      cur.game_id AS gameId,
+      cur.release_date AS releaseDate,
+      cur.backfilled_at AS backfilledAt,
+      cur.current_id AS currentId,
+      ps.id,
+      ps.store,
+      ps.price_current AS priceCurrent,
+      ps.price_regular AS priceRegular,
+      ps.discount_percent AS discountPercent,
+      ps.currency,
+      ps.snapshot_date AS snapshotDate,
+      CASE WHEN ps.observed_at IS NOT NULL OR date(ps.created_at) = ps.snapshot_date THEN 1 ELSE 0 END AS isLive
+    FROM cur
+    INNER JOIN price_snapshots ps
+      ON ps.game_id = cur.game_id AND ps.snapshot_date <= ${asOf}
+    ORDER BY cur.game_id, ps.snapshot_date, ps.id
+  `) as RawRow[];
+
+  const byGame = new Map<number, RawRow[]>();
+  for (const row of rows) {
+    const bucket = byGame.get(row.gameId);
+    if (bucket) bucket.push(row);
+    else byGame.set(row.gameId, [row]);
+  }
+
+  const minSnapshots = parseMinSnapshots(getSetting('min_snapshots_for_atl_alert'));
+  const toRecurrenceRow = (r: RawRow): RecurrenceRow => ({
+    store: r.store,
+    date: r.snapshotDate,
+    priceCurrent: r.priceCurrent,
+    priceRegular: r.priceRegular,
+    discountPercent: r.discountPercent ?? 0,
+    isLive: r.isLive === 1,
+  });
+
+  for (const [gameId, gameRows] of byGame) {
+    const first = gameRows[0];
+    const rowDates = gameRows.map((r) => r.snapshotDate);
+    const usd = gameRows.filter((r) => (r.currency ?? 'USD') === 'USD');
+    const currentRow = usd.find((r) => r.id === r.currentId);
+    result.set(gameId, {
+      rows: usd.map(toRecurrenceRow),
+      current: currentRow ? toRecurrenceRow(currentRow) : null,
+      asOf,
+      // Rows arrive date-ascending, so the first is the earliest.
+      reach: assessHistoryReach({ releaseDate: first.releaseDate, earliestSnapshotDate: first.snapshotDate }),
+      snapshotCount: gameRows.length,
+      minSnapshots,
+      continuityOk: historyHasContinuity({ rowDates, backfilled: first.backfilledAt != null, asOf }),
+    });
+  }
+
+  return result;
+}
+
+/**
+ * Classify each game's current price as a new low, a repeat, or not
+ * judgeable (see src/lib/scoring/priceRecurrence.ts). One read for all games.
+ */
+export function getPriceRecurrence(gameIds: number[], asOf: string): Map<number, PriceRecurrence> {
+  const result = new Map<number, PriceRecurrence>();
+  for (const [gameId, input] of getPriceRecurrenceInputs(gameIds, asOf)) {
+    result.set(gameId, computePriceRecurrence(input));
+  }
+  return result;
 }
 
 // ============================================
@@ -6201,12 +6333,7 @@ export function getRecentAtlEvents(
     WHERE ps.is_historical_low = 1
       AND ps.snapshot_date >= date('now', '-' || ${daysBack} || ' days')
       AND (ug.is_owned = 1 OR (ug.is_wishlisted = 1 AND ug.wishlist_removed_at IS NULL))
-      AND NOT EXISTS (
-        SELECT 1 FROM price_snapshots ps_prior
-        WHERE ps_prior.game_id = ps.game_id
-          AND ps_prior.snapshot_date < ps.snapshot_date
-          AND ps_prior.price_current <= ps.price_current
-      )
+      AND ${noEarlierRowAtOrUnderSql(sql`ps.game_id`, sql`ps.snapshot_date`, sql`ps.price_current`)}
       -- Pin to the most recent qualifying new-ATL snapshot per game so the
       -- displayed price/discount/date match the row that drives ordering.
       AND ps.snapshot_date = (
@@ -6214,12 +6341,7 @@ export function getRecentAtlEvents(
         WHERE ps_latest.game_id = ps.game_id
           AND ps_latest.is_historical_low = 1
           AND ps_latest.snapshot_date >= date('now', '-' || ${daysBack} || ' days')
-          AND NOT EXISTS (
-            SELECT 1 FROM price_snapshots ps_prior2
-            WHERE ps_prior2.game_id = ps_latest.game_id
-              AND ps_prior2.snapshot_date < ps_latest.snapshot_date
-              AND ps_prior2.price_current <= ps_latest.price_current
-          )
+          AND ${noEarlierRowAtOrUnderSql(sql`ps_latest.game_id`, sql`ps_latest.snapshot_date`, sql`ps_latest.price_current`)}
       )
     GROUP BY g.id
     ORDER BY ps.snapshot_date DESC
