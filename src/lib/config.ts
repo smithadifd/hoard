@@ -27,7 +27,6 @@ export interface AppConfig {
   cronPriceCheck: string;
   cronLibrarySync: string;
   cronWishlistSync: string;
-  cronHltbSync: string;
   cronReviewSync: string;
   cronSteamPlaytimeSync: string;
   cronPriceHistoryBackfill: string;
@@ -68,13 +67,11 @@ export function getConfig(): AppConfig {
       cronPriceCheck: process.env.CRON_PRICE_CHECK || '0 */12 * * *',
       cronLibrarySync: process.env.CRON_LIBRARY_SYNC || '0 3 * * *',
       cronWishlistSync: process.env.CRON_WISHLIST_SYNC || '0 1 * * *',
-      cronHltbSync: process.env.CRON_HLTB_SYNC || '0 2 * * 0,3',
       // Weekly — metadata_refresh now handles wishlisted/owned daily; reviews.ts
       // retains unique coverage for lookup-sourced rows (Global Search) and
       // watchlist-only games that the metadata drain never visits.
       cronReviewSync: process.env.CRON_REVIEW_SYNC || '0 4 * * 0',
-      // Daily off-peak, clear of the other Steam syncs (wishlist 1am, hltb 2am Sun/Wed,
-      // library 3am). Capped at 50 games/run, so a fresh wishlist drains over a few nights.
+      // Daily off-peak, clear of the other Steam syncs (wishlist 1am, library 3am). Capped at 50 games/run, so a fresh wishlist drains over a few nights.
       cronSteamPlaytimeSync: process.env.CRON_STEAM_PLAYTIME_SYNC || '30 2 * * *',
       cronPriceHistoryBackfill: process.env.CRON_PRICE_HISTORY_BACKFILL || '0 5 * * *',
       cronMetadataRefresh: process.env.CRON_METADATA_REFRESH || '0 6 * * *',
@@ -130,4 +127,12 @@ export function getEffectiveConfig(): AppConfig {
     alertThrottleHours: frequency.throttleHours,
     atlDigestHour: frequency.digestHour,
   };
+}
+
+/**
+ * Whether an IsThereAnyDeal key is set (Settings or env). Prices need one;
+ * Steam data, Steam reviewer hours included, does not.
+ */
+export function hasItadApiKey(): boolean {
+  return getEffectiveConfig().itadApiKey.trim().length > 0;
 }

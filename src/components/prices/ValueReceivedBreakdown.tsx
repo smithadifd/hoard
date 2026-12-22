@@ -1,6 +1,6 @@
 import { Check, X, Star, ArrowRight } from 'lucide-react';
 import type { EnrichedGame } from '@/types';
-import { valueReceivedTierLabel, getValueReceivedBaselineHours } from '@/lib/scoring/valueReceived';
+import { valueReceivedTierLabel, resolveValueReceivedBaseline } from '@/lib/scoring/valueReceived';
 import type { ValueReceivedTier } from '@/lib/scoring/valueReceived';
 
 /**
@@ -112,8 +112,12 @@ export function ValueReceivedBreakdown({ game }: { game: EnrichedGame }) {
 
   const completionRatio = game.completionRatio ?? 0;
   const pct = Math.round(completionRatio * 100);
-  const baselineHours = getValueReceivedBaselineHours(game);
+  const baseline = resolveValueReceivedBaseline(game);
+  const baselineHours = baseline.hours;
   const hasHltb = baselineHours !== null;
+  // A reviewer-median baseline is a comparison with how long reviewers played,
+  // not story progress, and is labelled that way.
+  const reviewerBaseline = baseline.source === 'steam_reviews';
   const barWidth = Math.min(100, Math.max(completionRatio * 100, 2));
   const isMoney = lens === 'money' && game.realizedDollarsPerHour !== undefined;
 
@@ -122,11 +126,13 @@ export function ValueReceivedBreakdown({ game }: { game: EnrichedGame }) {
       {header}
       {ratingBlock}
 
-      {/* Playtime vs HLTB main story */}
+      {/* Playtime vs the baseline: HLTB main story, or reviewers' median playtime */}
       {hasHltb ? (
         <div className="space-y-1">
           <div className="flex items-center justify-between text-xs">
-            <span className="text-muted-foreground">Playtime vs main story</span>
+            <span className="text-muted-foreground">
+              {reviewerBaseline ? 'Playtime vs reviewers’ median' : 'Playtime vs main story'}
+            </span>
             <span className="font-label font-medium tabular-nums">
               {hoursPlayed}h / {baselineHours}h ({pct}%)
             </span>
@@ -179,7 +185,9 @@ export function ValueReceivedBreakdown({ game }: { game: EnrichedGame }) {
           ? 'Your rating leads the verdict; the figures above are supporting context (the $/hr lens can’t fairly grade a short game you loved).'
           : isMoney
             ? 'Realized $/hr graded against your per-review-tier target. Price paid is what you entered (assumed USD).'
-            : 'Based on playtime vs HowLongToBeat main story. Add what you paid to grade realized $/hr, or rate it.'}
+            : reviewerBaseline
+              ? 'Based on your playtime vs Steam reviewers’ median playtime, not the main story. Add what you paid to grade realized $/hr, or rate it.'
+              : 'Based on playtime vs HowLongToBeat main story. Add what you paid to grade realized $/hr, or rate it.'}
       </p>
     </div>
   );

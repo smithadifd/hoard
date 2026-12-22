@@ -11,9 +11,12 @@ import { apiSuccess, apiError, apiValidationError, withAuth } from '@/lib/utils/
  * existing `{ method: 'POST', prefix: '/api/games' }` DEMO_BLOCKED rule in
  * proxy.ts, so no separate demo-mode entry is needed for this route.
  *
- * Body: { entries: { gameId: number, value?: number }[] }
+ * Body: { entries: { gameId: number, value?: number, purchasedAt?: string | null }[] }
  *   - omit `value` to accept the stored pricePaidSuggested as-is
  *   - set `value` to write a user-adjusted amount instead
+ *   - `purchasedAt` is the purchase date shown beside the price (YYYY-MM-DD, or
+ *     null = unknown); omit it to leave the stored purchase date untouched.
+ *     A malformed date rejects the whole request with 400.
  *
  * Returns { applied: number[], skipped: number[] }. An entry is skipped (never
  * overwritten) when the game is no longer pending at write time — already

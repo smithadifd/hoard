@@ -10,7 +10,9 @@ function makeInput(overrides: Partial<DealOutcomeInput> = {}): DealOutcomeInput 
     playtimeMinutes: 1200, // 20h
     playtimeSource: 'hltb',
     hltbMain: 10, // predicted $/hr = 20/10 = 2.00
+    hltbManual: null,
     steamPlaytimeMedian: null,
+    steamPlaytimeSampleSize: null,
     reviewPercent: 90,
     enjoymentRating: null,
     completionStatus: 'unplayed',
@@ -22,7 +24,30 @@ function makeInput(overrides: Partial<DealOutcomeInput> = {}): DealOutcomeInput 
   };
 }
 
+describe('computeDealOutcome — purchase basis (V8/V9)', () => {
+  const both = { pricePaid: 30, hltbMain: 20, steamPlaytimeMedian: 50, steamPlaytimeSampleSize: 120, isReleased: true };
+
+  it('V8: an automatic row predicts from the reviewers\' median it was scored on', () => {
+    const outcome = computeDealOutcome(makeInput({ ...both, playtimeSource: 'auto', playtimeMinutes: 40 * 60 }));
+    expect(outcome.predictedDollarsPerHour).toBe(0.6);
+    expect(outcome.verdict).toBe('miss');
+    // Realized $/hr is price paid over your own hours, never an estimate.
+    expect(outcome.realizedDollarsPerHour).toBe(0.75);
+  });
+
+  it('V9: a legacy row keeps its story-hours prediction and verdict', () => {
+    const outcome = computeDealOutcome(makeInput({ ...both, playtimeSource: 'hltb', playtimeMinutes: 25 * 60 }));
+    expect(outcome.predictedDollarsPerHour).toBe(1.5);
+    expect(outcome.verdict).toBe('hit');
+  });
+});
+
 describe('computeDealOutcome', () => {
+  it('carries Steam hours played (minutes / 60, one decimal), not the estimate', () => {
+    const outcome = computeDealOutcome(makeInput({ playtimeMinutes: 390, hltbMain: 12, pricePaid: 20 }));
+    expect(outcome.hoursPlayed).toBe(6.5);
+  });
+
   it('hits when realized $/hr is at or below predicted $/hr', () => {
     // 20 played hours against a $20 price → $1.00/hr realized vs $2.00/hr predicted.
     const outcome = computeDealOutcome(makeInput({ playtimeMinutes: 1200, hltbMain: 10, pricePaid: 20 }));

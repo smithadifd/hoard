@@ -95,14 +95,21 @@ export const userGames = sqliteTable('user_games', {
   wishlistedAt: text('wishlisted_at'),
   autoAlertDisabled: integer('auto_alert_disabled', { mode: 'boolean' }).default(false), // Opt out of auto ATL deal alerts
   lastAutoAlertAt: text('last_auto_alert_at'), // Throttle tracking for auto ATL deal alerts
+  lastAutoAlertPrice: real('last_auto_alert_price'), // Price announced with the last individual auto alert
   // Playtime from Steam
   playtimeMinutes: integer('playtime_minutes').default(0),
   playtimeRecentMinutes: integer('playtime_recent_minutes').default(0), // last 2 weeks
   lastPlayed: text('last_played'), // ISO date
-  // Which playtime basis feeds $/hour scoring for this game: 'hltb' (default) or
-  // 'steam_reviews' (median of sampled reviewer playtime). Each falls back to the
-  // other when its own source has no data — see getEffectivePlaytimeHours.
+  // Which playtime basis feeds $/hour scoring for this game (resolvePurchaseBasis):
+  // 'auto' (a usable Steam reviewer median, then story hours), 'hltb' (story hours
+  // first — the legacy default or a deliberate story choice) or 'steam_reviews'.
+  // The DDL default stays 'hltb' so old rows and old builds read unchanged; every
+  // application insert writes NEW_MEMBERSHIP_PLAYTIME_PREFERENCE ('auto')
+  // explicitly in its VALUES.
   playtimeSource: text('playtime_source').notNull().default('hltb'),
+  // When the user last explicitly chose the basis (ISO). NULL = never chosen:
+  // an automatic default or a legacy row. Only setPlaytimeSource writes it.
+  playtimeSourceChosenAt: text('playtime_source_chosen_at'),
   // Personal scoring
   personalInterest: integer('personal_interest').default(3), // 1-5 scale — pre-purchase enthusiasm ("the bet")
   interestRatedAt: text('interest_rated_at'), // ISO date — NULL means never explicitly rated
@@ -114,7 +121,14 @@ export const userGames = sqliteTable('user_games', {
   notes: text('notes'),
   // Value received (backward-looking) — what the user actually paid for an owned game
   pricePaid: real('price_paid'), // USD, nullable — user-entered; NULL = use time/completion lens only
-  pricePaidAt: text('price_paid_at'), // ISO date the price was recorded
+  pricePaidAt: text('price_paid_at'), // ISO timestamp the price was recorded — NOT the purchase date (see purchasedAt)
+  // YYYY-MM-DD the game was bought; NULL = unknown. Written only from a date the user
+  // gives or a detected date the user confirms (plus migration 0021's bare-date carry-over).
+  // A resync or a price correction never overwrites it.
+  purchasedAt: text('purchased_at'),
+  // YYYY-MM-DD the library sync detected the purchase. Prefills the confirm step only;
+  // never read as a purchase date.
+  purchasedAtSuggested: text('purchased_at_suggested'),
   // Price-paid suggestion (Phase 3) — system estimate captured at purchase detection; never auto-applied
   pricePaidSuggested: real('price_paid_suggested'), // USD, nullable — proposed at wishlist→owned flip; user confirms/edits/dismisses
   pricePaidSuggestionDismissedAt: text('price_paid_suggestion_dismissed_at'), // ISO; non-null = dismissed, don't re-surface
@@ -164,6 +178,10 @@ export const priceSnapshots = sqliteTable('price_snapshots', {
   dealScore: integer('deal_score'), // Computed deal score (0-100) for SQL sorting
   snapshotDate: text('snapshot_date').notNull(), // ISO date
   createdAt: text('created_at').notNull().default(sql`(datetime('now'))`),
+  // Live observation time (ISO). NULL on history backfill and on rows that
+  // predate this column; the latest-price rule sorts those after any stamp.
+  // No default: a backfill insert must not inherit a clock time.
+  observedAt: text('observed_at'),
 }, (table) => ({
   gameSnapshotIdx: index('ps_game_snapshot_idx').on(table.gameId, table.snapshotDate),
   gameStoreSnapshotIdx: uniqueIndex('ps_game_store_snapshot_idx')
@@ -206,6 +224,7 @@ export const priceAlerts = sqliteTable('price_alerts', {
   notifyOnThreshold: integer('notify_on_threshold', { mode: 'boolean' }).default(true),
   isActive: integer('is_active', { mode: 'boolean' }).default(true),
   lastNotifiedAt: text('last_notified_at'),
+  notifiedPrice: real('notified_price'), // Price announced with the last individual alert
   createdAt: text('created_at').notNull().default(sql`(datetime('now'))`),
 }, (table) => ({
   userGameIdx: uniqueIndex('alert_user_game_idx').on(table.userId, table.gameId),

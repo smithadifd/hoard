@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { calculateDealScore, getEffectivePlaytimeHours, getEffectivePlaytimeSource } from './engine';
+import type { PriceRecurrence, PriceRecurrenceKind } from './priceRecurrence';
 import { DEFAULT_WEIGHTS } from './types';
 import type { ScoringWeights, ScoringThresholds } from './types';
 
@@ -344,9 +345,45 @@ describe('calculateDealScore', () => {
   });
 
   describe('summary text', () => {
-    it('includes ATL flag when at historical low', () => {
-      const result = calculateDealScore(makeInput({ currentPrice: 10, historicalLow: 10 }));
-      expect(result.summary).toContain('All-time low price');
+    const rec = (kind: PriceRecurrenceKind, extra: Partial<PriceRecurrence> = {}): PriceRecurrence => ({
+      kind, priorEpisodes: 0, lastSeen: null, previousLow: null, trackingSince: '2025-03-14', ...extra,
+    });
+    const atLow = (priceRecurrence?: PriceRecurrence) =>
+      calculateDealScore(makeInput({ currentPrice: 10, historicalLow: 10, hltbMainHours: null, priceRecurrence }));
+
+    it('says nothing about a low at the historical low when no classification is supplied', () => {
+      const summary = atLow().summary;
+      expect(summary).not.toContain('All-time low');
+      expect(summary).not.toMatch(/low/i);
+      expect(summary).toBe('strong reviews');
+    });
+
+    it('at the low, a new low reads "New low"', () => {
+      expect(atLow(rec('new', { previousLow: 12 })).summary).toBe('New low, strong reviews');
+    });
+
+    it('at the low, a repeat reads "Back at its low", never "New low"', () => {
+      const summary = atLow(rec('repeat', { priorEpisodes: 2, lastSeen: '2025-11-20', previousLow: 10 })).summary;
+      expect(summary).toBe('Back at its low, strong reviews');
+      expect(summary).not.toContain('New low');
+    });
+
+    it('at the low, an unknown history reads "Lowest seen", never "New low"', () => {
+      const summary = atLow(rec('unknown')).summary;
+      expect(summary).toBe('Lowest seen, strong reviews');
+      expect(summary).not.toContain('New low');
+    });
+
+    it('at the low, a first recorded price reads "First recorded price", never "New low"', () => {
+      expect(atLow(rec('first-recorded')).summary).toBe('First recorded price, strong reviews');
+    });
+
+    it('at the low, a reduced regular price reads "Regular price reduced"', () => {
+      expect(atLow(rec('regular-reduced')).summary).toBe('Regular price reduced, strong reviews');
+    });
+
+    it('at the low, kind none adds no sale words', () => {
+      expect(atLow(rec('none')).summary).toBe('strong reviews');
     });
 
     it('includes near historical low for high price score', () => {

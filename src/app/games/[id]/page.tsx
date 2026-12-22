@@ -3,12 +3,15 @@ import Link from 'next/link';
 import { ArrowLeft, Star, Clock, Gamepad2, DollarSign, ExternalLink, Users } from 'lucide-react';
 import { getEnrichedGameById, getPriceAlertForGame, getScoringConfig } from '@/lib/db/queries';
 import { getSession } from '@/lib/auth-helpers';
-import { calculateDealScore, resolveEffectivePlaytime } from '@/lib/scoring/engine';
+import { calculateDealScore, purchaseBasisLabel, resolvePurchaseBasis } from '@/lib/scoring/engine';
 import { GameImage } from '@/components/games/GameImage';
 import { GameUserControls } from '@/components/games/GameUserControls';
 import { PriceBadge } from '@/components/prices/PriceBadge';
+import { StalePriceLabel } from '@/components/prices/StalePriceLabel';
+import { PriceRecurrenceLine } from '@/components/prices/PriceRecurrenceLine';
 import { DealIndicator } from '@/components/prices/DealIndicator';
 import { ScoreBreakdown } from '@/components/prices/ScoreBreakdown';
+import { ValueTargetNote } from '@/components/prices/ValueTargetNote';
 import { ValueReceivedBreakdown } from '@/components/prices/ValueReceivedBreakdown';
 import { PriceHistoryChart } from '@/components/prices/PriceHistoryChart';
 import { DataStatus } from '@/components/games/DataStatus';
@@ -21,6 +24,7 @@ import { ITADOverviewCard } from '@/components/games/ITADOverviewCard';
 import { AddToWishlistCTA } from '@/components/games/AddToWishlistCTA';
 import { SteamPlaytimeAutoFetch } from '@/components/games/SteamPlaytimeAutoFetch';
 import { PlaytimeSourceToggle } from '@/components/games/PlaytimeSourceToggle';
+import { PlaytimeComparison } from '@/components/games/PlaytimeComparison';
 import { EnsurePriceHistory } from '@/components/games/EnsurePriceHistory';
 import { resolveBackTarget } from '@/lib/utils/backNav';
 
@@ -48,15 +52,19 @@ export default async function GameDetailPage({
   const game = getEnrichedGameById(gameId, session.user.id);
   if (!game) notFound();
 
-  // The source that ACTUALLY drives $/hour (may differ from the stored preference
-  // when an HLTB-less released game falls back to the review median). Used to
-  // label the basis honestly in the UI.
-  const { source: effectivePlaytimeSource, hours: effectivePlaytimeHours } = resolveEffectivePlaytime({
-    playtimeSource: game.playtimeSource,
+  // The purchase basis that ACTUALLY drives $/hour (may differ from the stored
+  // preference, e.g. Automatic with no usable median uses story hours). One
+  // resolution drives the breakdown, the chip, the toggle and the label.
+  const purchaseBasis = resolvePurchaseBasis({
+    playtimePreference: game.playtimeSource ?? null,
     hltbMain: game.hltbMain ?? null,
+    hltbManual: game.hltbManual ?? null,
     steamPlaytimeMedian: game.steamPlaytimeMedian ?? null,
+    steamPlaytimeSampleSize: game.steamPlaytimeSampleSize ?? null,
     isReleased: game.isReleased ?? null,
   });
+  const { source: effectivePlaytimeSource, hours: effectivePlaytimeHours } = purchaseBasis;
+  const purchaseBasisText = purchaseBasisLabel(purchaseBasis, game.playtimeSourceChosenAt);
 
   // Lookup mode: game exists in DB from a search lookup but not yet in user's library/wishlist.
   // lastViewedAt is stamped by /api/games/lookup on click (both insert and existing-row paths),
@@ -75,6 +83,7 @@ export default async function GameDetailPage({
         reviewPercent: game.reviewScore ?? null,
         hltbMainHours: effectivePlaytimeHours,
         personalInterest: game.personalInterest,
+        priceRecurrence: game.priceRecurrence,
       }, scoringConfig.weights, scoringConfig.thresholds)
     : null;
 
@@ -191,7 +200,7 @@ export default async function GameDetailPage({
                 <Users className="h-4 w-4 text-muted-foreground" />
                 <div>
                   <div className="text-sm font-medium">
-                    ~{game.steamPlaytimeMedian}h median play
+                    ~{game.steamPlaytimeMedian}h reviewers&apos; median playtime
                     {effectivePlaytimeSource === 'steam_reviews' && (
                       <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded text-[10px] bg-primary/10 text-primary align-middle">
                         $/hr basis
@@ -207,6 +216,10 @@ export default async function GameDetailPage({
               </div>
             )}
           </div>
+
+          {/* Reviewer hours against story length, from the stored measures rather than
+              the resolved purchase basis. Absent unless both are usable. */}
+          <PlaytimeComparison game={game} />
 
           {/* Price Section — lookup mode shows live ITAD overview, library mode shows history */}
           {isLookupMode ? (
@@ -233,6 +246,7 @@ export default async function GameDetailPage({
                       discountPercent={game.discountPercent}
                       historicalLow={game.historicalLow}
                     />
+                    <StalePriceLabel stale={game.priceIsStale} ageHours={game.priceAgeHours} className="text-xs" />
                     {game.dealRating && (
                       <DealIndicator
                         rating={game.dealRating}
@@ -267,15 +281,18 @@ export default async function GameDetailPage({
                     )}
                   </div>
                 </div>
+                {/* New low, repeat or not judgeable — the one shared classification */}
+                <PriceRecurrenceLine
+                  recurrence={game.priceRecurrence}
+                  atLow={game.isAtHistoricalLow === true}
+                  className="text-xs"
+                />
                 {game.dealSummary && (
                   <p className="text-xs text-muted-foreground">{game.dealSummary}</p>
                 )}
                 {game.historicalLow !== undefined && (
                   <p className="text-xs text-muted-foreground">
                     Historical low: ${game.historicalLow.toFixed(2)}
-                    {game.isAtHistoricalLow && (
-                      <span className="ml-1 text-deal-great font-bold">Currently at ATL!</span>
-                    )}
                   </p>
                 )}
                 <div className="mt-4 pt-3 border-t border-white/[0.06]">
@@ -288,23 +305,44 @@ export default async function GameDetailPage({
             )
           )}
 
-          {/* Score Breakdown — owned games lead with Value Received; others show the buy score */}
+          {/* Score Breakdown — owned games lead with Value Received; others show the buy score.
+              The value-target note is a condition on the buyer, not a fill-in for missing duration. */}
           {game.isOwned && game.valueReceivedTier ? (
             <ValueReceivedBreakdown game={game} />
           ) : (
-            fullDealScore && (
-              <ScoreBreakdown
-                dealScore={fullDealScore}
-                weights={scoringConfig.weights}
-                hasReviewData={game.reviewScore !== undefined}
-                hasHltbData={effectivePlaytimeHours !== null && effectivePlaytimeHours > 0}
-              />
-            )
+            <>
+              {fullDealScore && (
+                <ScoreBreakdown
+                  dealScore={fullDealScore}
+                  weights={scoringConfig.weights}
+                  hasReviewData={game.reviewScore !== undefined}
+                  hasHltbData={effectivePlaytimeHours !== null && effectivePlaytimeHours > 0}
+                />
+              )}
+              {!game.isOwned && (
+                <ValueTargetNote
+                  state={game.valueTargetState}
+                  hours={game.valueTargetHours}
+                  hourlyRate={game.valueTargetHourlyRate}
+                  estimateSource={effectivePlaytimeSource}
+                  estimateHours={effectivePlaytimeHours}
+                  estimateManual={purchaseBasis.storyOrigin === 'manual'}
+                />
+              )}
+              <p className="text-xs text-muted-foreground" data-testid="purchase-basis">
+                $/hr basis: {purchaseBasisText}
+              </p>
+            </>
           )}
 
           {/* Price-paid suggestion — nudge to confirm a captured estimate (Phase 3) */}
           {!isLookupMode && game.isOwned && game.hasPricePaidSuggestion && game.pricePaidSuggested !== undefined && (
-            <PricePaidSuggestionPrompt gameId={game.id} suggested={game.pricePaidSuggested} />
+            <PricePaidSuggestionPrompt
+              gameId={game.id}
+              suggested={game.pricePaidSuggested}
+              purchasedAt={game.purchasedAt}
+              suggestedDate={game.purchasedAtSuggested}
+            />
           )}
 
           {/* Description */}
@@ -424,13 +462,15 @@ export default async function GameDetailPage({
             />
           )}
 
-          {/* Playtime-source toggle — pick which playtime drives $/hour. Shown once
-              a Steam-review median exists, so there's a genuine choice to make. */}
-          {!isLookupMode && game.steamPlaytimeMedian !== undefined && (
+          {/* Purchase-basis toggle (Automatic · Story · Reviews). Always offered
+              outside lookup mode: Automatic is a choice even before any median
+              or story hours exist. */}
+          {!isLookupMode && (
             <PlaytimeSourceToggle
               gameId={game.id}
-              source={game.playtimeSource ?? 'hltb'}
-              effectiveSource={effectivePlaytimeSource}
+              preference={purchaseBasis.preference}
+              chosenAt={game.playtimeSourceChosenAt}
+              basis={purchaseBasis}
               hltbMain={game.hltbMain}
               steamPlaytimeMedian={game.steamPlaytimeMedian}
             />
@@ -439,7 +479,12 @@ export default async function GameDetailPage({
           {/* Price Paid Editor — owned games only (unlocks the realized $/hr lens).
               Hidden while a suggestion is pending; the prompt above handles entry then. */}
           {!isLookupMode && game.isOwned && !game.hasPricePaidSuggestion && (
-            <PricePaidEditor gameId={game.id} pricePaid={game.pricePaid} />
+            <PricePaidEditor
+              gameId={game.id}
+              pricePaid={game.pricePaid}
+              purchasedAt={game.purchasedAt}
+              purchasedAtSuggested={game.purchasedAtSuggested}
+            />
           )}
 
           {/* Enjoyment Rating Editor — owned games only. Once set, the rating leads

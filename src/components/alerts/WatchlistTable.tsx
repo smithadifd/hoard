@@ -4,6 +4,7 @@ import { useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { Bell, BellOff, Trash2, Loader2 } from 'lucide-react';
+import { StalePriceLabel } from '@/components/prices/StalePriceLabel';
 
 interface AlertRow {
   id: number;
@@ -20,6 +21,8 @@ interface AlertRow {
   regularPrice: number | null;
   discountPercent: number | null;
   historicalLowPrice: number | null;
+  priceIsStale?: boolean;
+  priceAgeHours?: number | null;
 }
 
 interface WatchlistTableProps {
@@ -156,6 +159,9 @@ export function WatchlistTable({ alerts: initialAlerts }: WatchlistTableProps) {
                       {alert.discountPercent !== null && alert.discountPercent > 0 && (
                         <span className="ml-1 text-xs text-deal-great">-{alert.discountPercent}%</span>
                       )}
+                      <div>
+                        <StalePriceLabel stale={alert.priceIsStale} ageHours={alert.priceAgeHours} />
+                      </div>
                     </div>
                   ) : (
                     <div className="text-muted-foreground">--</div>
@@ -227,6 +233,9 @@ export function WatchlistTable({ alerts: initialAlerts }: WatchlistTableProps) {
                             -{alert.discountPercent}%
                           </span>
                         )}
+                        <div>
+                          <StalePriceLabel stale={alert.priceIsStale} ageHours={alert.priceAgeHours} />
+                        </div>
                       </div>
                     ) : (
                       <span className="text-muted-foreground">--</span>

@@ -79,7 +79,7 @@ decision and is fair game). The line is honesty + informs-a-decision, never the 
 | Tests | Vitest |
 | Lint | ESLint 9 flat config (`eslint.config.mjs`) |
 | Price data | IsThereAnyDeal API v2 |
-| Durations | HowLongToBeat (unofficial npm package) |
+| Durations | Steam reviewer hours; cached or hand-entered story times (HowLongToBeat fetching retired) |
 | Library data | Steam Web API |
 | Notifications | In-app + Discord webhooks (unified dispatcher) |
 | Scheduling | node-cron, in-process |
@@ -119,7 +119,7 @@ src/
 │   ├── page.tsx              # dashboard
 │   ├── library/  wishlist/  backlog/  games/[id]/  settings/   # pages
 │   └── api/                  # route handlers, one dir per domain:
-│       alerts auth backup games health hltb notifications
+│       alerts auth backup games health notifications
 │       onboarding search settings setup steam sync version
 ├── components/
 │   ├── ui/                   # shadcn/ui base components
@@ -128,7 +128,7 @@ src/
 ├── lib/
 │   ├── config.ts             # env config + validateConfig()
 │   ├── db/                   # schema.ts (all tables) + index.ts (singleton, WAL, FK pragma)
-│   ├── steam/ itad/ hltb/    # external API clients (getXxxClient() singletons)
+│   ├── steam/ itad/          # external API clients (getXxxClient() singletons)
 │   ├── discord/ notifications/   # outbound notification dispatch
 │   ├── sync/                 # sync orchestration (writes external data → DB)
 │   ├── scoring/              # value-scoring engine
@@ -146,11 +146,11 @@ Path alias: `@/` → `src/`.
 ## Architecture in brief
 
 **Cache-first.** All external data syncs into SQLite; the UI and API read exclusively from the DB
-and never call Steam/ITAD/HLTB at request time. This keeps pages fast and resilient to upstream
+and never call Steam/ITAD at request time. This keeps pages fast and resilient to upstream
 outages.
 
 ```
-Steam / ITAD / HLTB → sync (src/lib/sync) → SQLite ← UI + API reads → Discord (outbound only)
+Steam / ITAD → sync (src/lib/sync) → SQLite ← UI + API reads → Discord (outbound only)
 ```
 
 **Service layer.** Each external API has a client in `src/lib/{source}/` exposing a
@@ -236,6 +236,12 @@ Deploys stay from `main` by `scripts/deploy.sh`, unchanged: a release or tag dep
   limiting, CSP nonce, and demo blocking all live there.
 - **Clients are server-only.** Never import a `src/lib/{source}/client.ts` from a `'use client'`
   component.
+- **Purchase basis.** Every buy-side hours figure ($/hr, deal score, stored `deal_score`, alert
+  payloads) comes from `resolvePurchaseBasis` in `src/lib/scoring/engine.ts`; never read `hltbMain`
+  or `steamPlaytimeMedian` directly for it. A new `user_games` insert sets
+  `playtimeSource: NEW_MEMBERSHIP_PLAYTIME_PREFERENCE` in its VALUES and never in its conflict
+  `set` (`src/lib/db/purchase-basis.test.ts` enforces this). Story-progress meanings (finish soon,
+  remaining hours, short-game counts) read `storyHours` only.
 
 ## Environment
 

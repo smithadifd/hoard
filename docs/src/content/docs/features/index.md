@@ -19,13 +19,13 @@ A footer bar shows when data was last synced and provides quick links to Library
 
 Your owned Steam games. The page defaults to alphabetical order and loads 24 games at a time, adding more as you scroll via `InfiniteGameGrid`. `GameListFilters` sits above the grid and lets you filter by search, genre, tags, review score, duration, co-op support, and playtime status.
 
-Every game card links to its detail page at `/games/[id]`, where you can see the full price history chart, review breakdown, HowLongToBeat estimates, and deal score. Because these are games you own, each card and detail page leads with a [value received](/features/value-received/) badge — whether you've gotten your money's worth — instead of a buy-oriented deal score.
+Every game card links to its detail page at `/games/[id]`, where you can see the full price history chart, review breakdown, HowLongToBeat estimates, and deal score. When a game has both a main-story time and a usable Steam reviewers' median, the page also [compares the two](/data-sources/#howlongtobeat-retired). Because these are games you own, each card and detail page leads with a [value received](/features/value-received/) badge — whether you've gotten your money's worth — instead of a buy-oriented deal score.
 
 ## Wishlist (`/wishlist`)
 
 Your Steam wishlist, sorted by [deal score](/architecture/scoring-engine/) (highest first) by default. The page filters out unreleased games and games with incomplete price/review data by default — the subtitle shows a count of what's hidden and links to toggle it back in. A separate link points to `/releases` for the unreleased games.
 
-Filter and sort controls are the same `GameListFilters` component as the library. Like the library, the grid is infinite-scrolling.
+Filter and sort controls are the same `GameListFilters` component as the library. Like the library, the grid is infinite-scrolling. A priced card also shows how many hours of play would meet your $/hr target at the current price, even when neither HowLongToBeat nor a Steam reviewer median is available. That figure is a condition on your play, not a predicted length; the game's detail page shows the same sentence. The deal score's value component still stays neutral when the length is unknown.
 
 ## Releases (`/releases`)
 

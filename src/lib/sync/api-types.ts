@@ -60,7 +60,6 @@ export interface SourceEntry {
 export interface ApiCallsByService {
   steam: number;
   itad: number;
-  hltb: number;
 }
 
 export interface SourcesResponse {

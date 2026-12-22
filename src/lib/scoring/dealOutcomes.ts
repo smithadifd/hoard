@@ -5,9 +5,9 @@
  * Where Value Received (valueReceived.ts) grades a game against a generic
  * review-tier $/hr ceiling, Deal Outcomes grades a game against the estimate
  * *that specific purchase* implied: pricePaid ÷ the hours-estimate basis you
- * had at the time (HLTB main story, falling back to the Steam review median —
- * the SAME basis resolution `getValueReceivedOverview` and the deal score use,
- * via {@link getEffectivePlaytimeHours}). If you played at least that many
+ * had at the time — the purchase basis the deal score uses, via
+ * {@link resolvePurchaseBasis} (a legacy row keeps its story-first basis; an
+ * automatic row takes a usable reviewer median first). If you played at least that many
  * hours, the realized $/hr is at or below what you signed up for — a "hit".
  * Play less, and it's a "miss" — an honest, per-game answer to "did the deal
  * pay off", independent of the blended review-tier hit rate already shown on
@@ -20,7 +20,7 @@
 
 import type { ScoringThresholds } from './types';
 import { DEFAULT_THRESHOLDS } from './types';
-import { getEffectivePlaytimeHours } from './engine';
+import { resolvePurchaseBasis } from './engine';
 import { calculateValueReceived } from './valueReceived';
 
 export type DealOutcomeVerdict = 'hit' | 'miss' | 'pending' | 'unknown';
@@ -42,9 +42,11 @@ export interface DealOutcomeInput {
   playtimeMinutes: number;
   playtimeSource: string | null;
   hltbMain: number | null;
+  hltbManual: boolean | null;
   steamPlaytimeMedian: number | null;
+  steamPlaytimeSampleSize: number | null;
   /**
-   * Release status — MUST be threaded into getEffectivePlaytimeHours below:
+   * Release status — MUST be threaded into resolvePurchaseBasis below:
    * without it, an unreleased HLTB-less purchase silently borrows the
    * Steam-review-median "expected hours" and gets graded hit/miss instead of
    * the honest 'unknown' verdict. Keep this consistent with the grid
@@ -59,9 +61,11 @@ export interface DealOutcomeInput {
   genres: string[];
   /**
    * Purchase-time context, resolved by the query layer from the price_snapshot
-   * nearest to (on or before) `pricePaidAt`. All null when no such snapshot exists
-   * (e.g. `pricePaidAt` was never stamped, or the game predates price tracking) —
-   * the honest boundary: we never guess a store or discount that wasn't observed.
+   * nearest to (on or before) the confirmed purchase date `purchasedAt`. All null
+   * when no such snapshot exists (the purchase date is unknown, or the game
+   * predates price tracking) — the honest boundary: we never guess a store or
+   * discount that wasn't observed, and the time a price was typed in
+   * (`pricePaidAt`) is never used as a purchase date.
    */
   store: string | null;
   discountPercent: number | null;
@@ -76,6 +80,8 @@ export interface DealOutcome {
   predictedDollarsPerHour: number | null;
   /** pricePaid ÷ hoursPlayed, from {@link calculateValueReceived}'s money lens. Null until played. */
   realizedDollarsPerHour: number | null;
+  /** Steam playtime in hours (playtime_minutes / 60, one decimal). */
+  hoursPlayed: number;
   enjoymentRating: number | null;
   completionStatus: string;
   genres: string[];
@@ -161,12 +167,16 @@ export function computeDealOutcome(
   input: DealOutcomeInput,
   thresholds: ScoringThresholds = DEFAULT_THRESHOLDS as ScoringThresholds,
 ): DealOutcome {
-  const effectiveHours = getEffectivePlaytimeHours({
-    playtimeSource: input.playtimeSource,
+  // A purchase-time expectation, so the purchase basis. The realized side below
+  // is price paid over the user's own hours and never reads an estimate.
+  const effectiveHours = resolvePurchaseBasis({
+    playtimePreference: input.playtimeSource,
     hltbMain: input.hltbMain,
+    hltbManual: input.hltbManual,
     steamPlaytimeMedian: input.steamPlaytimeMedian,
+    steamPlaytimeSampleSize: input.steamPlaytimeSampleSize,
     isReleased: input.isReleased ?? null,
-  });
+  }).hours;
 
   const vr = calculateValueReceived(
     {
@@ -207,6 +217,7 @@ export function computeDealOutcome(
     pricePaid: input.pricePaid,
     predictedDollarsPerHour,
     realizedDollarsPerHour,
+    hoursPlayed: vr.hoursPlayed,
     enjoymentRating: input.enjoymentRating,
     completionStatus: input.completionStatus,
     genres: input.genres,

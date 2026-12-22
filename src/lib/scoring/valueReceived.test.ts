@@ -6,7 +6,41 @@ import {
   verdictText,
   computeBetPayoff,
   getValueReceivedBaselineHours,
+  resolveValueReceivedBaseline,
 } from './valueReceived';
+
+describe('reviewer-median baseline wording (V2)', () => {
+  it('names a reviewer-median baseline as such, never as an estimated or story length', () => {
+    const vr = calculateValueReceived({
+      playtimeMinutes: 24 * 60,
+      hltbMainHours: 30,
+      baselineSource: 'steam_reviews',
+      reviewPercent: 85,
+      pricePaid: null,
+    });
+    expect(vr.tier).toBe('realized');
+    expect(vr.summary).toBe("24h played of ~30h reviewers' median — value realized");
+    expect(vr.summary).not.toMatch(/estimated|main story/);
+  });
+
+  it('keeps the story-baseline wording and the tier math unchanged', () => {
+    const vr = calculateValueReceived({ playtimeMinutes: 24 * 60, hltbMainHours: 30, baselineSource: 'hltb', reviewPercent: 85, pricePaid: null });
+    expect(vr.tier).toBe('realized');
+    expect(vr.summary).toBe('24h played of ~30h estimated — value realized');
+  });
+
+  it('V1: the baseline stays story-first for an automatic row, apart from the purchase basis', () => {
+    expect(resolveValueReceivedBaseline({ playtimeSource: 'auto', hltbMain: 20, steamPlaytimeMedian: 60, isReleased: true }))
+      .toEqual({ source: 'hltb', hours: 20 });
+    expect(resolveValueReceivedBaseline({ playtimeSource: 'hltb', hltbMain: null, steamPlaytimeMedian: 30, isReleased: true }))
+      .toEqual({ source: 'steam_reviews', hours: 30 });
+  });
+
+  it('V3: realized $/hr is price paid over the hours you played, whatever the estimate', () => {
+    const vr = calculateValueReceived({ playtimeMinutes: 600, hltbMainHours: 50, baselineSource: 'steam_reviews', reviewPercent: 85, pricePaid: 20 });
+    expect(vr.realizedDollarsPerHour).toBe(2);
+  });
+});
 
 // Base input: 10h played, 10h HLTB main (ratio 1.0 → realized), 85% reviews (VP → $3/hr), no price.
 function makeInput(overrides: Partial<Parameters<typeof calculateValueReceived>[0]> = {}) {
@@ -66,10 +100,26 @@ describe('calculateValueReceived', () => {
       expect(r.summary).toBe('Never played — value unrealized');
     });
 
-    it('summarizes completion as a percent of main story', () => {
-      // 1860 min = 31h, /20h main = 155%
+    it('summarizes hours played against the estimate, never as a percent', () => {
+      // 1860 min = 31h against a 20h estimate
       const r = calculateValueReceived(makeInput({ playtimeMinutes: 1860, hltbMainHours: 20 }));
-      expect(r.summary).toBe('155% of main story — value exceeded');
+      expect(r.summary).toBe('31h played of ~20h estimated — value exceeded');
+    });
+
+    it('reads 390 minutes against a 12h estimate as hours played and the estimate, with no percent', () => {
+      const r = calculateValueReceived(makeInput({ playtimeMinutes: 390, hltbMainHours: 12 }));
+      expect(r.summary).toBe('6.5h played of ~12h estimated — value building');
+      expect(r.summary).not.toContain('%');
+      expect(r.estimatedHours).toBe(12);
+      expect(r.tier).toBe('approaching');
+    });
+
+    it('with no estimate reads the no-baseline text and carries no estimated hours', () => {
+      const r = calculateValueReceived(makeInput({ playtimeMinutes: 390, hltbMainHours: null }));
+      expect(r.lens).toBe('none');
+      expect(r.summary).toBe('6.5 hours played — add a duration or price to grade value');
+      expect(r.summary).not.toContain('%');
+      expect(r.estimatedHours).toBeNull();
     });
   });
 

@@ -57,7 +57,9 @@ const mockGetScoringConfig = vi.mocked(getScoringConfig);
 function makeGame(id: number, steamAppId: number, title: string, itadGameId?: string, overrides?: {
   reviewScore?: number | null;
   hltbMain?: number | null;
+  hltbManual?: boolean | null;
   steamPlaytimeMedian?: number | null;
+  steamPlaytimeSampleSize?: number | null;
   playtimeSource?: string | null;
   personalInterest?: number | null;
 }) {
@@ -68,7 +70,9 @@ function makeGame(id: number, steamAppId: number, title: string, itadGameId?: st
     itadGameId: itadGameId ?? null,
     reviewScore: overrides?.reviewScore ?? null,
     hltbMain: overrides?.hltbMain ?? null,
+    hltbManual: overrides?.hltbManual ?? null,
     steamPlaytimeMedian: overrides?.steamPlaytimeMedian ?? null,
+    steamPlaytimeSampleSize: overrides?.steamPlaytimeSampleSize ?? null,
     isReleased: null,
     playtimeSource: overrides?.playtimeSource ?? 'hltb',
     personalInterest: overrides?.personalInterest ?? null,
@@ -235,6 +239,26 @@ describe('syncPrices', () => {
 
     expect(mockCalculateDealScore.mock.calls[0][0].hltbMainHours).toBe(30);
     expect(mockCalculateDealScore.mock.calls[1][0].hltbMainHours).toBe(12);
+  });
+
+  it('Y1: scores each row on its own basis: legacy story-first, explicit Steam, and automatic', async () => {
+    const both = { hltbMain: 20, steamPlaytimeMedian: 50, steamPlaytimeSampleSize: 120 };
+    mockGetGamesForPriceSync.mockReturnValue([
+      makeGame(1, 440, 'Legacy', 'legacy', { ...both, playtimeSource: 'hltb' }),
+      makeGame(2, 441, 'Steam choice', 'steam', { ...both, playtimeSource: 'steam_reviews' }),
+      makeGame(3, 442, 'Automatic', 'auto', { ...both, playtimeSource: 'auto' }),
+    ]);
+    mockGetITADClient.mockReturnValue(makeMockITADClient({
+      getOverview: vi.fn().mockResolvedValue([
+        makeOverview('legacy', 10, 20, { historicalLow: 5 }),
+        makeOverview('steam', 10, 20, { historicalLow: 5 }),
+        makeOverview('auto', 10, 20, { historicalLow: 5 }),
+      ]),
+    }));
+
+    await syncPrices();
+
+    expect(mockCalculateDealScore.mock.calls.map((call) => call[0].hltbMainHours)).toEqual([20, 50, 50]);
   });
 
   it('detects all-time-low prices', async () => {

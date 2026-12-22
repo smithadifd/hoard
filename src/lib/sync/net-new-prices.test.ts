@@ -43,7 +43,12 @@ function makeGame(
   id: number,
   steamAppId: number,
   itadGameId?: string,
-  overrides: { hltbMain?: number | null; steamPlaytimeMedian?: number | null } = {},
+  overrides: {
+    hltbMain?: number | null;
+    steamPlaytimeMedian?: number | null;
+    steamPlaytimeSampleSize?: number | null;
+    playtimeSource?: string;
+  } = {},
 ) {
   return {
     id,
@@ -52,9 +57,11 @@ function makeGame(
     itadGameId: itadGameId ?? null,
     reviewScore: null,
     hltbMain: overrides.hltbMain ?? null,
+    hltbManual: null,
     steamPlaytimeMedian: overrides.steamPlaytimeMedian ?? null,
+    steamPlaytimeSampleSize: overrides.steamPlaytimeSampleSize ?? null,
     isReleased: null,
-    playtimeSource: 'hltb',
+    playtimeSource: overrides.playtimeSource ?? 'hltb',
     personalInterest: null,
   };
 }
@@ -140,6 +147,17 @@ describe('fetchNetNewPrices', () => {
 
     expect(mockCalculateDealScore.mock.calls[0][0].hltbMainHours).toBe(30);
     expect(mockCalculateDealScore.mock.calls[1][0].hltbMainHours).toBe(12);
+  });
+
+  it('Y3: scores an automatic row on a usable median before its story hours', async () => {
+    mockGetGames.mockReturnValue([
+      makeGame(1, 440, 'auto', { hltbMain: 12, steamPlaytimeMedian: 30, steamPlaytimeSampleSize: 40, playtimeSource: 'auto' }),
+    ]);
+    getOverview.mockResolvedValue([makeOverview('auto', 10, 20, 5)]);
+
+    await fetchNetNewPrices([1]);
+
+    expect(mockCalculateDealScore.mock.calls[0][0].hltbMainHours).toBe(30);
   });
 
   it('skips a foreign-currency price without writing a snapshot (honest USD boundary)', async () => {

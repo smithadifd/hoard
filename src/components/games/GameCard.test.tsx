@@ -1,0 +1,254 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { EnrichedGame } from '@/types';
+import type { PriceRecurrence, PriceRecurrenceKind } from '@/lib/scoring/priceRecurrence';
+import { GameCard } from './GameCard';
+
+vi.mock('./GameImage', () => ({ GameImage: () => null }));
+
+afterEach(() => { cleanup(); });
+
+function wishlistGame(overrides: Partial<EnrichedGame> = {}): EnrichedGame {
+  return {
+    id: 1,
+    steamAppId: 1,
+    title: 'Priced wishlist',
+    source: 'sync',
+    genres: [],
+    tags: [],
+    isOwned: false,
+    isWishlisted: true,
+    isWatchlisted: false,
+    isIgnored: false,
+    wishlistedLocally: false,
+    autoAlertDisabled: false,
+    playtimeMinutes: 0,
+    personalInterest: 3,
+    isCoop: false,
+    isMultiplayer: false,
+    dataCompleteness: 'partial',
+    reviewScore: 90,
+    currentPrice: 24,
+    valueTargetState: 'hours',
+    valueTargetHours: 8,
+    valueTargetHourlyRate: 3,
+    ...overrides,
+  };
+}
+
+describe('GameCard pre-purchase value target', () => {
+  it('shows 8 hours on a priced wishlist card with no duration data', () => {
+    render(<GameCard game={wishlistGame()} from="wishlist" />);
+    expect(screen.getByText('No duration')).toBeTruthy();
+    expect(screen.getByText(
+      'Meets your $3.00/hr target if you play 8 hours — a condition on your play, not a length estimate.',
+    )).toBeTruthy();
+    expect(screen.queryByText(/HowLongToBeat|Steam reviewer median/)).toBeNull();
+  });
+
+  it('distinguishes a HowLongToBeat estimate from the target by source', () => {
+    render(<GameCard game={wishlistGame({ hltbMain: 12, playtimeSource: 'hltb' })} from="wishlist" />);
+    expect(screen.getByText('12h HLTB')).toBeTruthy();
+    expect(screen.getByText(
+      'Meets your $3.00/hr target if you play 8 hours — not the HowLongToBeat estimate (12 hours main).',
+    )).toBeTruthy();
+    expect(screen.queryByText('No duration')).toBeNull();
+  });
+
+  it('distinguishes a manually entered estimate from the target', () => {
+    render(<GameCard game={wishlistGame({ hltbMain: 12, hltbManual: true })} from="wishlist" />);
+    expect(screen.getByText('12h manual')).toBeTruthy();
+    expect(screen.getByText(/manually entered estimate \(12 hours main\)/)).toBeTruthy();
+  });
+
+  it('distinguishes a Steam reviewer median from the target', () => {
+    render(<GameCard game={wishlistGame({
+      steamPlaytimeMedian: 10,
+      steamPlaytimeSampleSize: 40,
+      playtimeSource: 'hltb',
+      isReleased: true,
+    })} from="wishlist" />);
+    expect(screen.getByText("~10h reviewers' median")).toBeTruthy();
+    expect(screen.getByText(/Steam reviewer median \(10 hours\)/)).toBeTruthy();
+  });
+
+  it('D3: an automatic row with no usable median shows its entered story hours as the basis', () => {
+    render(<GameCard game={wishlistGame({
+      hltbMain: 12,
+      hltbManual: true,
+      steamPlaytimeMedian: 30,
+      steamPlaytimeSampleSize: 5,
+      playtimeSource: 'auto',
+      isReleased: true,
+    })} from="wishlist" />);
+    const chip = screen.getByText('12h manual');
+    expect(chip.getAttribute('title')).toBe('Automatic: 12h main story (entered by you)');
+  });
+
+  it('D6: an automatic row with a usable median names the reviewers\' median, not story time', () => {
+    render(<GameCard game={wishlistGame({
+      hltbMain: 12,
+      steamPlaytimeMedian: 30,
+      steamPlaytimeSampleSize: 40,
+      playtimeSource: 'auto',
+      isReleased: true,
+    })} from="wishlist" />);
+    const chip = screen.getByText("~30h reviewers' median");
+    expect(chip.getAttribute('title')).toBe("Automatic: ~30h reviewers' median playtime (from 40 reviews)");
+    expect(screen.getByText(/Steam reviewer median \(30 hours\)/)).toBeTruthy();
+  });
+
+  it('shows the positive-tier target when reviews are unknown and there is no duration', () => {
+    render(<GameCard game={wishlistGame({
+      reviewScore: undefined,
+      valueTargetHours: 12,
+      valueTargetHourlyRate: 2,
+    })} from="wishlist" />);
+    expect(screen.getByText(/Meets your \$2\.00\/hr target if you play 12 hours/)).toBeTruthy();
+    expect(screen.queryByText('No duration')).toBeNull();
+  });
+
+  it('keeps free, missing price, and an invalid target as separate copy', () => {
+    const { unmount } = render(<GameCard game={wishlistGame({
+      currentPrice: 0,
+      valueTargetState: 'free',
+      valueTargetHours: undefined,
+      valueTargetHourlyRate: undefined,
+    })} from="wishlist" />);
+    expect(screen.getByText('Free — no hourly target applies')).toBeTruthy();
+    expect(screen.queryByText(/if you play/)).toBeNull();
+    unmount();
+
+    render(<GameCard game={wishlistGame({
+      currentPrice: undefined,
+      valueTargetState: undefined,
+      valueTargetHours: undefined,
+      valueTargetHourlyRate: undefined,
+    })} from="wishlist" />);
+    expect(screen.getByText('No price data')).toBeTruthy();
+    expect(screen.queryByText(/Meets your|Free —/)).toBeNull();
+  });
+
+  it('does not show the purchase target on an owned game', () => {
+    render(<GameCard game={wishlistGame({
+      isOwned: true,
+      isWishlisted: false,
+      valueTargetState: 'hours',
+      valueTargetHours: 8,
+      valueTargetHourlyRate: 3,
+      hoursToBreakEven: 4,
+    })} from="library" />);
+    expect(screen.queryByText(/Meets your/)).toBeNull();
+    expect(screen.queryByText(/if you play 8 hours/)).toBeNull();
+  });
+});
+
+function game(overrides: Partial<EnrichedGame>): EnrichedGame {
+  return {
+    id: 1,
+    steamAppId: 1,
+    title: 'Priced game',
+    tags: [],
+    genres: [],
+    isCoop: false,
+    isMultiplayer: false,
+    isOwned: false,
+    isWishlisted: true,
+    isWatchlisted: false,
+    playtimeMinutes: 0,
+    dataCompleteness: 'full',
+    source: 'sync',
+    currentPrice: 9.99,
+    ...overrides,
+  } as EnrichedGame;
+}
+
+it('labels a stale price with its age', () => {
+  render(<GameCard game={game({ priceIsStale: true, priceAgeHours: 5 * 24 + 2 })} />);
+  expect(screen.getByText('$9.99')).toBeTruthy();
+  expect(screen.getByText('price from 5 days ago')).toBeTruthy();
+});
+
+it('says the date is unknown when a stale price has no age', () => {
+  render(<GameCard game={game({ priceIsStale: true })} />);
+  expect(screen.getByText('price date unknown')).toBeTruthy();
+});
+
+it('shows a current price with no age label', () => {
+  render(<GameCard game={game({ priceIsStale: false, priceAgeHours: 10 })} />);
+  expect(screen.getByText('$9.99')).toBeTruthy();
+  expect(screen.queryByText(/price from|price date unknown/)).toBeNull();
+});
+
+function rec(kind: PriceRecurrenceKind, extra: Partial<PriceRecurrence> = {}): PriceRecurrence {
+  return { kind, priorEpisodes: 0, lastSeen: null, previousLow: null, trackingSince: '2025-03-14', ...extra };
+}
+
+/** The recurrence line under the price, as text, or null when none renders. */
+function lowLine(container: HTMLElement): string | null {
+  return container.querySelector('[data-recurrence-kind]')?.textContent ?? null;
+}
+
+describe('the price-recurrence line under the price', () => {
+  it('a new low reads "New low" with the previous low', () => {
+    const { container } = render(
+      <GameCard game={game({ isAtHistoricalLow: true, priceRecurrence: rec('new', { previousLow: 12.5 }) })} />,
+    );
+    expect(lowLine(container)).toBe('New low · was $12.50');
+  });
+
+  it('a repeat reads "Back at its low" with the Nth time and the month and year it was last there', () => {
+    const { container } = render(
+      <GameCard
+        game={game({
+          isAtHistoricalLow: true,
+          priceRecurrence: rec('repeat', { priorEpisodes: 2, lastSeen: '2025-11-20', previousLow: 9.99 }),
+        })}
+      />,
+    );
+    expect(lowLine(container)).toBe('Back at its low · 3rd time near this price, last in Nov 2025');
+  });
+
+  it('an unknown history reads "Lowest seen" with the tracking start, never "New low"', () => {
+    const { container } = render(
+      <GameCard game={game({ isAtHistoricalLow: true, priceRecurrence: rec('unknown') })} />,
+    );
+    expect(lowLine(container)).toBe('Lowest seen · tracking since Mar 2025');
+    expect(container.textContent).not.toContain('New low');
+  });
+
+  it('a first recorded price reads "First recorded price", never "New low"', () => {
+    const { container } = render(
+      <GameCard game={game({ isAtHistoricalLow: true, priceRecurrence: rec('first-recorded') })} />,
+    );
+    expect(lowLine(container)).toBe('First recorded price');
+    expect(container.textContent).not.toContain('New low');
+  });
+
+  it('a reduced regular price reads "Regular price reduced"', () => {
+    const { container } = render(<GameCard game={game({ priceRecurrence: rec('regular-reduced') })} />);
+    expect(lowLine(container)).toBe('Regular price reduced');
+  });
+
+  it('kind none shows no sale line', () => {
+    const { container } = render(<GameCard game={game({ isAtHistoricalLow: true, priceRecurrence: rec('none') })} />);
+    expect(lowLine(container)).toBeNull();
+  });
+
+  it('a repeat or an unknown history off the low makes no low claim', () => {
+    for (const kind of ['repeat', 'unknown'] as const) {
+      const { container } = render(<GameCard game={game({ isAtHistoricalLow: false, priceRecurrence: rec(kind) })} />);
+      expect(lowLine(container)).toBeNull();
+      cleanup();
+    }
+  });
+
+  it('no longer shows its own ATL badge on the deals views', () => {
+    const { container } = render(
+      <GameCard game={game({ dealBadge: 'new-atl', atlHitDate: '2026-12-20', isAtHistoricalLow: true })} />,
+    );
+    expect(container.textContent).not.toMatch(/ATL/);
+    expect(lowLine(container)).toBeNull();
+  });
+});

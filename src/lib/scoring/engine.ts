@@ -18,9 +18,16 @@ import type {
 } from './types';
 import { DEFAULT_WEIGHTS, DEFAULT_THRESHOLDS } from './types';
 import { maxDollarsPerHourFor } from './reviewTierLadder';
-import type { PlaytimeSource } from '@/lib/playtimeSource';
+import {
+  STEAM_PLAYTIME_MIN_SAMPLE,
+  normalizePlaytimePreference,
+  type PlaytimePreference,
+  type PlaytimeSource,
+} from '@/lib/playtimeSource';
+import type { PriceRecurrence } from './priceRecurrence';
+import { formatRecurrenceLine } from './recurrenceText';
 
-export type { PlaytimeSource };
+export type { PlaytimeSource, PlaytimePreference };
 
 interface ScoringInput {
   currentPrice: number;
@@ -30,6 +37,11 @@ interface ScoringInput {
   reviewDescription?: string;
   hltbMainHours: number | null;
   personalInterest: number;        // 1-5
+  /**
+   * New low, repeat or not judgeable (priceRecurrence.ts). Supplies the
+   * summary's wording at the low; absent, the summary says nothing about a low.
+   */
+  priceRecurrence?: PriceRecurrence | null;
 }
 
 export interface EffectivePlaytimeInput {
@@ -48,13 +60,16 @@ export interface EffectivePlaytimeInput {
 }
 
 /**
- * Resolve which playtime basis actually drives $/hour for a game, plus the hours
- * it yields. Single source of truth so scoring and the UI can never disagree.
+ * The Value Received baseline resolver (owned games: completion bands, the SQL
+ * tier twin `effectiveHoursExpr`, Up Next/shelf display hours). Buy-side
+ * figures use {@link resolvePurchaseBasis} instead.
  *
  * - An explicit `steam_reviews` choice always uses the median (falling back to
  *   HLTB only if no median exists yet).
- * - The default (`hltb`) prefers HLTB, then falls back to the review median when
- *   HLTB is missing — but only for released games (see `isReleased`).
+ * - Anything else (`hltb`, `auto`, no row) prefers HLTB, then falls back to the
+ *   review median when HLTB is missing — but only for released games (see
+ *   `isReleased`). `auto` is a purchase-side policy; the realized-value
+ *   baseline stays on this order so it matches its SQL twin exactly.
  *
  * Returns `{ source: null, hours: null }` when no usable playtime is available.
  */
@@ -94,6 +109,173 @@ export function getEffectivePlaytimeSource(input: EffectivePlaytimeInput): Playt
   return resolveEffectivePlaytime(input).source;
 }
 
+// ---------------------------------------------------------------------------
+// Purchase basis: the ONE policy behind every buy-side figure (live deal score,
+// stored price_snapshots.deal_score, $/hr on cards and the detail page, alert
+// payloads, deal outcomes' predicted $/hr, the value-target comparison) and the
+// label naming its source. Every consumer calls resolvePurchaseBasis on the
+// same inputs, so a score and its displayed source cannot disagree.
+// ---------------------------------------------------------------------------
+
+export interface PurchaseBasisInput {
+  /** Stored user_games.playtime_source; null = no membership row. */
+  playtimePreference: PlaytimePreference | string | null;
+  hltbMain: number | null;
+  /** games.hltb_manual: labels cached vs entered story hours. */
+  hltbManual: boolean | null;
+  steamPlaytimeMedian: number | null;
+  steamPlaytimeSampleSize: number | null;
+  isReleased: boolean | null;
+}
+
+export interface PurchaseBasis {
+  /** Normalized preference (null → auto, unknown → hltb). */
+  preference: PlaytimePreference;
+  /** What supplied the hours; null = unknown. */
+  source: PlaytimeSource | null;
+  hours: number | null;
+  /** Set only when source is 'hltb'. */
+  storyOrigin: 'cached' | 'manual' | null;
+  /** The source is not the preference's first choice. */
+  fellBack: boolean;
+  /** Reviews behind the median, for the label. Null unless source is 'steam_reviews'. */
+  sampleSize: number | null;
+}
+
+function isUsableMedian(median: number | null, sampleSize: number | null): boolean {
+  return (
+    median !== null &&
+    Number.isFinite(median) &&
+    median > 0 &&
+    sampleSize !== null &&
+    sampleSize >= STEAM_PLAYTIME_MIN_SAMPLE
+  );
+}
+
+function isUsableStory(hltb: number | null): boolean {
+  return hltb !== null && Number.isFinite(hltb) && hltb > 0;
+}
+
+/**
+ * Resolve the purchase basis for a game.
+ *
+ * - `auto`, released or unknown release: a usable median (finite, > 0, sampled
+ *   from at least STEAM_PLAYTIME_MIN_SAMPLE reviews), then usable story hours
+ *   (cached or entered), then unknown.
+ * - `auto`, unreleased (`isReleased === false`): usable story hours, then
+ *   unknown. A pre-launch median is noise.
+ * - `hltb` and `steam_reviews`: exactly {@link resolveEffectivePlaytime}'s
+ *   result, quirks included (a stored 0 story hours stays a zero-hour,
+ *   value-neutral result), so an old row keeps its old score.
+ *
+ * Missing or nonpositive hours are never an estimate under `auto`; with no
+ * usable source the hours are null and the value component is neutral.
+ */
+export function resolvePurchaseBasis(input: PurchaseBasisInput): PurchaseBasis {
+  const preference = normalizePlaytimePreference(input.playtimePreference);
+  const hltb = input.hltbMain ?? null;
+  const median = input.steamPlaytimeMedian ?? null;
+  const sampleSize = input.steamPlaytimeSampleSize ?? null;
+  const storyOrigin: 'cached' | 'manual' = input.hltbManual === true ? 'manual' : 'cached';
+
+  const fromStory = (fellBack: boolean): PurchaseBasis => ({
+    preference, source: 'hltb', hours: hltb, storyOrigin, fellBack, sampleSize: null,
+  });
+  const fromMedian = (fellBack: boolean): PurchaseBasis => ({
+    preference, source: 'steam_reviews', hours: median, storyOrigin: null, fellBack, sampleSize,
+  });
+  const unknown: PurchaseBasis = {
+    preference, source: null, hours: null, storyOrigin: null, fellBack: false, sampleSize: null,
+  };
+
+  if (preference === 'auto') {
+    const released = input.isReleased !== false;
+    if (released && isUsableMedian(median, sampleSize)) return fromMedian(false);
+    if (isUsableStory(hltb)) return fromStory(released);
+    return unknown;
+  }
+
+  // Legacy and explicit preferences: the pre-automatic resolution, verbatim.
+  const legacy = resolveEffectivePlaytime({
+    playtimeSource: preference,
+    hltbMain: hltb,
+    steamPlaytimeMedian: median,
+    isReleased: input.isReleased,
+  });
+  if (legacy.source === 'hltb') return fromStory(preference !== 'hltb');
+  if (legacy.source === 'steam_reviews') return fromMedian(preference !== 'steam_reviews');
+  return unknown;
+}
+
+function formatBasisHours(hours: number): string {
+  return Number.isInteger(hours) ? String(hours) : (Math.round(hours * 10) / 10).toString();
+}
+
+/**
+ * The one label for a purchase basis, used by every display. Reviewer time is
+ * never called "main story", "length" or "to beat". The prefix names the
+ * origin: "Automatic" for the automatic default, "Your choice" for an explicit
+ * selection (playtime_source_chosen_at set), nothing for a legacy row.
+ */
+export function purchaseBasisLabel(
+  basis: PurchaseBasis,
+  chosenAt: string | null | undefined = null,
+): string {
+  let body: string;
+  if (basis.source === 'steam_reviews' && basis.hours !== null) {
+    const reviews = basis.sampleSize !== null ? ` (from ${basis.sampleSize.toLocaleString('en-US')} reviews)` : '';
+    body = `~${formatBasisHours(basis.hours)}h reviewers' median playtime${reviews}`;
+  } else if (basis.source === 'hltb' && basis.hours !== null) {
+    body = basis.storyOrigin === 'manual'
+      ? `${formatBasisHours(basis.hours)}h main story (entered by you)`
+      : `${formatBasisHours(basis.hours)}h main story (HowLongToBeat, cached)`;
+  } else {
+    body = 'No playtime estimate; value scored neutral';
+  }
+  const prefix = chosenAt
+    ? (basis.preference === 'auto' ? 'Automatic, your choice' : 'Your choice')
+    : (basis.preference === 'auto' ? 'Automatic' : null);
+  return prefix ? `${prefix}: ${body}` : body;
+}
+
+export interface PreviewScoreInputs {
+  currentPrice: number;
+  regularPrice: number;
+  historicalLow: number;
+  reviewPercent: number | null;
+  personalInterest: number;
+}
+
+export interface AutomaticBasisPreview {
+  current: PurchaseBasis;
+  automatic: PurchaseBasis;
+  currentScore: DealScore;
+  automaticScore: DealScore;
+}
+
+/**
+ * What switching one row to Automatic would change, from the same pure
+ * calculation every score uses. No write: the opt-in switch is a separate,
+ * explicit selection.
+ */
+export function previewAutomaticBasis(
+  input: PurchaseBasisInput,
+  scoreInputs: PreviewScoreInputs,
+  weights: ScoringWeights = DEFAULT_WEIGHTS as ScoringWeights,
+  thresholds: ScoringThresholds = DEFAULT_THRESHOLDS as ScoringThresholds,
+): AutomaticBasisPreview {
+  const current = resolvePurchaseBasis(input);
+  const automatic = resolvePurchaseBasis({ ...input, playtimePreference: 'auto' });
+  const score = (hours: number | null) =>
+    calculateDealScore({ ...scoreInputs, hltbMainHours: hours }, weights, thresholds);
+  return {
+    current,
+    automatic,
+    currentScore: score(current.hours),
+    automaticScore: score(automatic.hours),
+  };
+}
+
 export function calculateDealScore(
   input: ScoringInput,
   weights: ScoringWeights = DEFAULT_WEIGHTS as ScoringWeights,
@@ -131,7 +313,7 @@ export function calculateDealScore(
     valueScore,
     interestScore,
     rating: getScoreRating(overall),
-    summary: generateSummary(priceScore, reviewScore, valueScore, isAtHistoricalLow, dollarsPerHour),
+    summary: generateSummary(priceScore, reviewScore, valueScore, isAtHistoricalLow, dollarsPerHour, input.priceRecurrence),
     dollarsPerHour,
     currentPrice: input.currentPrice,
     historicalLow: input.historicalLow,
@@ -165,7 +347,7 @@ function calculateValueScore(
   reviewPercent: number | null,
   thresholds: ScoringThresholds
 ): number {
-  if (!hltbHours || hltbHours <= 0) return 50; // Unknown = neutral
+  if (!hltbHours || hltbHours <= 0) return 50; // Unknown = neutral. Never substitute pre-purchase value-target hours.
   if (price <= 0) return 100; // Free game = perfect value
 
   const dollarsPerHour = price / hltbHours;
@@ -202,12 +384,17 @@ function generateSummary(
   reviewScore: number,
   valueScore: number,
   isATL: boolean,
-  dollarsPerHour: number | null
+  dollarsPerHour: number | null,
+  recurrence?: PriceRecurrence | null,
 ): string {
   const parts: string[] = [];
 
-  if (isATL) parts.push('All-time low price');
-  else if (priceScore >= 80) parts.push('Near historical low');
+  if (isATL) {
+    // At the low, the shared classification picks the words ("New low", "Back
+    // at its low", ...). Without one, say nothing about a low.
+    const low = formatRecurrenceLine(recurrence, true);
+    if (low) parts.push(low.label);
+  } else if (priceScore >= 80) parts.push('Near historical low');
   else if (priceScore >= 60) parts.push('Good discount');
 
   if (reviewScore >= 90) parts.push('stellar reviews');

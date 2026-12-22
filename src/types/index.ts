@@ -5,7 +5,10 @@
 // Re-export database schema types for convenience
 export type { InferSelectModel, InferInsertModel } from 'drizzle-orm';
 import type { ValueReceivedTier, ValueReceivedLens, BetPayoff } from '@/lib/scoring/valueReceived';
+import type { ValueTargetState } from '@/lib/scoring/valueTargetCopy';
 import type { CompletionStatus, BacklogState } from '@/lib/backlog/lifecycle';
+import type { PriceRecurrence } from '@/lib/scoring/priceRecurrence';
+import type { PlaytimePreference } from '@/lib/playtimeSource';
 
 export type { CompletionStatus, BacklogState } from '@/lib/backlog/lifecycle';
 
@@ -39,8 +42,13 @@ export interface EnrichedGame {
   steamPlaytimeSampleSize?: number;
   /** Consecutive failed/too-small Steam review samples (detail-view auto-fetch guard). */
   steamPlaytimeMissCount?: number;
-  /** Which playtime basis feeds $/hour scoring for this game. */
-  playtimeSource?: 'hltb' | 'steam_reviews';
+  /**
+   * Stored purchase-basis preference (normalized). A lookup with no membership
+   * row reads as 'auto'. Resolve the actual source with resolvePurchaseBasis.
+   */
+  playtimeSource?: PlaytimePreference;
+  /** ISO time of the user's explicit basis selection; undefined = never chosen. */
+  playtimeSourceChosenAt?: string;
 
   // User relationship
   isOwned: boolean;
@@ -80,12 +88,24 @@ export interface EnrichedGame {
   isAtHistoricalLow?: boolean;
   bestStore?: string;
   storeUrl?: string;
+  /** Hours since the latest price was last seen; undefined when it cannot be computed. */
+  priceAgeHours?: number;
+  /** Latest price is older than STALE_PRICE_HOURS, or its age is unknown (price-age.ts). */
+  priceIsStale?: boolean;
 
   // Computed
   dollarsPerHour?: number;
   dealScore?: number;
   dealRating?: 'excellent' | 'great' | 'good' | 'okay' | 'poor';
   dealSummary?: string;
+  /**
+   * Pre-purchase condition at the current offer: hours of play that meet the
+   * buyer's $/hr target. Not a duration estimate and not realized value
+   * (`hoursToBreakEven`, which divides price paid on a game you own).
+   */
+  valueTargetState?: ValueTargetState;
+  valueTargetHours?: number;
+  valueTargetHourlyRate?: number;
 
   // Value received (owned games) — backward-looking "did I get my money's worth?"
   pricePaid?: number;
@@ -93,6 +113,10 @@ export interface EnrichedGame {
   pricePaidSuggested?: number;
   /** True when an un-dismissed price-paid suggestion exists and no real price is recorded yet. */
   hasPricePaidSuggestion?: boolean;
+  /** YYYY-MM-DD the user bought the game (confirmed). Undefined = unknown. Detail view only. */
+  purchasedAt?: string;
+  /** YYYY-MM-DD the library sync detected the purchase; prefills the date field only. Detail view only. */
+  purchasedAtSuggested?: string;
   valueReceivedTier?: ValueReceivedTier;
   valueReceivedLens?: ValueReceivedLens;
   completionRatio?: number;
@@ -128,6 +152,12 @@ export interface EnrichedGame {
   dealBadge?: 'new-atl' | 'discount' | 'below-avg';
   /** % below 90-day average price (populated for view='heating-up'). */
   belowAvgPercent?: number;
+  /**
+   * Whether the current price is a new low, a repeat of an earlier sale, or not
+   * judgeable (src/lib/scoring/priceRecurrence.ts). Set for the returned page's
+   * games and on the detail response; undefined when the game has no price row.
+   */
+  priceRecurrence?: PriceRecurrence;
 
   // Source tracking — 'sync' (came from Steam library/wishlist sync) or 'lookup'
   // (created on-demand via the search Cmd+K Steam result click)
@@ -156,6 +186,11 @@ export interface GameFilters {
   completionStatus?: CompletionStatus | CompletionStatus[];
   /** When true, exclude finished/closed-out games (beaten/completed/abandoned) — the backlog default. */
   excludeFinished?: boolean;
+  /**
+   * When true, leave out games the user marked Done (user_games.is_ignored) under any
+   * playtime filter. The backlog page always sets it; library and wishlist never do.
+   */
+  hideDone?: boolean;
   maxHours?: number; // Max HLTB main hours
   minHours?: number;
   genres?: string[];

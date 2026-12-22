@@ -59,7 +59,36 @@ Once `dollarsPerHour` and `maxAcceptable` are known, the score is stepped (not l
 | `$/hr ≤ maxAcceptable × 2.0` | 25 |
 | `$/hr > maxAcceptable × 2.0` | 10 |
 
-Edge cases: if HLTB hours are unknown or zero, the score is 50 (neutral). Free games (`price <= 0`) always score 100.
+Edge cases: if the hours are unknown or zero, the score is 50 (neutral). Free games (`price <= 0`) score 100 when hours are known.
+
+### Purchase basis
+
+The hours behind every buy-side $/hour — the live deal score, the stored score the wishlist sorts by, the $/hr on cards and the detail page, alert payloads and Deal Outcomes' predicted $/hr — come from one function, `resolvePurchaseBasis` (`src/lib/scoring/engine.ts`). Each game's membership stores a preference in `user_games.playtime_source`:
+
+| Preference | Order |
+|---|---|
+| **Automatic** (`auto`), released or unknown release | a usable reviewers' median → story hours (cached or entered) → unknown |
+| **Automatic**, not yet released | story hours → unknown (a pre-launch median is noise) |
+| **Story** (`hltb`) | story hours, even 0 → for a released game, the reviewers' median → unknown |
+| **Reviews** (`steam_reviews`) | the reviewers' median → story hours → unknown |
+
+A median is usable when it is positive and drawn from at least 20 reviews; story hours are usable when positive. Under Automatic, anything else is not an estimate: the hours stay unknown and the value score is neutral.
+
+Every game added to a library or wishlist from now on starts on Automatic. Games already tracked keep the preference they had — the old default and a deliberate story choice look the same, so both stay on Story, and their scores do not move. A choice in the detail page's **$/hour basis** control (Automatic · Story · Reviews) is recorded with the time it was made (`playtime_source_chosen_at`); a re-import or sync never changes either value. A game you looked up but have not added is shown on Automatic, the basis adding it would give.
+
+The label always names the source: "~50h reviewers' median playtime (from 120 reviews)", "20h main story (HowLongToBeat, cached)" or "(entered by you)", or "No playtime estimate". It is prefixed "Automatic" for the automatic default and "Your choice" for an explicit selection.
+
+Reviewer time never stands in for story progress. Up Next's "finish soon" bucket, its remaining-hours reason, the shelf's short-game count and the length filters read story hours only.
+
+Unknown or zero hours leave the value score at 50. That gap is not filled with a guess. Separately, a priced game you have not bought shows how long you would need to play for the **current offer** to meet your configured $/hr target for its review tier:
+
+```
+hours = currentPrice / maxDollarsPerHour(review tier)
+```
+
+At $24 with a $3/hr target, that is 8 hours. Unknown reviews use the Positive tier, the same policy as the value score. The line is a condition on you — "meets your target if you play 8 hours" — not a prediction of the game's length, and it is not an input to the deal score. Missing price, a free offer, and a non-positive target are separate states; none of them becomes an hour figure. When a HowLongToBeat or Steam reviewer-median estimate exists, it is named by that source and kept apart from the target.
+
+This is not [value received](/features/value-received/). Value received's break-even divides the price you paid on a game you own. This divides the current offer on a game you have not bought.
 
 ### Interest score
 
@@ -115,7 +144,7 @@ The numeric score maps to five rating labels:
 
 These labels drive the color-coded badges on game cards and the deal detail panel.
 
-A short human-readable summary string is also generated from the raw scores — for example, "All-time low price, stellar reviews, great value ($1.23/hr)". It's built from the same threshold comparisons, so it stays consistent with the badge.
+A short human-readable summary string is also generated from the raw scores — for example, "Back at its low, stellar reviews, great value ($1.23/hr)". It's built from the same threshold comparisons, so it stays consistent with the badge. At the historical low, the price phrase is the short form of the game's price-recurrence line (below): "New low", "Back at its low", "First recorded price", "Regular price reduced" or "Lowest seen". When a game has no classification, or its kind is `none`, the summary says nothing about a low.
 
 ## Customizing weights and thresholds
 
@@ -133,8 +162,57 @@ Once you record a **post-play enjoyment rating** (`user_games.enjoyment_rating`,
 
 The verdict is purely additive: the existing `tier`/`lens`/`summary` fields are unchanged, so an unrated game scores exactly as before (`verdict: null`). A separate **bet → payoff** signal (`computeBetPayoff`) compares pre-purchase `personalInterest` against the post-play rating — but only when both were explicitly set — to surface whether the bet paid off ("exceeded / met / fell short"). The opt-in *Worth it?* triage view (`/triage?view=value`) lists owned, played, unrated games for backfill; settled (rated) games drop out of it.
 
+## New low or repeat: price recurrence
+
+The deal score says how good a price is. A separate rule says whether that price is **new**: a game's current price is classified against its own USD price history, so every surface makes the same claim about it. The rule is pure and lives in `src/lib/scoring/priceRecurrence.ts`; `getPriceRecurrence(gameIds, asOf)` in `src/lib/db/queries.ts` reads its inputs for many games in one query and takes the current price from the shared latest-price row, the one cards show. Game list pages and the game detail response carry the result as `priceRecurrence`.
+
+**The day series.** Prices are compared in whole cents, one best price per day:
+
+- A history-backfill row is a store's price change, so it carries forward until that store's next row.
+- A live row (a price check: `observed_at` set, or created on its own snapshot day) counts on its own day only, and ends every other store's carried price from that day on, including backfill prices recorded on the live day itself.
+- A temporary free row (price 0 with a regular price above 0, a giveaway) never enters the record.
+
+**The current episode** is the trailing run of days within 2 percent of the current price on both sides. Two runs are one episode when fewer than 14 higher-price days separate them. A lower day breaks the episode and stays in the comparison history. The current episode is left out of the history it is compared with.
+
+**The verdict**, checked in this order:
+
+| Kind | When |
+|------|------|
+| `unknown` | The history cannot be trusted: its reach falls short of launch, it has fewer snapshots than the `min_snapshots_for_atl_alert` floor (default 3), or, without a full backfill, it has a gap of more than 14 days with no row. |
+| `none` | The current price is free, or not on sale with the regular price unchanged. |
+| `regular-reduced` | Not on sale, and the regular price is below the store's earlier regular price. |
+| `first-recorded` | No day before the current episode. Never `new`: there is nothing to beat. |
+| `new` | The current price is strictly below `previousLow`, the lowest day before the current episode. |
+| `repeat` | Otherwise. `priorEpisodes` counts the earlier episodes (this is time `priorEpisodes + 1`) and `lastSeen` is the last day of the latest one. |
+
+A backfill stamp alone does not waive continuity: it also records give-ups and empty pulls. The waiver requires a stamp, zero consecutive misses, and usable USD backfill rows that reach a known launch under the history-reach rule. Otherwise the gap check still applies.
+
+Every result also carries `trackingSince`, the earliest usable price day. Any doubt about the history gives `unknown` or `first-recorded`, never `new`.
+
+The Deals page's *New ATLs* view uses the same test for "no earlier price at or under this one" (`noEarlierRowAtOrUnderSql`), with the same usable rows, so the view and the `new` verdict agree.
+
+### Where the verdict shows
+
+Every surface that claims a low reads this one classification and words it the same way (`src/lib/scoring/recurrenceText.ts`):
+
+| Kind | Line |
+|------|------|
+| `new` | New low · was $X.XX (the previous lowest price) |
+| `repeat` | Back at its low · Nth time near this price, last in Mon YYYY (N is `priorEpisodes + 1`) |
+| `first-recorded` | First recorded price |
+| `regular-reduced` | Regular price reduced |
+| `unknown` | Lowest seen · tracking since Mon YYYY |
+| `none` | No line |
+
+`unknown` and `first-recorded` never read "New low". The `repeat` and `unknown` wordings assert that the price is at its low, so they show only where the game's snapshot is flagged at its historical low; the other kinds describe the current price on their own and always show.
+
+- **Game cards** carry the line under the price, in place of the old "New ATL" and "Hit ATL" badges.
+- **The game detail page** carries it under the price in the Pricing block, in place of "Currently at ATL!".
+- **The deal summary** (above) uses the short form.
+- **Alerts**: the immediate new-low alert fires only for `new` and carries "New low · was $X.XX". The once-daily digest is headed "Today's low prices (N games)" and lists new lows first, then repeats, then games whose history is too short to judge. See [Discord alerts](/features/alerts/).
+
 ## Implementation note
 
 The value score branching is a flat conditional chain, not a recursive tree. The Mermaid flowchart described in the plan would be misleading — there's no looping or backtracking. The path is: check if hours are known → compute $/hr → look up the review-tier threshold → compare against the five stepped bands → return the score.
 
-All scoring logic lives in `src/lib/scoring/engine.ts`. The types and defaults are in `src/lib/scoring/types.ts`.
+Deal scores live in `src/lib/scoring/engine.ts`. The pre-purchase hours condition lives in `src/lib/scoring/valueTargetHours.ts` and is not an input to that score. The types and defaults are in `src/lib/scoring/types.ts`.

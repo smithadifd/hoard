@@ -6,16 +6,30 @@
  * Designed to run after price sync completes.
  *
  * Notification tiers:
- * - Individual alerts: free games, threshold hits, genuinely new ATLs
- * - Digest: games still sitting at their known ATL (reduces noise)
+ * - Individual alerts: free games, threshold hits, and new lows. Only the shared
+ *   price-recurrence classification (getPriceRecurrence for the run's date) may
+ *   call a price a new low.
+ * - Daily digest, "Today's low prices (N games)": games at their low, grouped as
+ *   new lows, repeats, then history too short to judge (reduces noise)
  */
 
 import { getEffectiveConfig } from '../config';
 import { getDiscordClient } from '../discord/client';
+import { purchaseBasisLabel, resolvePurchaseBasis } from '../scoring/engine';
 import { assessHistoryReach, isHistoryShort } from './history-reach';
 import { milestones } from '../onboarding/milestones';
-import { emitNotification } from '../notifications/dispatch';
+import { emitNotification, type DispatchResult } from '../notifications/dispatch';
 import type { NotificationPayload } from '../notifications/types';
+import type { PriceRecurrence } from '../scoring/priceRecurrence';
+import {
+  formatRecurrenceLine,
+  lowDigestDetail,
+  lowDigestGroup,
+  lowDigestHeading,
+  orderLowDigest,
+  recurrenceLineText,
+  type LowDigestGroup,
+} from '../scoring/recurrenceText';
 import {
   getActivePriceAlerts,
   updateAlertLastNotified,
@@ -26,19 +40,16 @@ import {
   createSyncLog,
   completeSyncLog,
   getFirstUserId,
+  getPriceRecurrence,
 } from '../db/queries';
 import type { ActiveAlertRow, AutoAlertCandidate } from '../db/queries';
 import type { SyncResult, ProgressCallback } from './types';
 
-/** True if the ATL is genuinely new (lower than previously known). */
-export function isNewAtl(prevHistoricalLow: number | null | undefined, currentHistoricalLow: number | null): boolean {
-  // No previous snapshot = no baseline; we can't claim this is "new" yet
-  if (prevHistoricalLow == null) return false;
-  // Current ATL is lower than what we previously knew = genuine new record
-  if (currentHistoricalLow != null && currentHistoricalLow < prevHistoricalLow) return true;
-  // Same or higher = still at previously known ATL
-  return false;
-}
+/**
+ * An alert row with its price-recurrence classification for the run's date.
+ * Null or absent means no classification: never a new low.
+ */
+export type WithRecurrence<T> = T & { priceRecurrence?: PriceRecurrence | null };
 
 /**
  * Parse a timestamp that may be either ISO-8601 (`...Z`, from `toISOString()`) or
@@ -57,8 +68,8 @@ function parseTimestampMs(ts: string | null | undefined): number {
  * notification happened at or after that snapshot was recorded. Snapshots are deduped
  * to one row per (game, store, day), so a second same-day price-check run re-evaluates
  * the *same* latest snapshot. Without this guard, a genuine-new-ATL run earlier in the
- * day re-fires on the next run because `isNewAtl` still sees the (unchanged) previous-day
- * baseline. This lets the new-ATL throttle bypass fire once per snapshot, not once per run.
+ * day re-fires on the next run because the classification still reads that price as new.
+ * This lets the new-low throttle bypass fire once per snapshot, not once per run.
  */
 export function alreadyNotifiedForSnapshot(
   lastNotifiedAt: string | null | undefined,
@@ -68,6 +79,32 @@ export function alreadyNotifiedForSnapshot(
   const snapshot = parseTimestampMs(latestSnapshotAt);
   if (Number.isNaN(notified) || Number.isNaN(snapshot)) return false;
   return notified >= snapshot;
+}
+
+/**
+ * Already notified for this observed low, not for the whole day.
+ *
+ * A current price strictly below the low last announced is a new observation,
+ * even on the same date. The same price, or a higher one, must not re-fire.
+ * With no recorded notified price, fall back to snapshot-identity dedup so a
+ * repeated identical snapshot still fires once.
+ */
+export function alreadyNotifiedForObservedLow(
+  lastNotifiedAt: string | null | undefined,
+  latestSnapshotAt: string | null | undefined,
+  currentPrice: number | null | undefined,
+  notifiedPrice: number | null | undefined,
+): boolean {
+  if (notifiedPrice != null && currentPrice != null && currentPrice < notifiedPrice) {
+    return false;
+  }
+  if (notifiedPrice != null && currentPrice != null && currentPrice > notifiedPrice) {
+    return true;
+  }
+  if (notifiedPrice != null && currentPrice != null && currentPrice === notifiedPrice) {
+    return true;
+  }
+  return alreadyNotifiedForSnapshot(lastNotifiedAt, latestSnapshotAt);
 }
 
 const LAST_DIGEST_DATE_KEY = 'last_atl_digest_date';
@@ -80,24 +117,50 @@ export function localDateKey(now: Date): string {
   return `${y}-${m}-${d}`;
 }
 
+/** Local YYYY-MM-DD for the calendar day before `now` (server timezone). */
+export function previousLocalDateKey(now: Date): string {
+  const prev = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  return localDateKey(prev);
+}
+
+/**
+ * The digest occurrence this run belongs to.
+ * On or after `digestHour`, today's local date; before it, yesterday's.
+ * A digest hour later than the last price-check run is covered by the next run
+ * instead of being skipped.
+ */
+export function digestOccurrenceKey(
+  currentHour: number,
+  digestHour: number,
+  currentDateKey: string,
+  previousDateKey: string,
+): string {
+  return currentHour >= digestHour ? currentDateKey : previousDateKey;
+}
+
 /**
  * Decide whether this run should send the once-daily "still at ATL" digest.
  *
- * Price checks run every 12h so a genuine new ATL still pings immediately (those go
- * out as individual alerts, never throttled here). The *reminder* digest, however,
- * should land once per day so the list is complete and stable instead of two
- * alternating half-lists. We send on the first run on/after `digestHour` (server-local,
- * matching quiet hours) each day, deduped by `lastDigestDate` so an off-cycle run later
- * the same day doesn't re-send. Pure — the caller supplies the current hour and date
- * key, so this stays free of `new Date()` and easy to test.
+ * Price checks run twice a day, so a digest hour later than the last run's local
+ * hour is never seen as `currentHour >= digestHour`. The occurrence key is today's
+ * local date when `currentHour >= digestHour`, otherwise yesterday's. Send only
+ * when that key is strictly newer than the recorded `lastDigestDate` (ISO date
+ * keys compare as strings). A later digest hour must not replay an older
+ * occurrence or move the stored date backwards. A missing record still sends.
+ * The caller stores the occurrence key (not always today's) after a send, so the
+ * next run does not repeat it and a later hour is not skipped. Pure — the caller
+ * supplies the hour and both date keys.
  */
 export function shouldSendDigest(
   currentHour: number,
   currentDateKey: string,
   digestHour: number,
   lastDigestDate: string | null | undefined,
+  previousDateKey: string,
 ): boolean {
-  return currentHour >= digestHour && lastDigestDate !== currentDateKey;
+  const occurrence = digestOccurrenceKey(currentHour, digestHour, currentDateKey, previousDateKey);
+  if (lastDigestDate == null || lastDigestDate === '') return true;
+  return occurrence > lastDigestDate;
 }
 
 export interface DigestGame {
@@ -108,6 +171,10 @@ export interface DigestGame {
   discountPercent: number;
   store: string;
   storeUrl: string;
+  /** Daily digest group: new lows, repeats, then history too short to judge. */
+  group?: LowDigestGroup;
+  /** The line after the price ("New low · was $X.XX", "2nd time near this price, last in Nov 2025", ...). */
+  detail?: string;
 }
 
 /**
@@ -145,9 +212,10 @@ export interface PendingNotification {
  * stored history does not reach its launch. Returns null when the history is
  * long enough (or the launch is unknown — nothing to judge against).
  */
-function shortHistoryEntry(row: ActiveAlertRow | AutoAlertCandidate): ShortHistoryGame | null {
+function shortHistoryEntry(row: WithRecurrence<ActiveAlertRow | AutoAlertCandidate>): ShortHistoryGame | null {
   const reach = assessHistoryReach(row);
   if (!isHistoryShort(reach)) return null;
+  const historySince = reach.earliestSnapshotDate ?? 'never';
   return {
     gameId: row.gameId,
     title: row.title,
@@ -157,17 +225,51 @@ function shortHistoryEntry(row: ActiveAlertRow | AutoAlertCandidate): ShortHisto
     store: row.store,
     // Same fallback buildAlertPayload uses for the deal embeds.
     storeUrl: row.storeUrl ?? `https://store.steampowered.com/app/${row.steamAppId}`,
-    historySince: reach.earliestSnapshotDate ?? 'never',
+    historySince,
     launchLabel: reach.launchLabel ?? 'unknown',
     shortfallDays: reach.shortfallDays ?? 0,
+    // A history short of launch is never judged: always the last digest group.
+    group: 'too-short',
+    detail: lowDigestDetail('too-short', row.priceRecurrence, reach.earliestSnapshotDate),
   };
 }
 
-function buildAlertPayload(alert: ActiveAlertRow | AutoAlertCandidate, dealScore?: number) {
+/**
+ * A digest entry for a game at its low, grouped by the shared classification.
+ * Null for `none` and `regular-reduced`, which are not a sale low.
+ */
+function digestEntry(row: WithRecurrence<ActiveAlertRow | AutoAlertCandidate>, storeUrl: string): DigestGame | null {
+  const group = lowDigestGroup(row.priceRecurrence);
+  if (!group) return null;
+  return {
+    gameId: row.gameId,
+    title: row.title,
+    currentPrice: row.currentPrice,
+    regularPrice: row.regularPrice,
+    discountPercent: row.discountPercent,
+    store: row.store,
+    storeUrl,
+    group,
+    detail: lowDigestDetail(group, row.priceRecurrence, row.earliestSnapshotDate),
+  };
+}
+
+function buildAlertPayload(alert: WithRecurrence<ActiveAlertRow | AutoAlertCandidate>, dealScore?: number) {
   const steamAppId = alert.steamAppId;
+  // Same purchase basis as the deal score, so the $/hr and its source agree.
+  const basis = resolvePurchaseBasis({
+    playtimePreference: alert.playtimeSource,
+    hltbMain: alert.hltbMain,
+    hltbManual: alert.hltbManual,
+    steamPlaytimeMedian: alert.steamPlaytimeMedian,
+    steamPlaytimeSampleSize: alert.steamPlaytimeSampleSize,
+    isReleased: alert.isReleased,
+  });
   let dollarsPerHour: number | undefined;
-  if (alert.hltbMain && alert.hltbMain > 0) {
-    dollarsPerHour = alert.currentPrice / alert.hltbMain;
+  let dollarsPerHourBasis: string | undefined;
+  if (basis.hours !== null && basis.hours > 0) {
+    dollarsPerHour = alert.currentPrice / basis.hours;
+    dollarsPerHourBasis = purchaseBasisLabel(basis);
   }
 
   return {
@@ -180,8 +282,12 @@ function buildAlertPayload(alert: ActiveAlertRow | AutoAlertCandidate, dealScore
     store: alert.store,
     storeUrl: ('storeUrl' in alert ? alert.storeUrl : null) ?? `https://store.steampowered.com/app/${steamAppId}`,
     dollarsPerHour,
+    dollarsPerHourBasis,
     reviewDescription: alert.reviewDescription ?? undefined,
     dealScore,
+    recurrence: alert.priceRecurrence ?? null,
+    // Auto candidates are read at their low; an explicit alert carries the flag.
+    atLow: 'isHistoricalLow' in alert ? alert.isHistoricalLow : true,
   };
 }
 
@@ -192,9 +298,12 @@ function mapDealToInApp(payload: DealPayload, gameId: number): NotificationPaylo
   const isFree = payload.currentPrice === 0;
   const priceStr = `$${payload.currentPrice.toFixed(2)}`;
   const discountStr = payload.discountPercent > 0 ? ` (-${payload.discountPercent}%)` : '';
+  // The shared line ("New low · was $X.XX", "Back at its low · ...") leads the body.
+  const lowLine = isFree ? null : recurrenceLineText(formatRecurrenceLine(payload.recurrence, payload.atLow ?? false));
+  const priceBody = `${priceStr} on ${payload.store}${discountStr}`;
   return {
     title: isFree ? `${payload.title} is now free` : `${payload.title} — ${priceStr}`,
-    body: isFree ? `Free on ${payload.store}` : `${priceStr} on ${payload.store}${discountStr}`,
+    body: isFree ? `Free on ${payload.store}` : lowLine ? `${lowLine} — ${priceBody}` : priceBody,
     // Deep-link to the game detail page (price history, value, and store links live there)
     // rather than straight to the store; the store URL stays in metadata.
     link: `/games/${gameId}`,
@@ -210,20 +319,15 @@ function mapDealToInApp(payload: DealPayload, gameId: number): NotificationPaylo
 }
 
 /**
- * Collapse a batch of ATL games into a single summary notification (not one per game).
- * `kind` selects the framing: 'new' for a sale-day burst of games that just hit a new low,
- * 'still' for the once-daily roundup of games sitting at a previously-known low. Both share
- * the same metadata shape so the in-app digest modal renders either identically.
+ * Collapse a batch of games into a single summary notification (not one per game).
+ * The bell's digest modal opens `metadata.games` under the notification's own title,
+ * grouped by each game's `group` with its `detail` line.
  */
-function buildDigestInApp(digestGames: DigestGame[], kind: 'new' | 'still'): NotificationPayload {
+function buildDigestPayload(title: string, digestGames: DigestGame[]): NotificationPayload {
   const count = digestGames.length;
   const names = digestGames.slice(0, 3).map((g) => g.title);
   const remainder = count - names.length;
   const list = remainder > 0 ? `${names.join(', ')} and ${remainder} more` : names.join(', ');
-  const title =
-    kind === 'new'
-      ? `${count} game${count === 1 ? '' : 's'} just hit all-time low${count === 1 ? '' : 's'}`
-      : `${count} game${count === 1 ? '' : 's'} still at all-time low`;
   return {
     title,
     body: list,
@@ -237,42 +341,26 @@ function buildDigestInApp(digestGames: DigestGame[], kind: 'new' | 'still'): Not
         discountPercent: g.discountPercent,
         store: g.store,
         storeUrl: g.storeUrl,
+        group: g.group ?? null,
+        detail: g.detail ?? null,
       })),
     },
   };
 }
 
+/** A sale-day burst of immediate new lows, condensed into one notification. */
+export function buildBurstInApp(burstGames: DigestGame[]): NotificationPayload {
+  const count = burstGames.length;
+  return buildDigestPayload(`${count} new low${count === 1 ? '' : 's'}`, burstGames);
+}
+
 /**
- * One in-app notice for the games whose low the stored history cannot back. Deliberately
- * NOT the ATL digest shape: the bell's digest modal keys on `metadata.games` and titles
- * itself "at all-time low", which is the very claim this notice withholds.
+ * The once-daily digest: "Today's low prices (N games)", new lows first, then
+ * repeats, then games whose history is too short to judge.
  */
-export function buildShortHistoryInApp(games: ShortHistoryGame[]): NotificationPayload {
-  const count = games.length;
-  const describe = (g: ShortHistoryGame) => `${g.title} (history since ${g.historySince}, launched ${g.launchLabel})`;
-  const named = games.slice(0, 3).map(describe);
-  const remainder = count - named.length;
-  const body = remainder > 0 ? `${named.join('; ')}; and ${remainder} more` : named.join('; ');
-  return {
-    title: `${count} game${count === 1 ? '' : 's'} at a low price — history too short to trust`,
-    body,
-    link: '/wishlist',
-    metadata: {
-      kind: 'short-history',
-      count,
-      shortHistoryGames: games.map((g) => ({
-        gameId: g.gameId,
-        title: g.title,
-        currentPrice: g.currentPrice,
-        discountPercent: g.discountPercent,
-        store: g.store,
-        storeUrl: g.storeUrl,
-        historySince: g.historySince,
-        launchLabel: g.launchLabel,
-        shortfallDays: g.shortfallDays,
-      })),
-    },
-  };
+export function buildDailyDigestInApp(games: DigestGame[]): NotificationPayload {
+  const ordered = orderLowDigest(games);
+  return buildDigestPayload(lowDigestHeading(ordered.length), ordered);
 }
 
 /** Aggregate result of evaluating one pass (explicit alerts or auto candidates). */
@@ -294,7 +382,7 @@ export interface AlertEvaluationResult {
  * callers dispatch `onSent()` after a notification is actually delivered.
  */
 export function evaluateExplicitAlerts(
-  activeAlerts: ActiveAlertRow[],
+  activeAlerts: WithRecurrence<ActiveAlertRow>[],
   minSnapshots: number,
   now: Date,
   alertThrottleHours: number,
@@ -331,13 +419,22 @@ export function evaluateExplicitAlerts(
         : null;
     if (shortEntry) shortHistory++;
     const atlTriggered = !!alert.notifyOnAllTimeLow && !!alert.isHistoricalLow && !atlGated && !shortEntry;
-    // A new ATL only counts as "new" once per snapshot. The daily-deduped snapshot
-    // doesn't advance on a second same-day run, so without this guard isNewAtl would
-    // keep seeing the previous-day baseline and re-fire the same alert every run.
+    // Only the shared classification's `new` is a new low: a repeat, an unknown,
+    // a first-recorded or a regular-reduced price never fires the immediate alert.
+    // A new low counts once per observed low. A later same-day row cheaper than
+    // the low already announced is a new observation; the same price or a higher
+    // one is not, even though its created_at is newer than lastNotifiedAt.
+    // A repeated identical snapshot still dedups on created_at when no notified
+    // price is recorded.
     const isNew =
       atlTriggered &&
-      isNewAtl(alert.prevHistoricalLowPrice, alert.historicalLowPrice) &&
-      !alreadyNotifiedForSnapshot(alert.lastNotifiedAt, alert.latestSnapshotAt);
+      alert.priceRecurrence?.kind === 'new' &&
+      !alreadyNotifiedForObservedLow(
+        alert.lastNotifiedAt,
+        alert.latestSnapshotAt,
+        alert.currentPrice,
+        alert.notifiedLowPrice,
+      );
 
     const shouldNotify = isFree || triggeredByThreshold || atlTriggered;
     if (!shouldNotify) {
@@ -376,26 +473,20 @@ export function evaluateExplicitAlerts(
         // Free and explicit-threshold hits stay individual even in a burst; only a generic
         // new ATL is foldable into the sale digest.
         individualKind: isFree || triggeredByThreshold ? 'priority' : 'new-atl',
-        onSent: () => updateAlertLastNotified(alert.id),
+        onSent: () => updateAlertLastNotified(alert.id, alert.currentPrice),
       });
     } else if (alert.discountPercent > 0) {
-      // Still-at-ATL with a real discount — goes to the once-daily digest. Frequency is
-      // controlled by the daily digest gate, not the 24h throttle, so every still-at-ATL
-      // game appears in each day's complete list. Skip entirely on non-digest runs.
+      // At its low with a real discount — goes to the once-daily digest, grouped by the
+      // classification. Frequency is controlled by the daily digest gate, not the 24h
+      // throttle, so every game at its low appears in each day's complete list. Skip
+      // entirely on non-digest runs.
       if (!digestSend) continue;
-      const payload = buildAlertPayload(alert);
+      const digestGame = digestEntry(alert, buildAlertPayload(alert).storeUrl);
+      if (!digestGame) continue;
       pending.push({
         type: 'digest',
         gameId: alert.gameId,
-        digestGame: {
-          gameId: alert.gameId,
-          title: alert.title,
-          currentPrice: alert.currentPrice,
-          regularPrice: alert.regularPrice,
-          discountPercent: alert.discountPercent,
-          store: alert.store,
-          storeUrl: payload.storeUrl,
-        },
+        digestGame,
         onSent: () => updateAlertLastNotified(alert.id),
       });
     }
@@ -413,7 +504,7 @@ export function evaluateExplicitAlerts(
  * last-notified timestamp. Pure with respect to its inputs — no DB writes.
  */
 export function evaluateAutoAlertCandidates(
-  candidates: AutoAlertCandidate[],
+  candidates: WithRecurrence<AutoAlertCandidate>[],
   minSnapshots: number,
   now: Date,
   alertThrottleHours: number,
@@ -452,11 +543,17 @@ export function evaluateAutoAlertCandidates(
         continue;
       }
     }
-    // See the explicit-alert path: gate the new-ATL bypass to once per snapshot so a
-    // second same-day run doesn't re-fire against the unchanged daily snapshot.
+    // See the explicit-alert path: only the classification's `new` is a new low,
+    // and a lower same-day price is a new observation; the same price or a higher
+    // one must not re-fire.
     const isNew =
-      isNewAtl(candidate.prevHistoricalLowPrice, candidate.historicalLowPrice) &&
-      !alreadyNotifiedForSnapshot(candidate.lastAutoAlertAt, candidate.latestSnapshotAt);
+      candidate.priceRecurrence?.kind === 'new' &&
+      !alreadyNotifiedForObservedLow(
+        candidate.lastAutoAlertAt,
+        candidate.latestSnapshotAt,
+        candidate.currentPrice,
+        candidate.notifiedLowPrice,
+      );
 
     if (isFree || isNew) {
       // Throttle: skip if recently notified. A genuine new ATL bypasses — a
@@ -477,24 +574,17 @@ export function evaluateAutoAlertCandidates(
         alertPayload: buildAlertPayload(candidate, candidate.dealScore),
         // Auto alerts only ever fire free or new-ATL; free is high-signal and stays individual.
         individualKind: isFree ? 'priority' : 'new-atl',
-        onSent: () => updateAutoAlertLastNotified(candidate.gameId, effectiveUserId),
+        onSent: () => updateAutoAlertLastNotified(candidate.gameId, effectiveUserId, candidate.currentPrice),
       });
     } else if (candidate.discountPercent > 0) {
-      // Still-at-ATL with a discount — once-daily digest, gated like the explicit path.
+      // At its low with a discount — once-daily digest, gated like the explicit path.
       if (!digestSend) continue;
-      const payload = buildAlertPayload(candidate, candidate.dealScore);
+      const digestGame = digestEntry(candidate, buildAlertPayload(candidate, candidate.dealScore).storeUrl);
+      if (!digestGame) continue;
       pending.push({
         type: 'digest',
         gameId: candidate.gameId,
-        digestGame: {
-          gameId: candidate.gameId,
-          title: candidate.title,
-          currentPrice: candidate.currentPrice,
-          regularPrice: candidate.regularPrice,
-          discountPercent: candidate.discountPercent,
-          store: candidate.store,
-          storeUrl: payload.storeUrl,
-        },
+        digestGame,
         onSent: () => updateAutoAlertLastNotified(candidate.gameId, effectiveUserId),
       });
     }
@@ -504,25 +594,57 @@ export function evaluateAutoAlertCandidates(
   return { notifications: pending, throttled, insufficientHistory, shortHistory };
 }
 
+/**
+ * Log each channel whose attempted delivery failed for a burst, digest, or
+ * short-history send. A channel switched off in preferences, or Discord paused
+ * by quiet hours, is suppressed — not a failure. SyncResult has no details
+ * field, so this log is the per-channel record. onSent stays either-channel:
+ * retrying a Discord miss would duplicate the in-app row.
+ */
+function warnUndeliveredChannels(delivery: DispatchResult, gameCount: number): void {
+  if (delivery.inAppStatus === 'failed') {
+    console.warn(`[AlertCheck] in-app channel failed for ${gameCount} games`);
+  }
+  if (delivery.discordStatus === 'failed') {
+    console.warn(`[AlertCheck] discord channel failed for ${gameCount} games`);
+  }
+}
+
 export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: string): Promise<SyncResult> {
   const syncLogId = createSyncLog('alert_check');
 
   try {
     const config = getEffectiveConfig();
     const effectiveUserId = userId ?? getFirstUserId();
-    const activeAlerts = getActivePriceAlerts(effectiveUserId);
-    const discord = getDiscordClient();
     const now = new Date();
+    // Readers leave out any game whose latest price is stale at `now`.
+    // New low vs repeat comes from the one shared classification, for the run's date.
+    const asOf = now.toISOString().slice(0, 10);
+    const withRecurrence = <T extends { gameId: number }>(rows: T[]): WithRecurrence<T>[] => {
+      const recurrence = getPriceRecurrence(rows.map((r) => r.gameId), asOf);
+      return rows.map((r) => ({ ...r, priceRecurrence: recurrence.get(r.gameId) ?? null }));
+    };
+    const activeAlerts = withRecurrence(getActivePriceAlerts(effectiveUserId, now));
+    const discord = getDiscordClient();
 
     // The still-at-ATL digest is a once-daily reminder, decoupled from the 12h price-check
     // cadence. On non-digest runs we still queue individual (new-ATL/threshold/free) alerts,
     // but skip gathering digest entries entirely so we don't half-send or churn the throttle.
+    // A digest hour later than the last run is yesterday's occurrence on the next run.
     const digestDateKey = localDateKey(now);
+    const previousDigestDateKey = previousLocalDateKey(now);
+    const digestOccurrence = digestOccurrenceKey(
+      now.getHours(),
+      config.atlDigestHour,
+      digestDateKey,
+      previousDigestDateKey,
+    );
     const digestSend = shouldSendDigest(
       now.getHours(),
       digestDateKey,
       config.atlDigestHour,
       getSetting(LAST_DIGEST_DATE_KEY),
+      previousDigestDateKey,
     );
 
     // Minimum snapshots required before any ATL alert fires for a game.
@@ -553,7 +675,7 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
     const autoAtlEnabled = getSetting('auto_atl_deal_alerts') !== 'false';
     if (autoAtlEnabled) {
       const minScore = 55;
-      const candidates = getAutoAlertCandidates(effectiveUserId, minScore);
+      const candidates = withRecurrence(getAutoAlertCandidates(effectiveUserId, minScore, now));
       console.log(`[AlertCheck] ${candidates.length} auto ATL deal candidates`);
 
       const autoResult = evaluateAutoAlertCandidates(
@@ -630,9 +752,11 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
           discountPercent: p.discountPercent,
           store: p.store,
           storeUrl: p.storeUrl,
+          group: 'new',
+          detail: lowDigestDetail('new', p.recurrence),
         };
       });
-      const { inAppDelivered, discordDelivered } = await emitNotification({
+      const delivery = await emitNotification({
         // Route under 'deal-individual', not 'deal-digest': these are individual new-ATL deals
         // condensed only for *presentation*. They must honor the user's individual-deal channel
         // toggle, so disabling the (lower-signal) still-at-ATL digest never silences a sale's new
@@ -640,10 +764,11 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
         // changes — the digest rendering (modal + embed via metadata.games) is unaffected.
         category: 'deal-individual',
         userId: effectiveUserId,
-        inApp: buildDigestInApp(burstGames, 'new'),
+        inApp: buildBurstInApp(burstGames),
         discord: () => discord.sendAtlDigest(burstGames, 'new'),
       });
-      if (inAppDelivered || discordDelivered) {
+      warnUndeliveredChannels(delivery, burstGames.length);
+      if (delivery.inAppDelivered || delivery.discordDelivered) {
         for (const item of newAtlAlerts) item.onSent();
         notifiedCount += newAtlAlerts.length;
         if (!firstDealFiredThisRun) {
@@ -654,50 +779,38 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
       }
     }
 
-    // Send digest — one fan-out for the whole batch (one Discord embed, one in-app summary)
+    // Daily digest — "Today's low prices (N games)": one fan-out for the whole batch (Discord
+    // messages plus one in-app summary). New lows first, then repeats, then games whose
+    // history is too short to judge (including those whose stored span falls short of launch).
     let dailyDigestSent = false;
-    if (digestAlerts.length > 0) {
-      const digestGames = digestAlerts.map((d) => d.digestGame!);
-      const { inAppDelivered, discordDelivered } = await emitNotification({
+    const dailyAlerts = [...digestAlerts, ...shortHistoryAlerts];
+    if (dailyAlerts.length > 0) {
+      const dailyGames = orderLowDigest(
+        dailyAlerts.map((d) => (d.type === 'short-history' ? d.shortHistoryGame! : d.digestGame!)),
+      );
+      const delivery = await emitNotification({
         category: 'deal-digest',
         userId: effectiveUserId,
-        inApp: buildDigestInApp(digestGames, 'still'),
-        discord: () => discord.sendAtlDigest(digestGames, 'still'),
+        inApp: buildDailyDigestInApp(dailyGames),
+        discord: () => discord.sendAtlDigest(dailyGames, 'daily'),
       });
-      if (inAppDelivered || discordDelivered) {
-        for (const item of digestAlerts) {
+      warnUndeliveredChannels(delivery, dailyGames.length);
+      if (delivery.inAppDelivered || delivery.discordDelivered) {
+        for (const item of dailyAlerts) {
           item.onSent();
         }
         dailyDigestSent = true;
-        notifiedCount += digestAlerts.length;
-        console.log(`[AlertCheck] Digest sent: ${digestAlerts.length} still-at-ATL games`);
+        notifiedCount += dailyAlerts.length;
+        console.log(
+          `[AlertCheck] Daily digest sent: ${dailyGames.length} games (${shortHistoryAlerts.length} short of launch)`,
+        );
       }
     }
 
-    // Short-history notice — games at the provider's low whose stored history starts too
-    // long after launch to back an ATL claim. Same once-daily cadence and channel routing as
-    // the roundup (deal-digest), framed as "history too short" instead of "at all-time low".
-    if (shortHistoryAlerts.length > 0) {
-      const shortGames = shortHistoryAlerts.map((d) => d.shortHistoryGame!);
-      const { inAppDelivered, discordDelivered } = await emitNotification({
-        category: 'deal-digest',
-        userId: effectiveUserId,
-        inApp: buildShortHistoryInApp(shortGames),
-        discord: () => discord.sendAtlDigest(shortGames, 'short-history'),
-      });
-      if (inAppDelivered || discordDelivered) {
-        for (const item of shortHistoryAlerts) {
-          item.onSent();
-        }
-        dailyDigestSent = true;
-        notifiedCount += shortHistoryAlerts.length;
-        console.log(`[AlertCheck] Short-history notice sent: ${shortHistoryAlerts.length} games`);
-      }
-    }
-
-    // Record the date so off-cycle runs later today don't re-send either daily digest.
+    // Record the occurrence key (today on or after the digest hour, otherwise yesterday)
+    // so a later run does not repeat the daily digest, and a missed hour is not skipped.
     if (dailyDigestSent) {
-      setSetting(LAST_DIGEST_DATE_KEY, digestDateKey, 'Last date (server-local) the still-at-ATL digest was sent');
+      setSetting(LAST_DIGEST_DATE_KEY, digestOccurrence, 'Last digest occurrence (server-local date) recorded after a send');
     }
 
     const totalThrottled = throttled + autoThrottled;

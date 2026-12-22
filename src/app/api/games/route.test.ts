@@ -51,6 +51,19 @@ describe('GET /api/games', () => {
     );
   });
 
+  it('passes hideDone=true to the query so later backlog pages match page 1', async () => {
+    mockGetEnrichedGames.mockReturnValue({ games: [], total: 0 });
+
+    await GET(createRequest('/api/games?view=library&playtimeStatus=unplayed&hideDone=true'));
+
+    expect(mockGetEnrichedGames).toHaveBeenCalledWith(
+      expect.objectContaining({ playtimeStatus: 'unplayed', hideDone: true }),
+      1,
+      24,
+      'test-user-id'
+    );
+  });
+
   it('passes custom pagination', async () => {
     mockGetEnrichedGames.mockReturnValue({ games: [], total: 0 });
 

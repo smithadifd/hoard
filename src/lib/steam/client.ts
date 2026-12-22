@@ -51,6 +51,20 @@ export function getAndResetSteamApiCalls(): number {
   return c;
 }
 
+/**
+ * The result of reading reviewer playtimes for one game.
+ * - `complete`: every page Steam offered (up to the cap) was read. `playtimes`
+ *   may be empty: that is a real answer, a game with no usable reviews.
+ * - `unavailable`: a page could not be read (HTTP error, network error, or a
+ *   body that is not the expected JSON). Nothing read is kept, so a partial
+ *   read never stands in for the game's sample.
+ * - `throttled`: Steam answered HTTP 429. Callers stop sampling for the run.
+ */
+export type ReviewPlaytimeRead =
+  | { status: 'complete'; playtimes: number[] }
+  | { status: 'unavailable' }
+  | { status: 'throttled' };
+
 export class SteamClient {
   private async fetchWithTimeout(url: string, timeoutMs = 30_000): Promise<Response> {
     apiCallCount++;
@@ -264,31 +278,32 @@ export class SteamClient {
   }
 
   /**
-   * Sample per-review total playtimes for a game from the paginated
-   * GetAppReviews endpoint. Returns an array of `playtime_forever` values (in
-   * minutes), dropping zero/missing entries, across up to `maxReviews` of the
-   * most-recent reviews (all languages). Returns null when Steam could not be
-   * read at all (the first page failed), so the caller can tell an outage from
-   * a game with too few reviews; a failure after the first page keeps the
-   * reviews collected so far. Never throws.
+   * Read per-review total playtimes for a game from the paginated
+   * GetAppReviews endpoint: `playtime_forever` values (in minutes), dropping
+   * zero/missing entries, across up to `maxReviews` of the most-recent reviews
+   * (all languages). See {@link ReviewPlaytimeRead} for the outcomes. Never
+   * throws.
    *
    * No API key required. Walks the `cursor` token; stops on an empty page, a
    * repeated cursor, or once the cap is reached.
    */
-  async getReviewPlaytimes(appId: number, maxReviews = 200): Promise<number[] | null> {
+  async readReviewPlaytimes(appId: number, maxReviews = 200): Promise<ReviewPlaytimeRead> {
     const playtimes: number[] = [];
     const seenCursors = new Set<string>();
     let cursor = '*';
-    let pagesRead = 0;
 
     try {
       while (playtimes.length < maxReviews) {
         const url = this.reviewsUrl(appId, { numPerPage: 100, cursor, recent: true });
 
         const response = await this.fetchWithTimeout(url);
+        if (response.status === 429) {
+          console.log(`[Steam] readReviewPlaytimes(${appId}): HTTP 429, throttled`);
+          return { status: 'throttled' };
+        }
         if (!response.ok) {
-          console.log(`[Steam] getReviewPlaytimes(${appId}): HTTP ${response.status}`);
-          break;
+          console.log(`[Steam] readReviewPlaytimes(${appId}): HTTP ${response.status}`);
+          return { status: 'unavailable' };
         }
 
         const text = await response.text();
@@ -296,17 +311,19 @@ export class SteamClient {
         try {
           data = JSON.parse(text);
         } catch {
-          console.log(`[Steam] getReviewPlaytimes(${appId}): JSON parse failed, response starts with: ${text.substring(0, 100)}`);
-          break;
+          console.log(`[Steam] readReviewPlaytimes(${appId}): JSON parse failed, response starts with: ${text.substring(0, 100)}`);
+          return { status: 'unavailable' };
         }
 
-        if (!data.response) {
-          console.log(`[Steam] getReviewPlaytimes(${appId}): response has no body`);
-          break;
+        // A readable page has a response object whose reviews, when present,
+        // are a list. Anything else is not the expected shape.
+        const body = data?.response;
+        if (!body || typeof body !== 'object' || (body.reviews !== undefined && !Array.isArray(body.reviews))) {
+          console.log(`[Steam] readReviewPlaytimes(${appId}): response has no usable body`);
+          return { status: 'unavailable' };
         }
-        pagesRead++;
 
-        const reviews = data.response.reviews ?? [];
+        const reviews = body.reviews ?? [];
         if (reviews.length === 0) break;
 
         for (const review of reviews) {
@@ -315,16 +332,16 @@ export class SteamClient {
         }
 
         // Advance the cursor; stop if it's missing or repeats (last page).
-        const next = data.response.cursor;
+        const next = body.cursor;
         if (!next || seenCursors.has(next)) break;
         seenCursors.add(next);
         cursor = next;
       }
 
-      return pagesRead === 0 ? null : playtimes;
+      return { status: 'complete', playtimes };
     } catch (err) {
-      console.log(`[Steam] getReviewPlaytimes(${appId}): fetch error: ${err instanceof Error ? err.message : err}`);
-      return null;
+      console.log(`[Steam] readReviewPlaytimes(${appId}): fetch error: ${err instanceof Error ? err.message : err}`);
+      return { status: 'unavailable' };
     }
   }
 

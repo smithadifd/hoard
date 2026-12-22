@@ -19,18 +19,26 @@ vi.mock('../db/queries', () => ({
   completeSyncLog: vi.fn(),
   getFirstUserId: vi.fn(),
   getNotificationPreferences: vi.fn(),
+  getPriceRecurrence: vi.fn(),
+}));
+
+vi.mock('../notifications/create', () => ({
+  createNotification: vi.fn(() => null),
 }));
 
 import {
   checkPriceAlerts,
-  isNewAtl,
   alreadyNotifiedForSnapshot,
   shouldSendDigest,
   localDateKey,
+  previousLocalDateKey,
   evaluateExplicitAlerts,
   evaluateAutoAlertCandidates,
-  buildShortHistoryInApp,
+  buildDailyDigestInApp,
+  buildBurstInApp,
 } from './alerts';
+import type { PriceRecurrence, PriceRecurrenceKind } from '../scoring/priceRecurrence';
+import { createNotification } from '../notifications/create';
 import type { PendingNotification } from './alerts';
 import { getEffectiveConfig } from '../config';
 import { getDiscordClient } from '../discord/client';
@@ -46,6 +54,7 @@ import {
   completeSyncLog,
   getFirstUserId,
   getNotificationPreferences,
+  getPriceRecurrence,
 } from '../db/queries';
 
 const mockGetConfig = vi.mocked(getEffectiveConfig);
@@ -60,8 +69,51 @@ const mockGetSetting = vi.mocked(getSetting);
 const mockSetSetting = vi.mocked(setSetting);
 const mockGetNotificationPreferences = vi.mocked(getNotificationPreferences);
 const _mockUpdateAutoNotified = vi.mocked(updateAutoAlertLastNotified);
+const mockCreateNotification = vi.mocked(createNotification);
+const mockGetPriceRecurrence = vi.mocked(getPriceRecurrence);
+
+/** A price-recurrence classification for a test row. */
+function rec(kind: PriceRecurrenceKind, extra: Partial<PriceRecurrence> = {}): PriceRecurrence {
+  return { kind, priorEpisodes: 0, lastSeen: null, previousLow: null, trackingSince: '2025-03-14', ...extra };
+}
+
+/**
+ * The fixtures' default classification. The suites below were written when a drop in the
+ * provider's historical low meant a new low; a fixture that models that drop defaults to
+ * `new`, anything else to a `repeat`. Tests about the classification set it explicitly.
+ */
+function legacyRecurrence(row: { prevHistoricalLowPrice?: unknown; historicalLowPrice?: unknown }): PriceRecurrence {
+  const prev = row.prevHistoricalLowPrice;
+  const low = row.historicalLowPrice;
+  if (typeof prev === 'number' && typeof low === 'number' && low < prev) {
+    return rec('new', { previousLow: prev });
+  }
+  return rec('repeat', { priorEpisodes: 1, lastSeen: '2025-11-20', previousLow: typeof low === 'number' ? low : null });
+}
+
+/** The last value a mocked reader returned, as rows. */
+function lastRows(mock: { mock: { results: Array<{ type: string; value: unknown }> } }): Array<Record<string, unknown>> {
+  const last = mock.mock.results[mock.mock.results.length - 1];
+  return last && last.type === 'return' && Array.isArray(last.value) ? (last.value as Array<Record<string, unknown>>) : [];
+}
+
+/** getPriceRecurrence stand-in: each requested game's classification, read off the mocked rows. */
+function recurrenceForMockedRows(gameIds: number[]): Map<number, PriceRecurrence> {
+  const result = new Map<number, PriceRecurrence>();
+  for (const row of [...lastRows(mockGetAlerts), ...lastRows(mockGetAutoAlertCandidates)]) {
+    const gameId = row.gameId as number;
+    if (!gameIds.includes(gameId)) continue;
+    result.set(gameId, (row.priceRecurrence as PriceRecurrence | undefined) ?? legacyRecurrence(row));
+  }
+  return result;
+}
 
 function makeAlert(overrides: Record<string, unknown> = {}) {
+  const row = makeAlertRow(overrides);
+  return { priceRecurrence: legacyRecurrence(row) as PriceRecurrence | null, ...row };
+}
+
+function makeAlertRow(overrides: Record<string, unknown> = {}) {
   return {
     id: 1,
     // ActiveAlertRow extends PriceAlertRow, so these three are part of the real row
@@ -81,6 +133,11 @@ function makeAlert(overrides: Record<string, unknown> = {}) {
     storeUrl: 'https://store.steam/app/440',
     reviewDescription: 'Very Positive',
     hltbMain: 10,
+    hltbManual: null as boolean | null,
+    steamPlaytimeMedian: null as number | null,
+    steamPlaytimeSampleSize: null as number | null,
+    playtimeSource: 'hltb' as string | null,
+    isReleased: true as boolean | null,
     targetPrice: 10.00,
     notifyOnThreshold: true,
     notifyOnAllTimeLow: true,
@@ -91,6 +148,7 @@ function makeAlert(overrides: Record<string, unknown> = {}) {
     snapshotCount: 10,
     // Default null = "unknown snapshot age", which never suppresses the new-ATL bypass.
     latestSnapshotAt: null as string | null,
+    notifiedLowPrice: null as number | null,
     // Default null = launch unknown, so the short-history check never fires unless a test sets both.
     releaseDate: null as string | null,
     earliestSnapshotDate: null as string | null,
@@ -105,32 +163,6 @@ function makeMockDiscord(overrides: Record<string, unknown> = {}) {
     ...overrides,
   } as unknown as ReturnType<typeof getDiscordClient>;
 }
-
-describe('isNewAtl', () => {
-  it('returns false when no previous snapshot exists (null) — no baseline to compare', () => {
-    expect(isNewAtl(null, 4.99)).toBe(false);
-  });
-
-  it('returns false when no previous snapshot exists (undefined) — no baseline to compare', () => {
-    expect(isNewAtl(undefined, 4.99)).toBe(false);
-  });
-
-  it('returns true when current ATL is lower than previous', () => {
-    expect(isNewAtl(9.99, 4.99)).toBe(true);
-  });
-
-  it('returns false when current ATL equals previous', () => {
-    expect(isNewAtl(4.99, 4.99)).toBe(false);
-  });
-
-  it('returns false when current ATL is higher than previous', () => {
-    expect(isNewAtl(4.99, 9.99)).toBe(false);
-  });
-
-  it('returns false when currentHistoricalLow is null', () => {
-    expect(isNewAtl(4.99, null)).toBe(false);
-  });
-});
 
 describe('alreadyNotifiedForSnapshot', () => {
   it('returns false when either timestamp is missing', () => {
@@ -158,23 +190,91 @@ describe('alreadyNotifiedForSnapshot', () => {
 
 describe('shouldSendDigest', () => {
   const hour = 12; // the configured digest hour (server-local)
+  const today = '2026-06-03';
+  const yesterday = '2026-06-02';
 
-  it('sends on/after the digest hour with no prior send today', () => {
-    expect(shouldSendDigest(12, '2026-06-03', hour, null)).toBe(true);
-    expect(shouldSendDigest(20, '2026-06-03', hour, null)).toBe(true);
+  it('sends on or after the digest hour when today is not yet recorded', () => {
+    expect(shouldSendDigest(12, today, hour, null, yesterday)).toBe(true);
+    expect(shouldSendDigest(20, today, hour, null, yesterday)).toBe(true);
   });
 
-  it('does not send before the digest hour', () => {
-    expect(shouldSendDigest(0, '2026-06-03', hour, null)).toBe(false);
-    expect(shouldSendDigest(11, '2026-06-03', hour, null)).toBe(false);
+  it('sends before the digest hour when yesterday is not yet recorded', () => {
+    // A run before the hour covers yesterday's occurrence, so a digest hour
+    // the twice-daily checks never land on is not skipped.
+    expect(shouldSendDigest(0, today, hour, null, yesterday)).toBe(true);
+    expect(shouldSendDigest(11, today, hour, null, yesterday)).toBe(true);
   });
 
-  it('does not re-send when already sent for the same date', () => {
-    expect(shouldSendDigest(14, '2026-06-03', hour, '2026-06-03')).toBe(false);
+  it('does not re-send an occurrence that is already recorded', () => {
+    expect(shouldSendDigest(14, today, hour, today, yesterday)).toBe(false);
+    expect(shouldSendDigest(0, today, hour, yesterday, yesterday)).toBe(false);
   });
 
   it('sends again on a new date even if yesterday was sent', () => {
-    expect(shouldSendDigest(12, '2026-06-04', hour, '2026-06-03')).toBe(true);
+    expect(shouldSendDigest(12, '2026-06-04', hour, '2026-06-03', '2026-06-03')).toBe(true);
+  });
+
+  function shiftDateKey(key: string, days: number): string {
+    const [y, m, d] = key.split('-').map(Number);
+    const date = new Date(Date.UTC(y, m - 1, d));
+    date.setUTCDate(date.getUTCDate() + days);
+    const yy = date.getUTCFullYear();
+    const mm = String(date.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(date.getUTCDate()).padStart(2, '0');
+    return `${yy}-${mm}-${dd}`;
+  }
+
+  it('sends exactly once per day after the first day for every digest hour, including hours after the last run', () => {
+    // Default price check is `0 */12 * * *`: local hours 0 and 12.
+    const runHours = [0, 12];
+    const start = '2026-06-03';
+    for (let digestHour = 0; digestHour <= 23; digestHour++) {
+      let last: string | null = null;
+      const sendsByDay = [0, 0, 0];
+      for (let day = 0; day < 3; day++) {
+        const dayKey = shiftDateKey(start, day);
+        const previousKey = shiftDateKey(start, day - 1);
+        for (const runHour of runHours) {
+          if (shouldSendDigest(runHour, dayKey, digestHour, last, previousKey)) {
+            sendsByDay[day] += 1;
+            // Spec formula, not the production helper: today on/after the hour, else yesterday.
+            last = runHour >= digestHour ? dayKey : previousKey;
+          }
+        }
+      }
+      expect(sendsByDay[1], `digestHour ${digestHour} day 2`).toBe(1);
+      expect(sendsByDay[2], `digestHour ${digestHour} day 3`).toBe(1);
+    }
+  });
+
+  it('does not replay or regress the stored date when the digest hour moves later after a same-day send, and the next day sends once', () => {
+    const yesterday = '2026-06-02';
+    const today = '2026-06-03';
+    const tomorrow = '2026-06-04';
+
+    // Delivered today at hour 12, digest hour 8. The caller stores today's occurrence.
+    expect(shouldSendDigest(12, today, 8, null, yesterday)).toBe(true);
+    let stored = today;
+
+    // Operator moves the digest hour later than this run. The occurrence steps
+    // back to yesterday. Sending would replay that day and store the older key.
+    const laterHour = 20;
+    const replayed = shouldSendDigest(12, today, laterHour, stored, yesterday);
+    expect(replayed).toBe(false);
+    if (replayed) stored = yesterday;
+    expect(stored).toBe(today);
+
+    // Next day: a run before the new hour must not repeat today (the repeat a
+    // regressed store caused). The run at the new hour sends once; a later run does not.
+    let nextDaySends = 0;
+    for (const runHour of [0, laterHour, 22]) {
+      if (shouldSendDigest(runHour, tomorrow, laterHour, stored, today)) {
+        nextDaySends += 1;
+        stored = runHour >= laterHour ? tomorrow : today;
+      }
+    }
+    expect(nextDaySends).toBe(1);
+    expect(stored).toBe(tomorrow);
   });
 });
 
@@ -183,6 +283,12 @@ describe('localDateKey', () => {
     // TZ is pinned to UTC in vitest.config, so these are stable.
     expect(localDateKey(new Date('2026-06-03T23:30:00Z'))).toBe('2026-06-03');
     expect(localDateKey(new Date('2026-01-09T00:00:00Z'))).toBe('2026-01-09');
+  });
+
+  it('steps back one calendar day, including month and year boundaries', () => {
+    expect(previousLocalDateKey(new Date('2026-06-03T00:00:00Z'))).toBe('2026-06-02');
+    expect(previousLocalDateKey(new Date('2026-03-01T12:00:00Z'))).toBe('2026-02-28');
+    expect(previousLocalDateKey(new Date('2026-01-01T00:30:00Z'))).toBe('2025-12-31');
   });
 });
 
@@ -207,6 +313,9 @@ describe('checkPriceAlerts', () => {
     // Dispatch reads delivery prefs; default to all-channels-on (matches the fallback used
     // when prefs are unreadable), so existing tests behave as before. Routing tests override.
     mockGetNotificationPreferences.mockReturnValue(DEFAULT_PREFERENCES);
+    mockCreateNotification.mockReset();
+    mockCreateNotification.mockReturnValue(null);
+    mockGetPriceRecurrence.mockImplementation(recurrenceForMockedRows);
   });
 
   afterEach(() => {
@@ -237,7 +346,7 @@ describe('checkPriceAlerts', () => {
         regularPrice: 19.99,
       })
     );
-    expect(mockUpdateNotified).toHaveBeenCalledWith(1);
+    expect(mockUpdateNotified).toHaveBeenCalledWith(1, 9.99);
     expect(result.stats.succeeded).toBe(1);
   });
 
@@ -279,9 +388,9 @@ describe('checkPriceAlerts', () => {
     expect(result.stats.succeeded).toBe(1);
   });
 
-  // The short-history notice is its own digest kind: never a price alert, never the
-  // ATL roundup. Repro game: launched Apr 15, 2021, history since 2026-02-06.
-  it('sends a short-history digest (not a price alert, not the ATL roundup) for the repro game', async () => {
+  // A history short of launch is never a price alert: the game goes in the daily digest's
+  // last group. Repro game: launched Apr 15, 2021, history since 2026-02-06.
+  it('puts the repro game in the daily digest under too-short history, never a price alert', async () => {
     mockGetAutoAlertCandidates.mockReturnValue([
       makeCandidate({
         gameId: 795420,
@@ -304,8 +413,9 @@ describe('checkPriceAlerts', () => {
         currentPrice: 3.99,
         historySince: '2026-02-06',
         launchLabel: 'Apr 15, 2021',
+        group: 'too-short',
       })],
-      'short-history',
+      'daily',
     );
     // Consumes the auto-alert slot like a digest entry, and marks today's digest as sent
     // so a second run later today does not repeat the notice.
@@ -314,25 +424,32 @@ describe('checkPriceAlerts', () => {
     expect(result.stats.succeeded).toBe(1);
   });
 
-  it('buildShortHistoryInApp names the games and does not carry the `games` key that opens the ATL modal', () => {
-    const payload = buildShortHistoryInApp([
-      {
-        gameId: 795420, title: 'The Darkside Detective: A Fumble in the Dark',
-        currentPrice: 3.99, regularPrice: 12.99, discountPercent: 69, store: 'Steam', storeUrl: 'https://store/795420',
-        historySince: '2026-02-06', launchLabel: 'Apr 15, 2021', shortfallDays: 1758,
-      },
+  it('buildDailyDigestInApp heads the digest "Today\'s low prices (N games)" and orders new, repeat, too-short', () => {
+    const base = { currentPrice: 3.99, regularPrice: 12.99, discountPercent: 69, store: 'Steam', storeUrl: 'https://store/x' };
+    const payload = buildDailyDigestInApp([
+      { ...base, gameId: 3, title: 'Short', group: 'too-short', detail: 'tracking since Feb 2026' },
+      { ...base, gameId: 2, title: 'Repeat', group: 'repeat', detail: '2nd time near this price, last in Nov 2025' },
+      { ...base, gameId: 1, title: 'Fresh', group: 'new', detail: 'New low · was $4.54' },
     ]);
-    expect(payload.title).toBe('1 game at a low price — history too short to trust');
-    expect(payload.body).toContain('The Darkside Detective: A Fumble in the Dark');
-    expect(payload.body).toContain('2026-02-06');
-    expect(payload.body).toContain('Apr 15, 2021');
+    expect(payload.title).toBe("Today's low prices (3 games)");
     expect(payload.link).toBe('/wishlist');
-    expect(payload.metadata).not.toHaveProperty('games');
-    expect(payload.metadata).toMatchObject({
-      kind: 'short-history',
-      count: 1,
-      shortHistoryGames: [expect.objectContaining({ gameId: 795420, historySince: '2026-02-06', launchLabel: 'Apr 15, 2021' })],
-    });
+    const games = (payload.metadata as { games: Array<{ gameId: number; group: string; detail: string }> }).games;
+    expect(games.map((g) => g.group)).toEqual(['new', 'repeat', 'too-short']);
+    expect(games.map((g) => g.gameId)).toEqual([1, 2, 3]);
+    expect(games[1].detail).toBe('2nd time near this price, last in Nov 2025');
+    expect(buildDailyDigestInApp([{ ...base, gameId: 9, title: 'One', group: 'repeat' }]).title).toBe(
+      "Today's low prices (1 game)",
+    );
+  });
+
+  it('buildBurstInApp titles a sale-day burst as new lows, never "all-time low"', () => {
+    const base = { currentPrice: 3.99, regularPrice: 12.99, discountPercent: 69, store: 'Steam', storeUrl: 'https://store/x' };
+    const payload = buildBurstInApp([
+      { ...base, gameId: 1, title: 'A', group: 'new', detail: 'New low · was $4.54' },
+      { ...base, gameId: 2, title: 'B', group: 'new', detail: 'New low · was $5.00' },
+    ]);
+    expect(payload.title).toBe('2 new lows');
+    expect(payload.title).not.toMatch(/all-time/i);
   });
 
   it('sends digest for still-at-ATL (same historicalLowPrice as previous)', async () => {
@@ -354,7 +471,7 @@ describe('checkPriceAlerts', () => {
     expect(mockDiscord.sendPriceAlert).not.toHaveBeenCalled();
     expect(mockDiscord.sendAtlDigest).toHaveBeenCalledWith([
       expect.objectContaining({ title: 'Test Game', currentPrice: 4.99 }),
-    ], 'still');
+    ], 'daily');
     expect(mockUpdateNotified).toHaveBeenCalledWith(1);
     expect(result.stats.succeeded).toBe(1);
   });
@@ -381,7 +498,7 @@ describe('checkPriceAlerts', () => {
     expect(mockDiscord.sendPriceAlert).not.toHaveBeenCalled();
     expect(mockDiscord.sendAtlDigest).toHaveBeenCalledWith([
       expect.objectContaining({ title: 'Test Game' }),
-    ], 'still');
+    ], 'daily');
     expect(result.stats.succeeded).toBe(1);
   });
 
@@ -469,6 +586,11 @@ describe('checkPriceAlerts', () => {
         steamAppId: 999,
         reviewDescription: 'Very Positive',
         hltbMain: 10,
+        hltbManual: null as boolean | null,
+        steamPlaytimeMedian: null as number | null,
+        steamPlaytimeSampleSize: null as number | null,
+        playtimeSource: 'hltb' as string | null,
+        isReleased: true as boolean | null,
         currentPrice: 4.99,
         regularPrice: 9.99,
         discountPercent: 50,
@@ -481,6 +603,7 @@ describe('checkPriceAlerts', () => {
         snapshotCount: 1,
         // null = unknown snapshot age; alerts.ts:64 treats null and undefined alike.
         latestSnapshotAt: null as string | null,
+        notifiedLowPrice: null,
         releaseDate: null,
         earliestSnapshotDate: null,
       },
@@ -629,7 +752,39 @@ describe('checkPriceAlerts', () => {
     // It does belong in the morning still-at-ATL digest, though.
     expect(mockDiscord.sendAtlDigest).toHaveBeenCalledWith([
       expect.objectContaining({ title: 'Test Game', currentPrice: 33.45 }),
-    ], 'still');
+    ], 'daily');
+    expect(result.stats.succeeded).toBe(1);
+  });
+
+  it('does not re-fire when lastNotifiedAt equals the already-notified snapshot', async () => {
+    const at = '2026-12-20T18:00:00.000Z';
+    mockGetAlerts.mockReturnValue([
+      makeAlert({
+        currentPrice: 12,
+        regularPrice: 19.99,
+        discountPercent: 40,
+        targetPrice: null,
+        notifyOnThreshold: false,
+        notifyOnAllTimeLow: true,
+        isHistoricalLow: true,
+        historicalLowPrice: 9.99,
+        prevHistoricalLowPrice: 20,
+        lastNotifiedAt: at,
+        latestSnapshotAt: at,
+        snapshotCount: 4,
+        store: 'gog',
+      }),
+    ]);
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+
+    const result = await checkPriceAlerts();
+
+    expect(mockDiscord.sendPriceAlert).not.toHaveBeenCalled();
+    expect(mockDiscord.sendAtlDigest).toHaveBeenCalledTimes(1);
+    expect(mockDiscord.sendAtlDigest).toHaveBeenCalledWith([
+      expect.objectContaining({ title: 'Test Game', currentPrice: 12 }),
+    ], 'daily');
     expect(result.stats.succeeded).toBe(1);
   });
 
@@ -685,14 +840,18 @@ describe('checkPriceAlerts', () => {
 
     expect(mockDiscord.sendAtlDigest).toHaveBeenCalledWith([
       expect.objectContaining({ title: 'Test Game', currentPrice: 4.99 }),
-    ], 'still');
+    ], 'daily');
     expect(result.stats.succeeded).toBe(1);
   });
 
-  it('skips the digest on a run before the daily digest hour (new-ATL alerts still fire)', async () => {
-    // Evening run (00:00 UTC = 8 PM ET): hour < atlDigestHour, so no still-at-ATL
-    // digest. A genuine new ATL on the same run must still ping immediately.
+  it('does not repeat an occurrence already recorded before the digest hour (new-ATL alerts still fire)', async () => {
+    // 00:00 is before atlDigestHour 12, so this run's occurrence is yesterday.
+    // That occurrence is already recorded, so the still-at-ATL list is not sent again.
+    // A genuine new ATL on the same run must still ping immediately.
     vi.setSystemTime(new Date('2026-06-03T00:00:00Z'));
+    mockGetSetting.mockImplementation((key) =>
+      key === 'last_atl_digest_date' ? '2026-06-02' : null,
+    );
     const stillAtl = makeAlert({
       id: 1,
       title: 'Still ATL',
@@ -706,6 +865,7 @@ describe('checkPriceAlerts', () => {
     });
     const newAtl = makeAlert({
       id: 2,
+      gameId: 2,
       title: 'New ATL',
       currentPrice: 3.99,
       targetPrice: null,
@@ -726,6 +886,36 @@ describe('checkPriceAlerts', () => {
       expect.objectContaining({ title: 'New ATL' }),
     );
     expect(result.stats.succeeded).toBe(1);
+  });
+
+  it('sends a missed digest occurrence before the digest hour and stores that occurrence key', async () => {
+    // 00:00 never observes digest hour 12 as currentHour >= digestHour. The
+    // occurrence is yesterday. Nothing is recorded, so this run sends and stores
+    // yesterday — not today — or a digest hour after the last price check never sends.
+    vi.setSystemTime(new Date('2026-06-03T00:00:00Z'));
+    const alert = makeAlert({
+      currentPrice: 4.99,
+      targetPrice: null,
+      notifyOnThreshold: false,
+      notifyOnAllTimeLow: true,
+      isHistoricalLow: true,
+      historicalLowPrice: 4.99,
+      prevHistoricalLowPrice: 4.99,
+    });
+    mockGetAlerts.mockReturnValue([alert]);
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+
+    await checkPriceAlerts();
+
+    expect(mockDiscord.sendAtlDigest).toHaveBeenCalledWith([
+      expect.objectContaining({ title: 'Test Game', currentPrice: 4.99 }),
+    ], 'daily');
+    expect(mockSetSetting).toHaveBeenCalledWith(
+      'last_atl_digest_date',
+      '2026-06-02',
+      expect.any(String),
+    );
   });
 
   it('does not re-send the digest when it already sent earlier today', async () => {
@@ -784,6 +974,11 @@ describe('checkPriceAlerts', () => {
         steamAppId: 100,
         reviewDescription: 'Very Positive',
         hltbMain: 10,
+        hltbManual: null as boolean | null,
+        steamPlaytimeMedian: null as number | null,
+        steamPlaytimeSampleSize: null as number | null,
+        playtimeSource: 'hltb' as string | null,
+        isReleased: true as boolean | null,
         currentPrice: 21.49,
         regularPrice: 49.99,
         discountPercent: 57,
@@ -797,6 +992,7 @@ describe('checkPriceAlerts', () => {
         snapshotCount: 200,
         // null = unknown snapshot age; alerts.ts:64 treats null and undefined alike.
         latestSnapshotAt: null as string | null,
+        notifiedLowPrice: null,
         releaseDate: null,
         earliestSnapshotDate: null,
       },
@@ -807,6 +1003,11 @@ describe('checkPriceAlerts', () => {
         steamAppId: 101,
         reviewDescription: 'Very Positive',
         hltbMain: 10,
+        hltbManual: null as boolean | null,
+        steamPlaytimeMedian: null as number | null,
+        steamPlaytimeSampleSize: null as number | null,
+        playtimeSource: 'hltb' as string | null,
+        isReleased: true as boolean | null,
         currentPrice: 4.99,
         regularPrice: 9.99,
         discountPercent: 50,
@@ -819,6 +1020,7 @@ describe('checkPriceAlerts', () => {
         snapshotCount: 200,
         // null = unknown snapshot age; alerts.ts:64 treats null and undefined alike.
         latestSnapshotAt: null as string | null,
+        notifiedLowPrice: null,
         releaseDate: null,
         earliestSnapshotDate: null,
       },
@@ -836,7 +1038,7 @@ describe('checkPriceAlerts', () => {
     );
     expect(mockDiscord.sendAtlDigest).toHaveBeenCalledWith([
       expect.objectContaining({ title: 'Steady Sale', currentPrice: 4.99 }),
-    ], 'still');
+    ], 'daily');
     expect(result.stats.succeeded).toBe(2);
   });
 
@@ -984,8 +1186,8 @@ describe('checkPriceAlerts', () => {
 
       await checkPriceAlerts();
 
-      // createNotification is unmocked (throws → in-app false) and Discord routing is off, so the
-      // still-at-ATL digest reaches no channel.
+      // createNotification is mocked to return null (in-app not delivered) and Discord
+      // routing is off, so the still-at-ATL digest reaches no channel.
       expect(mockDiscord.sendAtlDigest).not.toHaveBeenCalled();
     });
 
@@ -999,6 +1201,26 @@ describe('checkPriceAlerts', () => {
 
       expect(mockDiscord.sendPriceAlert).not.toHaveBeenCalled();
       expect(mockDiscord.sendAtlDigest).toHaveBeenCalledWith(expect.any(Array), 'new');
+    });
+
+    it('logs a failed discord channel for a burst and still marks each game sent when in-app delivered', async () => {
+      withBurstThreshold(3);
+      mockCreateNotification.mockReturnValue(7);
+      mockGetAlerts.mockReturnValue([1, 2, 3].map(makeNewAtlAlert));
+      const mockDiscord = makeMockDiscord({
+        sendAtlDigest: vi.fn().mockResolvedValue(false),
+      });
+      mockGetDiscordClient.mockReturnValue(mockDiscord);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await checkPriceAlerts();
+
+        expect(mockUpdateNotified).toHaveBeenCalledTimes(3);
+        const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+        expect(logged).toContain('discord channel failed for 3 games');
+      } finally {
+        warn.mockRestore();
+      }
     });
   });
 
@@ -1048,11 +1270,187 @@ describe('checkPriceAlerts', () => {
       sendAtlDigest: vi.fn().mockResolvedValue(false),
     });
     mockGetDiscordClient.mockReturnValue(mockDiscord);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const result = await checkPriceAlerts();
 
-    const result = await checkPriceAlerts();
+      expect(mockUpdateNotified).not.toHaveBeenCalled();
+      expect(result.stats.succeeded).toBe(0);
+      const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+      expect(logged).toContain('in-app channel failed for 1 games');
+      expect(logged).toContain('discord channel failed for 1 games');
+    } finally {
+      warn.mockRestore();
+    }
+  });
 
-    expect(mockUpdateNotified).not.toHaveBeenCalled();
-    expect(result.stats.succeeded).toBe(0);
+  it('marks the digest sent when only in-app delivered, and logs the failed discord channel', async () => {
+    mockCreateNotification.mockReturnValue(7);
+    const alert = makeAlert({
+      currentPrice: 4.99,
+      targetPrice: null,
+      notifyOnThreshold: false,
+      notifyOnAllTimeLow: true,
+      isHistoricalLow: true,
+      historicalLowPrice: 4.99,
+      prevHistoricalLowPrice: 4.99,
+    });
+    mockGetAlerts.mockReturnValue([alert]);
+    const mockDiscord = makeMockDiscord({
+      sendAtlDigest: vi.fn().mockResolvedValue(false),
+    });
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await checkPriceAlerts();
+
+      // Either channel delivered: do not retry, or the in-app row would duplicate.
+      expect(mockUpdateNotified).toHaveBeenCalledWith(1);
+      const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+      expect(logged).toContain('discord channel failed for 1 games');
+      expect(logged).not.toContain('in-app channel failed');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('logs a failed in-app channel and still marks the digest sent when discord delivered', async () => {
+    const alert = makeAlert({
+      currentPrice: 4.99,
+      targetPrice: null,
+      notifyOnThreshold: false,
+      notifyOnAllTimeLow: true,
+      isHistoricalLow: true,
+      historicalLowPrice: 4.99,
+      prevHistoricalLowPrice: 4.99,
+    });
+    mockGetAlerts.mockReturnValue([alert]);
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await checkPriceAlerts();
+
+      expect(mockUpdateNotified).toHaveBeenCalledWith(1);
+      const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+      expect(logged).toContain('in-app channel failed for 1 games');
+      expect(logged).not.toContain('discord channel failed');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('logs a failed discord channel for a short-history notice and still marks it sent when in-app delivered', async () => {
+    mockCreateNotification.mockReturnValue(7);
+    mockGetAutoAlertCandidates.mockReturnValue([
+      makeCandidate({
+        gameId: 795420,
+        title: 'The Darkside Detective: A Fumble in the Dark',
+        currentPrice: 3.99,
+        regularPrice: 12.99,
+        discountPercent: 69,
+        historicalLowPrice: 3.99,
+        prevHistoricalLowPrice: 4.54,
+        releaseDate: 'Apr 15, 2021',
+        earliestSnapshotDate: '2026-02-06',
+      }),
+    ]);
+    const mockDiscord = makeMockDiscord({
+      sendAtlDigest: vi.fn().mockResolvedValue(false),
+    });
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await checkPriceAlerts();
+
+      expect(_mockUpdateAutoNotified).toHaveBeenCalledWith(795420, 'user-1');
+      const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+      expect(logged).toContain('discord channel failed for 1 games');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  function stillAtAtlAlert() {
+    return makeAlert({
+      currentPrice: 4.99,
+      targetPrice: null,
+      notifyOnThreshold: false,
+      notifyOnAllTimeLow: true,
+      isHistoricalLow: true,
+      historicalLowPrice: 4.99,
+      prevHistoricalLowPrice: 4.99,
+    });
+  }
+
+  it('does not log a delivery failure when a channel is switched off', async () => {
+    mockCreateNotification.mockReturnValue(7);
+    mockGetNotificationPreferences.mockReturnValue({
+      ...DEFAULT_PREFERENCES,
+      categories: {
+        ...DEFAULT_PREFERENCES.categories,
+        'deal-digest': { inApp: false, discord: false },
+      },
+    });
+    mockGetAlerts.mockReturnValue([stillAtAtlAlert()]);
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await checkPriceAlerts();
+
+      expect(mockDiscord.sendAtlDigest).not.toHaveBeenCalled();
+      expect(mockCreateNotification).not.toHaveBeenCalled();
+      expect(mockUpdateNotified).not.toHaveBeenCalled();
+      const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+      expect(logged).not.toContain('channel failed');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not log a delivery failure when quiet hours suppress Discord', async () => {
+    // System time is 12:00 UTC, inside 0→23. In-app still records; Discord is not attempted.
+    mockCreateNotification.mockReturnValue(7);
+    mockGetNotificationPreferences.mockReturnValue({
+      ...DEFAULT_PREFERENCES,
+      quietHours: { enabled: true, start: 0, end: 23 },
+    });
+    mockGetAlerts.mockReturnValue([stillAtAtlAlert()]);
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await checkPriceAlerts();
+
+      expect(mockDiscord.sendAtlDigest).not.toHaveBeenCalled();
+      expect(mockUpdateNotified).toHaveBeenCalledWith(1);
+      const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+      expect(logged).not.toContain('channel failed');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('logs a failed discord channel when an attempted digest send is rejected', async () => {
+    mockCreateNotification.mockReturnValue(7);
+    mockGetAlerts.mockReturnValue([stillAtAtlAlert()]);
+    const mockDiscord = makeMockDiscord({
+      sendAtlDigest: vi.fn().mockResolvedValue(false),
+    });
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await checkPriceAlerts();
+
+      expect(mockDiscord.sendAtlDigest).toHaveBeenCalledTimes(1);
+      expect(mockUpdateNotified).toHaveBeenCalledWith(1);
+      const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+      expect(logged).toContain('discord channel failed for 1 games');
+      expect(logged).not.toContain('in-app channel failed');
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('computes $/hr when hltbMain is available', async () => {
@@ -1070,6 +1468,48 @@ describe('checkPriceAlerts', () => {
     expect(mockDiscord.sendPriceAlert).toHaveBeenCalledWith(
       expect.objectContaining({ dollarsPerHour: 2 })
     );
+  });
+
+  it('Y4: an automatic row\'s $/hr uses the reviewers\' median, as its score does, and names it', async () => {
+    const alert = makeAlert({
+      currentPrice: 30.00,
+      targetPrice: 40.00,
+      hltbMain: 20,
+      steamPlaytimeMedian: 50,
+      steamPlaytimeSampleSize: 120,
+      playtimeSource: 'auto',
+    });
+    mockGetAlerts.mockReturnValue([alert]);
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+
+    await checkPriceAlerts();
+
+    expect(mockDiscord.sendPriceAlert).toHaveBeenCalledWith(expect.objectContaining({
+      dollarsPerHour: 0.6,
+      dollarsPerHourBasis: "Automatic: ~50h reviewers' median playtime (from 120 reviews)",
+    }));
+  });
+
+  it('Y5: a legacy row\'s $/hr stays on its story hours', async () => {
+    const alert = makeAlert({
+      currentPrice: 30.00,
+      targetPrice: 40.00,
+      hltbMain: 20,
+      steamPlaytimeMedian: 50,
+      steamPlaytimeSampleSize: 120,
+      playtimeSource: 'hltb',
+    });
+    mockGetAlerts.mockReturnValue([alert]);
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+
+    await checkPriceAlerts();
+
+    expect(mockDiscord.sendPriceAlert).toHaveBeenCalledWith(expect.objectContaining({
+      dollarsPerHour: 1.5,
+      dollarsPerHourBasis: '20h main story (HowLongToBeat, cached)',
+    }));
   });
 
   it('omits $/hr when hltbMain is null', async () => {
@@ -1128,7 +1568,7 @@ describe('checkPriceAlerts', () => {
       // New ATL = individual
       makeAlert({ id: 1, title: 'New ATL Game', currentPrice: 3.99, targetPrice: null, notifyOnThreshold: false, notifyOnAllTimeLow: true, isHistoricalLow: true, historicalLowPrice: 3.99, prevHistoricalLowPrice: 4.99 }),
       // Still at ATL = digest
-      makeAlert({ id: 2, title: 'Still ATL Game', currentPrice: 4.99, targetPrice: null, notifyOnThreshold: false, notifyOnAllTimeLow: true, isHistoricalLow: true, historicalLowPrice: 4.99, prevHistoricalLowPrice: 4.99 }),
+      makeAlert({ id: 2, gameId: 2, title: 'Still ATL Game', currentPrice: 4.99, targetPrice: null, notifyOnThreshold: false, notifyOnAllTimeLow: true, isHistoricalLow: true, historicalLowPrice: 4.99, prevHistoricalLowPrice: 4.99 }),
     ];
     mockGetAlerts.mockReturnValue(alerts);
     const mockDiscord = makeMockDiscord();
@@ -1142,7 +1582,7 @@ describe('checkPriceAlerts', () => {
     );
     expect(mockDiscord.sendAtlDigest).toHaveBeenCalledWith([
       expect.objectContaining({ title: 'Still ATL Game' }),
-    ], 'still');
+    ], 'daily');
     expect(result.stats.succeeded).toBe(2);
   });
 
@@ -1151,7 +1591,7 @@ describe('checkPriceAlerts', () => {
 
     await checkPriceAlerts(undefined, 'custom-user');
 
-    expect(mockGetAlerts).toHaveBeenCalledWith('custom-user');
+    expect(mockGetAlerts).toHaveBeenCalledWith('custom-user', expect.any(Date));
     expect(mockGetFirstUserId).not.toHaveBeenCalled();
   });
 
@@ -1255,7 +1695,7 @@ function referenceExplicitDecisions(
     const atlTriggered = !!alert.notifyOnAllTimeLow && !!alert.isHistoricalLow && !atlGated;
     const isNew =
       atlTriggered &&
-      isNewAtl(alert.prevHistoricalLowPrice, alert.historicalLowPrice) &&
+      alert.priceRecurrence?.kind === 'new' &&
       !alreadyNotifiedForSnapshot(alert.lastNotifiedAt, alert.latestSnapshotAt);
 
     const shouldNotify = isFree || triggeredByThreshold || atlTriggered;
@@ -1307,7 +1747,7 @@ function referenceAutoDecisions(
 
     const isFree = candidate.currentPrice === 0;
     const isNew =
-      isNewAtl(candidate.prevHistoricalLowPrice, candidate.historicalLowPrice) &&
+      candidate.priceRecurrence?.kind === 'new' &&
       !alreadyNotifiedForSnapshot(candidate.lastAutoAlertAt, candidate.latestSnapshotAt);
 
     if (isFree || isNew) {
@@ -1340,6 +1780,11 @@ type ActiveAlertRowLike = ReturnType<typeof makeAlert>;
 type AutoAlertCandidateLike = ReturnType<typeof makeCandidate>;
 
 function makeCandidate(overrides: Record<string, unknown> = {}) {
+  const row = makeCandidateRow(overrides);
+  return { priceRecurrence: legacyRecurrence(row) as PriceRecurrence | null, ...row };
+}
+
+function makeCandidateRow(overrides: Record<string, unknown> = {}) {
   return {
     gameId: 1,
     title: 'Auto Candidate',
@@ -1347,6 +1792,11 @@ function makeCandidate(overrides: Record<string, unknown> = {}) {
     steamAppId: 500,
     reviewDescription: 'Very Positive',
     hltbMain: 10,
+    hltbManual: null as boolean | null,
+    steamPlaytimeMedian: null as number | null,
+    steamPlaytimeSampleSize: null as number | null,
+    playtimeSource: 'hltb' as string | null,
+    isReleased: true as boolean | null,
     currentPrice: 9.99,
     regularPrice: 19.99,
     discountPercent: 50,
@@ -1358,6 +1808,7 @@ function makeCandidate(overrides: Record<string, unknown> = {}) {
     prevHistoricalLowPrice: null as number | null,
     snapshotCount: 10,
     latestSnapshotAt: null as string | null,
+    notifiedLowPrice: null as number | null,
     releaseDate: null as string | null,
     earliestSnapshotDate: null as string | null,
     ...overrides,
@@ -1553,7 +2004,7 @@ describe('evaluateAutoAlertCandidates (extraction fidelity)', () => {
     const candidates = [makeCandidate({ gameId: 60, currentPrice: 0 })];
     const real = evaluateAutoAlertCandidates(candidates, minSnapshots, now, alertThrottleHours, true, effectiveUserId);
     real.notifications[0].onSent();
-    expect(_mockUpdateAutoNotified).toHaveBeenCalledWith(60, effectiveUserId);
+    expect(_mockUpdateAutoNotified).toHaveBeenCalledWith(60, effectiveUserId, 0);
   });
 });
 
@@ -1679,6 +2130,192 @@ describe('short-history check (S6)', () => {
         minSnapshots, now, alertThrottleHours, true,
       );
       expect(toDecisions(real.notifications)).toEqual([{ type: 'individual', gameId: 795420, individualKind: 'priority' }]);
+    });
+  });
+});
+
+// ============================================================================
+// New low or repeat: the shared price-recurrence classification, not the
+// provider's historical-low drop, decides the immediate alert and the digest
+// group. Every row below models a provider-low drop (4.99 -> 3.99), which the
+// old comparison called a new all-time low.
+// ============================================================================
+describe('price recurrence decides new low vs repeat', () => {
+  const now = new Date('2026-06-03T12:00:00Z');
+  const minSnapshots = 3;
+  const alertThrottleHours = 24;
+  const effectiveUserId = 'user-1';
+  const providerDrop = {
+    currentPrice: 3.99, regularPrice: 19.99, discountPercent: 80,
+    historicalLowPrice: 3.99, prevHistoricalLowPrice: 4.99,
+  };
+  const watching = { targetPrice: null, notifyOnThreshold: false, notifyOnAllTimeLow: true, isHistoricalLow: true };
+
+  it('fires the immediate new-low alert for kind new (explicit and auto)', () => {
+    const explicit = evaluateExplicitAlerts(
+      [makeAlert({ gameId: 70, ...providerDrop, ...watching, priceRecurrence: rec('new', { previousLow: 4.99 }) })],
+      minSnapshots, now, alertThrottleHours, true,
+    );
+    expect(toDecisions(explicit.notifications)).toEqual([{ type: 'individual', gameId: 70, individualKind: 'new-atl' }]);
+    const auto = evaluateAutoAlertCandidates(
+      [makeCandidate({ gameId: 71, ...providerDrop, priceRecurrence: rec('new', { previousLow: 4.99 }) })],
+      minSnapshots, now, alertThrottleHours, true, effectiveUserId,
+    );
+    expect(toDecisions(auto.notifications)).toEqual([{ type: 'individual', gameId: 71, individualKind: 'new-atl' }]);
+  });
+
+  it.each([
+    ['repeat', rec('repeat', { priorEpisodes: 2, lastSeen: '2025-11-20', previousLow: 3.99 }), 'repeat'],
+    ['unknown', rec('unknown'), 'too-short'],
+    ['first-recorded', rec('first-recorded'), 'too-short'],
+    ['no classification', null, 'too-short'],
+  ] as const)('a %s price never fires the immediate alert; it joins the daily digest', (_label, recurrence, group) => {
+    const explicit = evaluateExplicitAlerts(
+      [makeAlert({ gameId: 72, ...providerDrop, ...watching, priceRecurrence: recurrence })],
+      minSnapshots, now, alertThrottleHours, true,
+    );
+    expect(explicit.notifications.map((n) => n.type)).toEqual(['digest']);
+    expect(explicit.notifications[0].digestGame?.group).toBe(group);
+    const auto = evaluateAutoAlertCandidates(
+      [makeCandidate({ gameId: 73, ...providerDrop, priceRecurrence: recurrence })],
+      minSnapshots, now, alertThrottleHours, true, effectiveUserId,
+    );
+    expect(auto.notifications.map((n) => n.type)).toEqual(['digest']);
+    expect(auto.notifications[0].digestGame?.group).toBe(group);
+  });
+
+  it('on a non-digest run a repeat produces nothing at all', () => {
+    const real = evaluateExplicitAlerts(
+      [makeAlert({ gameId: 74, ...providerDrop, ...watching, priceRecurrence: rec('repeat', { priorEpisodes: 1 }) })],
+      minSnapshots, now, alertThrottleHours, false,
+    );
+    expect(real.notifications).toEqual([]);
+  });
+
+  describe('checkPriceAlerts', () => {
+    beforeEach(() => {
+      vi.clearAllMocks();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(now);
+      mockCreateSyncLog.mockReturnValue(42);
+      mockGetFirstUserId.mockReturnValue('user-1');
+      mockGetConfig.mockReturnValue({ alertThrottleHours: 24, atlDigestHour: 12 } as ReturnType<typeof getEffectiveConfig>);
+      mockGetAlerts.mockReturnValue([]);
+      mockGetAutoAlertCandidates.mockReturnValue([]);
+      mockGetSetting.mockReturnValue(null);
+      mockGetNotificationPreferences.mockReturnValue(DEFAULT_PREFERENCES);
+      mockCreateNotification.mockReset();
+      mockCreateNotification.mockReturnValue(null);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('classifies with getPriceRecurrence for the run\'s date', async () => {
+      mockGetAlerts.mockReturnValue([makeAlert({ gameId: 80, ...providerDrop, ...watching })]);
+      mockGetPriceRecurrence.mockReturnValue(new Map([[80, rec('new', { previousLow: 4.99 })]]));
+      mockGetDiscordClient.mockReturnValue(makeMockDiscord());
+
+      await checkPriceAlerts();
+
+      expect(mockGetPriceRecurrence).toHaveBeenCalledWith([80], '2026-06-03');
+    });
+
+    it('the new-low alert carries "New low" and the previous low on both channels', async () => {
+      mockGetAlerts.mockReturnValue([makeAlert({ gameId: 81, title: 'Fresh Low', ...providerDrop, ...watching })]);
+      mockGetPriceRecurrence.mockReturnValue(new Map([[81, rec('new', { previousLow: 4.99 })]]));
+      const mockDiscord = makeMockDiscord();
+      mockGetDiscordClient.mockReturnValue(mockDiscord);
+
+      await checkPriceAlerts();
+
+      expect(mockDiscord.sendPriceAlert).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Fresh Low', recurrence: expect.objectContaining({ kind: 'new', previousLow: 4.99 }) }),
+      );
+      const inApp = mockCreateNotification.mock.calls.filter((c) => c[1] === 'deal-alert').map((c) => c[2]);
+      expect(inApp).toHaveLength(1);
+      expect(inApp[0].body).toBe('New low · was $4.99 — $3.99 on Steam (-80%)');
+      expect(mockDiscord.sendAtlDigest).not.toHaveBeenCalled();
+    });
+
+    it('a repeat never fires the immediate alert even though the provider low dropped', async () => {
+      mockGetAlerts.mockReturnValue([makeAlert({ gameId: 82, title: 'Again', ...providerDrop, ...watching })]);
+      mockGetPriceRecurrence.mockReturnValue(
+        new Map([[82, rec('repeat', { priorEpisodes: 2, lastSeen: '2025-11-20', previousLow: 3.99 })]]),
+      );
+      const mockDiscord = makeMockDiscord();
+      mockGetDiscordClient.mockReturnValue(mockDiscord);
+
+      await checkPriceAlerts();
+
+      expect(mockDiscord.sendPriceAlert).not.toHaveBeenCalled();
+      expect(mockDiscord.sendAtlDigest).toHaveBeenCalledWith(
+        [expect.objectContaining({ title: 'Again', group: 'repeat', detail: '3rd time near this price, last in Nov 2025' })],
+        'daily',
+      );
+      const titles = mockCreateNotification.mock.calls.map((c) => c[2].title);
+      expect(titles).toEqual(["Today's low prices (1 game)"]);
+    });
+
+    it('the daily digest is headed with the count and runs new lows, repeats, then too-short history', async () => {
+      mockGetAlerts.mockReturnValue([
+        // Listed in reverse of the digest order on purpose.
+        makeAlert({ id: 1, gameId: 91, title: 'Short', ...providerDrop, ...watching }),
+        makeAlert({ id: 2, gameId: 92, title: 'Repeat', ...providerDrop, ...watching }),
+        // A new low already announced at this price stays out of the immediate path.
+        makeAlert({ id: 3, gameId: 93, title: 'Still New', ...providerDrop, ...watching, notifiedLowPrice: 3.99 }),
+      ]);
+      mockGetPriceRecurrence.mockReturnValue(new Map([
+        [91, rec('unknown', { trackingSince: '2026-02-06' })],
+        [92, rec('repeat', { priorEpisodes: 1, lastSeen: '2025-11-20', previousLow: 3.99 })],
+        [93, rec('new', { previousLow: 4.99 })],
+      ]));
+      const mockDiscord = makeMockDiscord();
+      mockGetDiscordClient.mockReturnValue(mockDiscord);
+
+      await checkPriceAlerts();
+
+      expect(mockDiscord.sendPriceAlert).not.toHaveBeenCalled();
+      expect(mockDiscord.sendAtlDigest).toHaveBeenCalledTimes(1);
+      const [games, kind] = vi.mocked(mockDiscord.sendAtlDigest).mock.calls[0];
+      expect(kind).toBe('daily');
+      expect(games.map((g) => [g.title, g.group, g.detail])).toEqual([
+        ['Still New', 'new', 'New low · was $4.99'],
+        ['Repeat', 'repeat', '2nd time near this price, last in Nov 2025'],
+        ['Short', 'too-short', 'tracking since Feb 2026'],
+      ]);
+      const [inApp] = mockCreateNotification.mock.calls.map((c) => c[2]);
+      expect(inApp.title).toBe("Today's low prices (3 games)");
+      const inAppGames = (inApp.metadata as { games: Array<{ title: string; group: string }> }).games;
+      expect(inAppGames.map((g) => g.group)).toEqual(['new', 'repeat', 'too-short']);
+    });
+
+    it('a game whose history is short of launch joins the same digest, last', async () => {
+      mockGetAutoAlertCandidates.mockReturnValue([
+        makeCandidate({
+          gameId: 95, title: 'Short Span', ...providerDrop,
+          releaseDate: 'Apr 15, 2021', earliestSnapshotDate: '2026-02-06',
+        }),
+        makeCandidate({ gameId: 96, title: 'Repeat', ...providerDrop }),
+      ]);
+      mockGetPriceRecurrence.mockReturnValue(new Map([
+        [95, rec('unknown', { trackingSince: '2026-02-06' })],
+        [96, rec('repeat', { priorEpisodes: 3, lastSeen: '2024-12-01', previousLow: 3.99 })],
+      ]));
+      const mockDiscord = makeMockDiscord();
+      mockGetDiscordClient.mockReturnValue(mockDiscord);
+
+      await checkPriceAlerts();
+
+      expect(mockDiscord.sendAtlDigest).toHaveBeenCalledTimes(1);
+      const [games] = vi.mocked(mockDiscord.sendAtlDigest).mock.calls[0];
+      expect(games.map((g) => [g.title, g.group, g.detail])).toEqual([
+        ['Repeat', 'repeat', '4th time near this price, last in Dec 2024'],
+        ['Short Span', 'too-short', 'tracking since Feb 2026'],
+      ]);
+      expect(mockCreateNotification).toHaveBeenCalledTimes(1);
+      expect(mockSetSetting).toHaveBeenCalledWith('last_atl_digest_date', '2026-06-03', expect.any(String));
     });
   });
 });

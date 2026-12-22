@@ -1,26 +1,14 @@
 import Link from 'next/link';
-import { Clock, Star, DollarSign, Sparkles, TrendingDown, Users } from 'lucide-react';
+import { Clock, Star, DollarSign, TrendingDown, Users } from 'lucide-react';
 import type { EnrichedGame } from '@/types';
-import { getEffectivePlaytimeSource } from '@/lib/scoring/engine';
+import { purchaseBasisLabel, resolvePurchaseBasis } from '@/lib/scoring/engine';
 import { DealIndicator } from '@/components/prices/DealIndicator';
 import { ValueReceivedIndicator } from '@/components/prices/ValueReceivedIndicator';
+import { ValueTargetNote } from '@/components/prices/ValueTargetNote';
+import { StalePriceLabel } from '@/components/prices/StalePriceLabel';
+import { PriceRecurrenceLine } from '@/components/prices/PriceRecurrenceLine';
 import { gameDetailHref, type GameDetailOrigin } from '@/lib/utils/backNav';
 import { GameImage } from './GameImage';
-
-/** Relative-time label for ATL badges. */
-function formatAtlAge(atlHitDate: string): string {
-  const hit = new Date(atlHitDate + 'T00:00:00Z').getTime();
-  if (Number.isNaN(hit)) return 'recently';
-  const today = new Date();
-  const todayUtc = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
-  const days = Math.max(0, Math.round((todayUtc - hit) / (1000 * 60 * 60 * 24)));
-  if (days <= 0) return 'today';
-  if (days === 1) return 'yesterday';
-  if (days < 7) return `${days} days ago`;
-  if (days < 14) return 'last week';
-  if (days < 30) return `${Math.floor(days / 7)} weeks ago`;
-  return `${Math.floor(days / 30)} months ago`;
-}
 
 /**
  * GameCard - Displays a game in the grid view with key info at a glance.
@@ -35,15 +23,19 @@ interface GameCardProps {
 }
 
 export function GameCard({ game, from }: GameCardProps) {
-  // The playtime basis actually driving $/hour — lets the duration chip show the
-  // Steam-review median for HLTB-less released games (the same value $/hour uses),
-  // instead of a bare "No duration".
-  const effectivePlaytimeSource = getEffectivePlaytimeSource({
-    playtimeSource: game.playtimeSource,
+  // The purchase basis actually driving $/hour — the same resolution the deal
+  // score used — lets the duration chip name that source, and lets the
+  // value-target note stay distinct from it.
+  const basis = resolvePurchaseBasis({
+    playtimePreference: game.playtimeSource ?? null,
     hltbMain: game.hltbMain ?? null,
+    hltbManual: game.hltbManual ?? null,
     steamPlaytimeMedian: game.steamPlaytimeMedian ?? null,
+    steamPlaytimeSampleSize: game.steamPlaytimeSampleSize ?? null,
     isReleased: game.isReleased ?? null,
   });
+  const { source: effectivePlaytimeSource, hours: effectivePlaytimeHours } = basis;
+  const basisLabel = purchaseBasisLabel(basis, game.playtimeSourceChosenAt);
   return (
     <Link
       href={gameDetailHref(game.id, from)}
@@ -138,20 +130,17 @@ export function GameCard({ game, from }: GameCardProps) {
             <span className="text-[10px] text-muted-foreground/60">No reviews</span>
           )}
 
-          {/* Duration — HLTB main story, or the Steam-review median when HLTB is
-              missing (the same basis $/hour falls back to). */}
-          {effectivePlaytimeSource === 'hltb' && game.hltbMain !== undefined && game.hltbMain > 0 ? (
-            <span className="flex items-center gap-1 font-label">
+          {/* Duration — the purchase basis behind $/hour: story hours (cached or
+              entered) or the reviewers' median playtime, named by its source. */}
+          {effectivePlaytimeSource === 'hltb' && effectivePlaytimeHours !== null && effectivePlaytimeHours > 0 ? (
+            <span className="flex items-center gap-1 font-label" title={basisLabel}>
               <Clock className="h-3 w-3" />
-              {game.hltbMain}h
+              {effectivePlaytimeHours}h {basis.storyOrigin === 'manual' ? 'manual' : 'HLTB'}
             </span>
-          ) : effectivePlaytimeSource === 'steam_reviews' && game.steamPlaytimeMedian !== undefined ? (
-            <span
-              className="flex items-center gap-1 font-label"
-              title={`Median of ${game.steamPlaytimeSampleSize ?? 0} Steam reviewers' playtime`}
-            >
+          ) : effectivePlaytimeSource === 'steam_reviews' && effectivePlaytimeHours !== null ? (
+            <span className="flex items-center gap-1 font-label" title={basisLabel}>
               <Users className="h-3 w-3" />
-              ~{game.steamPlaytimeMedian}h
+              ~{effectivePlaytimeHours}h reviewers&apos; median
             </span>
           ) : game.reviewScore !== undefined ? (
             <span className="text-[10px] text-muted-foreground/60">No duration</span>
@@ -186,6 +175,7 @@ export function GameCard({ game, from }: GameCardProps) {
                   ${game.currentPrice.toFixed(2)}
                 </span>
               )}
+              <StalePriceLabel stale={game.priceIsStale} ageHours={game.priceAgeHours} />
             </div>
 
             {/* $/hour */}
@@ -200,6 +190,27 @@ export function GameCard({ game, from }: GameCardProps) {
           <div className="text-[10px] text-muted-foreground/60">No price data</div>
         )}
 
+        {/* New low, repeat or not judgeable — the one shared classification */}
+        {game.currentPrice !== undefined && (
+          <PriceRecurrenceLine
+            recurrence={game.priceRecurrence}
+            atLow={game.isAtHistoricalLow === true}
+            className="text-[10px]"
+          />
+        )}
+
+        {!game.isOwned && (
+          <ValueTargetNote
+            compact
+            state={game.valueTargetState}
+            hours={game.valueTargetHours}
+            hourlyRate={game.valueTargetHourlyRate}
+            estimateSource={effectivePlaytimeSource}
+            estimateHours={effectivePlaytimeHours}
+            estimateManual={basis.storyOrigin === 'manual'}
+          />
+        )}
+
         {/* Price-paid suggestion hint — links (via the card) to the detail-page confirm prompt */}
         {game.hasPricePaidSuggestion && game.pricePaidSuggested !== undefined && (
           <div className="flex items-center gap-1 text-[10px] font-label uppercase tracking-wide text-amber-400/90">
@@ -209,23 +220,10 @@ export function GameCard({ game, from }: GameCardProps) {
         )}
 
         {/* Deal-section badge — set by /deals page sections */}
-        {game.dealBadge === 'new-atl' && game.atlHitDate && (
-          <div className="flex items-center gap-1 text-[10px] font-label uppercase tracking-wide text-teal/80">
-            <Sparkles className="h-3 w-3" />
-            New ATL {formatAtlAge(game.atlHitDate)}
-          </div>
-        )}
         {game.dealBadge === 'below-avg' && game.belowAvgPercent !== undefined && game.belowAvgPercent > 0 && (
           <div className="flex items-center gap-1 text-[10px] font-label uppercase tracking-wide text-teal/80">
             <TrendingDown className="h-3 w-3" />
             {Math.round(game.belowAvgPercent)}% below 90d avg
-          </div>
-        )}
-        {/* Backward-compat for the legacy recent-deals view (no dealBadge set) */}
-        {!game.dealBadge && game.atlHitDate && (
-          <div className="flex items-center gap-1 text-[10px] font-label uppercase tracking-wide text-teal/80">
-            <Sparkles className="h-3 w-3" />
-            Hit ATL {formatAtlAge(game.atlHitDate)}
           </div>
         )}
       </div>

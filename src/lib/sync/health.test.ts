@@ -53,7 +53,7 @@ describe('evaluateSyncHealth', () => {
     const mockDiscord = makeMockDiscord();
     mockGetDiscordClient.mockReturnValue(mockDiscord);
 
-    await evaluateSyncHealth('hltb', { attempted: 0, succeeded: 0, failed: 0, skipped: 0 });
+    await evaluateSyncHealth('price-history-backfill', { attempted: 0, succeeded: 0, failed: 0, skipped: 0 });
 
     expect(mockDiscord.sendOperationalAlert).not.toHaveBeenCalled();
   });
@@ -62,8 +62,8 @@ describe('evaluateSyncHealth', () => {
     const mockDiscord = makeMockDiscord();
     mockGetDiscordClient.mockReturnValue(mockDiscord);
 
-    // hltb threshold is 0.20, rate here is 5/10 = 0.50
-    await evaluateSyncHealth('hltb', { attempted: 10, succeeded: 5, failed: 5, skipped: 0 });
+    // price-history-backfill threshold is 0.50, rate here is 5/10 = 0.50
+    await evaluateSyncHealth('price-history-backfill', { attempted: 10, succeeded: 5, failed: 5, skipped: 0 });
 
     expect(mockDiscord.sendOperationalAlert).not.toHaveBeenCalled();
   });
@@ -73,36 +73,36 @@ describe('evaluateSyncHealth', () => {
     mockGetDiscordClient.mockReturnValue(mockDiscord);
     mockGetRecentSyncStats.mockReturnValue([]);
 
-    // hltb threshold is 0.20, rate here is 1/10 = 0.10
-    await evaluateSyncHealth('hltb', { attempted: 10, succeeded: 1, failed: 9, skipped: 0 });
+    // price-history-backfill threshold is 0.50, rate here is 1/10 = 0.10
+    await evaluateSyncHealth('price-history-backfill', { attempted: 10, succeeded: 1, failed: 9, skipped: 0 });
 
     expect(mockDiscord.sendOperationalAlert).toHaveBeenCalledWith(
       expect.objectContaining({
-        title: 'Low Success Rate: hltb',
+        title: 'Low Success Rate: price-history-backfill',
         color: 0xf59e0b,
       })
     );
   });
 
-  it('does not alert for hltb when attempts are below the per-source floor', async () => {
+  it('does not alert for price-history-backfill when attempts are below the per-source floor', async () => {
     const mockDiscord = makeMockDiscord();
     mockGetDiscordClient.mockReturnValue(mockDiscord);
 
-    // hltb requires ≥10 attempts before firing; 4 attempts at 0% should be silent
-    await evaluateSyncHealth('hltb', { attempted: 4, succeeded: 0, failed: 0, skipped: 4 });
+    // price-history-backfill requires ≥10 attempts before firing; 4 attempts at 0% should be silent
+    await evaluateSyncHealth('price-history-backfill', { attempted: 4, succeeded: 0, failed: 0, skipped: 4 });
 
     expect(mockDiscord.sendOperationalAlert).not.toHaveBeenCalled();
   });
 
-  it('alerts for hltb below the attempt floor when the items failed, e.g. a run stopped early because HLTB is down', async () => {
+  it('alerts for price-history-backfill below the attempt floor when the items failed, e.g. a run stopped early because ITAD is down', async () => {
     const mockDiscord = makeMockDiscord();
     mockGetDiscordClient.mockReturnValue(mockDiscord);
     mockGetRecentSyncStats.mockReturnValue([]);
 
-    await evaluateSyncHealth('hltb', { attempted: 3, succeeded: 0, failed: 3, skipped: 0 });
+    await evaluateSyncHealth('price-history-backfill', { attempted: 3, succeeded: 0, failed: 3, skipped: 0 });
 
     expect(mockDiscord.sendOperationalAlert).toHaveBeenCalledWith(
-      expect.objectContaining({ title: 'Low Success Rate: hltb' })
+      expect.objectContaining({ title: 'Low Success Rate: price-history-backfill' })
     );
   });
 
@@ -296,7 +296,7 @@ describe('sendWeeklyHealthSummary', () => {
     const mockDiscord = makeMockDiscord();
     mockGetDiscordClient.mockReturnValue(mockDiscord);
     mockGetSyncLogsSince.mockImplementation(((source: string) =>
-      source === 'hltb'
+      source === 'metadata_refresh'
         ? [log({ status: 'partial', itemsProcessed: 0, itemsAttempted: 100, itemsFailed: 0 })]
         : [log({})]) as unknown as typeof getSyncLogsSince);
 
@@ -322,6 +322,8 @@ describe('sendWeeklyHealthSummary', () => {
     const names = arg.fields.map((f: { name: string }) => f.name);
     expect(names).toContain('steam_playtime');
     expect(names).toContain('itad_history');
+    // The retired HLTB source is no longer summarised, so it can never read as "No runs".
+    expect(names).not.toContain('hltb');
     expect(arg.color).toBe(0xf59e0b);
   });
 
