@@ -10,7 +10,7 @@ vi.mock('./index', async () => {
   return { getDb: () => db, schema: actualSchema };
 });
 
-import { getShelf, getShelfInputs, recordShelfShown, rotateShelf } from './queries';
+import { getShelf, getShelfInputs, recordShelfAccepted, recordShelfShown, rotateShelf } from './queries';
 
 const TODAY = new Date().toISOString().slice(0, 10);
 
@@ -153,5 +153,33 @@ describe('shelf events', () => {
     const rows = db.select().from(recommendationEvents).all();
     expect(rows.filter((r) => r.dismissedAt !== null).map((r) => r.bucket)).toEqual(['shelf-wanted']);
     expect(rows.find((r) => r.dismissedAt !== null)?.shownAt.slice(0, 10)).toBe(TODAY);
+  });
+
+  it('rotates a card the user opened today, and the shelf leaves it out', () => {
+    const [a, b, c, d] = [1, 2, 3, 4].map((h) => wantedGame(`W${h}`, h));
+    expect(ids()).toEqual([a, b, c]);
+    recordShelfShown('default', [a, b, c].map((gameId) => ({ gameId, bucket: 'shelf-wanted' as const, reason: 'wanted' as const })));
+    expect(recordShelfAccepted('default', a)).toBe(true);
+    expect(rotateShelf('default', [a])).toBe(1);
+    const shelf = ids();
+    expect(shelf).not.toContain(a);
+    expect(shelf).toEqual([b, c, d]);
+  });
+
+  it('does not rotate an already dismissed event twice', () => {
+    const g = wantedGame('Opened', 3);
+    recordShelfShown('default', [{ gameId: g, bucket: 'shelf-wanted', reason: 'wanted' }]);
+    expect(recordShelfAccepted('default', g)).toBe(true);
+    expect(rotateShelf('default', [g])).toBe(1);
+    const firstDismissedAt = db.select().from(recommendationEvents).get()?.dismissedAt;
+    expect(rotateShelf('default', [g])).toBe(0);
+    expect(db.select().from(recommendationEvents).get()?.dismissedAt).toBe(firstDismissedAt);
+  });
+
+  it('does not rotate an opened card shown on an earlier day', () => {
+    const g = wantedGame('Opened yesterday', 3);
+    shelfEvent(g, 1, { acceptedAt: `${day(1)}T13:00:00.000Z` });
+    expect(rotateShelf('default', [g])).toBe(0);
+    expect(db.select().from(recommendationEvents).get()?.dismissedAt).toBeNull();
   });
 });
