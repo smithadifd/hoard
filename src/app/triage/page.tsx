@@ -27,7 +27,7 @@ export default async function TriagePage({
   const mode = view === 'value' ? 'value' as const : view === 'library' ? 'rating' as const : 'interest' as const;
 
   const descriptions: Record<string, string> = {
-    library: 'Rate how much you enjoy each owned game. Ratings influence deal scores and recommendations.',
+    library: 'Rate your interest in each owned game. Higher interest = better deal scores.',
     wishlist: 'Rate your interest in each wishlisted game. Higher interest = better deal scores.',
     'missing-hltb': 'Games missing main-story times. Enter hours manually; cached extras and completionist times are kept separately.',
     value: 'Was it worth it? Rate games you’ve played but not yet graded — your rating leads the value verdict.',

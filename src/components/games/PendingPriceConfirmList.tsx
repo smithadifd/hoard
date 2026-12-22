@@ -19,12 +19,18 @@ interface PendingPriceConfirmListProps {
  * Honesty tenet carries over unchanged: nothing here writes `pricePaid` except
  * an explicit accept or adjust. "Not now" dismisses a row for good (reuses the
  * existing single-game dismiss action) without ever writing a price.
+ *
+ * Each row carries an optional "Date bought" field. A date the user already
+ * confirmed is prefilled ahead of the date the purchase was detected, so a
+ * later price confirm cannot blank it. Every confirm sends the date the row
+ * shows (empty = the user cleared it, or none was known).
  */
 export function PendingPriceConfirmList({ initialPending }: PendingPriceConfirmListProps) {
   const [items, setItems] = useState(initialPending);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [editingId, setEditingId] = useState<number | null>(null);
   const [drafts, setDrafts] = useState<Record<number, string>>({});
+  const [dateDrafts, setDateDrafts] = useState<Record<number, string>>({});
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
@@ -90,12 +96,26 @@ export function PendingPriceConfirmList({ initialPending }: PendingPriceConfirmL
     }
   };
 
-  const acceptAll = () => submitBulkConfirm(items.map((i) => ({ gameId: i.gameId })));
+  // The date the row shows: the user's edit (including a clear), else the
+  // confirmed date, else the detected date. Empty = unknown (null).
+  const dateShown = (item: PendingPriceSuggestion): string =>
+    dateDrafts[item.gameId] ?? item.purchasedAt ?? item.purchasedAtSuggested ?? '';
+  const dateFor = (gameId: number): string | null => {
+    const item = items.find((i) => i.gameId === gameId);
+    return item ? dateShown(item) || null : null;
+  };
+
+  const acceptAll = () =>
+    submitBulkConfirm(items.map((i) => ({ gameId: i.gameId, purchasedAt: dateFor(i.gameId) })));
 
   const acceptSelected = () =>
-    submitBulkConfirm(items.filter((i) => selected.has(i.gameId)).map((i) => ({ gameId: i.gameId })));
+    submitBulkConfirm(
+      items
+        .filter((i) => selected.has(i.gameId))
+        .map((i) => ({ gameId: i.gameId, purchasedAt: dateFor(i.gameId) })),
+    );
 
-  const acceptOne = (gameId: number) => submitBulkConfirm([{ gameId }]);
+  const acceptOne = (gameId: number) => submitBulkConfirm([{ gameId, purchasedAt: dateFor(gameId) }]);
 
   const startEditing = (gameId: number, suggested: number) => {
     // Seed the draft with the suggested amount immediately so "Save" works even
@@ -108,7 +128,7 @@ export function PendingPriceConfirmList({ initialPending }: PendingPriceConfirmL
     const raw = drafts[gameId];
     const value = raw !== undefined ? parseFloat(raw) : NaN;
     if (Number.isNaN(value) || value < 0) return;
-    submitBulkConfirm([{ gameId, value }]);
+    submitBulkConfirm([{ gameId, value, purchasedAt: dateFor(gameId) }]);
   };
 
   const dismissOne = async (gameId: number) => {
@@ -193,6 +213,17 @@ export function PendingPriceConfirmList({ initialPending }: PendingPriceConfirmL
                   <Sparkles className="h-3 w-3" />
                   Est. ${item.pricePaidSuggested.toFixed(2)}
                 </span>
+                <label className="flex items-center gap-1 text-xs text-muted-foreground">
+                  Date bought
+                  <input
+                    type="date"
+                    aria-label={`Date bought for ${item.title}`}
+                    value={dateShown(item)}
+                    onChange={(e) => setDateDrafts((prev) => ({ ...prev, [item.gameId]: e.target.value }))}
+                    disabled={busy}
+                    className="px-2 py-1 rounded-md bg-background border border-input text-xs focus:outline-none focus:ring-2 focus:ring-ring"
+                  />
+                </label>
 
                 <div className="flex items-center gap-2 ml-auto">
                   {isEditing ? (

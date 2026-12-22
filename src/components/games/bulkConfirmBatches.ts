@@ -17,6 +17,8 @@ export const BULK_CONFIRM_MAX_BATCH = 200;
 export interface BulkConfirmApiEntry {
   gameId: number;
   value?: number;
+  /** Purchase date shown beside the price (YYYY-MM-DD), or null = unknown. */
+  purchasedAt?: string | null;
 }
 
 export interface BulkConfirmBatchResult {

@@ -318,7 +318,12 @@ export default async function GameDetailPage({
 
           {/* Price-paid suggestion — nudge to confirm a captured estimate (Phase 3) */}
           {!isLookupMode && game.isOwned && game.hasPricePaidSuggestion && game.pricePaidSuggested !== undefined && (
-            <PricePaidSuggestionPrompt gameId={game.id} suggested={game.pricePaidSuggested} />
+            <PricePaidSuggestionPrompt
+              gameId={game.id}
+              suggested={game.pricePaidSuggested}
+              purchasedAt={game.purchasedAt}
+              suggestedDate={game.purchasedAtSuggested}
+            />
           )}
 
           {/* Description */}
@@ -453,7 +458,12 @@ export default async function GameDetailPage({
           {/* Price Paid Editor — owned games only (unlocks the realized $/hr lens).
               Hidden while a suggestion is pending; the prompt above handles entry then. */}
           {!isLookupMode && game.isOwned && !game.hasPricePaidSuggestion && (
-            <PricePaidEditor gameId={game.id} pricePaid={game.pricePaid} />
+            <PricePaidEditor
+              gameId={game.id}
+              pricePaid={game.pricePaid}
+              purchasedAt={game.purchasedAt}
+              purchasedAtSuggested={game.purchasedAtSuggested}
+            />
           )}
 
           {/* Enjoyment Rating Editor — owned games only. Once set, the rating leads

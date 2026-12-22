@@ -184,9 +184,17 @@ export async function runMigrations({
         }
       }
 
-      console.log(`[startup] Applying migration: ${tag}`);
       const statements = sqlContent.split('--> statement-breakpoint');
+      // Recheck the journal under the write lock (BEGIN IMMEDIATE): another
+      // starter may have applied this migration after the applied set above was
+      // read. Statements and journal row commit together, so a stopped attempt
+      // leaves neither and a rerun applies the migration exactly once.
       const runAll = db.transaction(() => {
+        const alreadyApplied = db
+          .prepare('SELECT 1 FROM __drizzle_migrations WHERE hash = ? LIMIT 1')
+          .get(tag) !== undefined;
+        if (alreadyApplied) return false;
+        console.log(`[startup] Applying migration: ${tag}`);
         for (const statement of statements) {
           const trimmed = statement.trim();
           if (trimmed) db.exec(trimmed);
@@ -195,9 +203,9 @@ export async function runMigrations({
           tag,
           Date.now(),
         );
+        return true;
       });
-      runAll();
-      migrationsRan++;
+      if (runAll.immediate()) migrationsRan++;
     }
 
     if (migrationsRan > 0) {

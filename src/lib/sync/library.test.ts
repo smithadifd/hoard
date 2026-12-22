@@ -18,6 +18,7 @@ vi.mock('../db/queries', () => ({
   cascadePurchaseCleanup: vi.fn(),
   reconcileOwnership: vi.fn(),
   capturePricePaidSuggestions: vi.fn(),
+  capturePurchaseDateSuggestions: vi.fn(),
   countOwnedGames: vi.fn(),
   getSetting: vi.fn(),
 }));
@@ -45,6 +46,7 @@ import {
   cascadePurchaseCleanup,
   reconcileOwnership,
   capturePricePaidSuggestions,
+  capturePurchaseDateSuggestions,
   countOwnedGames,
   getSetting,
 } from '../db/queries';
@@ -63,6 +65,7 @@ const mockGetPreOwnership = vi.mocked(getPreOwnershipState);
 const mockCascadePurchase = vi.mocked(cascadePurchaseCleanup);
 const mockReconcile = vi.mocked(reconcileOwnership);
 const mockCapture = vi.mocked(capturePricePaidSuggestions);
+const mockCaptureDate = vi.mocked(capturePurchaseDateSuggestions);
 const mockCountOwned = vi.mocked(countOwnedGames);
 const mockGetSetting = vi.mocked(getSetting);
 const mockEmit = vi.mocked(emitNotification);
@@ -106,7 +109,7 @@ describe('syncLibrary', () => {
     mockCountOwned.mockReturnValue(5);
     mockFetchNetNew.mockResolvedValue({ snapshotted: 0 });
     mockGetSetting.mockReturnValue(null); // null → suggestions enabled (!== 'false')
-    mockEmit.mockResolvedValue({ inAppDelivered: false, discordDelivered: false });
+    mockEmit.mockResolvedValue({ inAppDelivered: false, discordDelivered: false, inAppStatus: 'suppressed', discordStatus: 'suppressed' });
   });
 
   it('syncs all games from Steam into the database', async () => {
@@ -565,6 +568,50 @@ describe('syncLibrary', () => {
     await syncLibrary();
 
     expect(mockFetchNetNew).not.toHaveBeenCalled();
+  });
+
+  it('suggests a purchase date for a wishlist→owned purchase', async () => {
+    const games = [makeSteamGame(440, 'TF2', 100)];
+    mockGetSteamClient.mockReturnValue(asSteamClient({
+      getOwnedGames: vi.fn().mockResolvedValue({ game_count: 1, games }),
+    }));
+    mockUpsertGame.mockReturnValue(10);
+    mockGetExisting.mockReturnValue(new Map([[440, { id: 10, title: 'TF2' }]]));
+    mockGetPreOwnership.mockReturnValue([{ gameId: 10, wasOwned: false, wasWishlisted: true }]);
+
+    await syncLibrary();
+
+    expect(mockCaptureDate).toHaveBeenCalledWith([10], 'user-1');
+  });
+
+  it('suggests a purchase date for a net-new owned add even when ITAD finds no price', async () => {
+    const games = [makeSteamGame(999, 'Obscure Game', 30)];
+    mockGetSteamClient.mockReturnValue(asSteamClient({
+      getOwnedGames: vi.fn().mockResolvedValue({ game_count: 1, games }),
+    }));
+    mockUpsertGame.mockReturnValue(88);
+    mockGetExisting.mockReturnValue(new Map());
+    mockGetPreOwnership.mockReturnValue([]);
+    mockFetchNetNew.mockResolvedValue({ snapshotted: 0 });
+
+    await syncLibrary();
+
+    expect(mockCaptureDate).toHaveBeenCalledWith([88], 'user-1');
+  });
+
+  it('does not suggest purchase dates when suggestions are disabled', async () => {
+    mockGetSetting.mockReturnValue('false');
+    const games = [makeSteamGame(440, 'TF2', 100)];
+    mockGetSteamClient.mockReturnValue(asSteamClient({
+      getOwnedGames: vi.fn().mockResolvedValue({ game_count: 1, games }),
+    }));
+    mockUpsertGame.mockReturnValue(10);
+    mockGetExisting.mockReturnValue(new Map([[440, { id: 10, title: 'TF2' }]]));
+    mockGetPreOwnership.mockReturnValue([{ gameId: 10, wasOwned: false, wasWishlisted: true }]);
+
+    await syncLibrary();
+
+    expect(mockCaptureDate).not.toHaveBeenCalled();
   });
 
   it('sets playtimeRecentMinutes to 0 when playtime_2weeks is undefined', async () => {

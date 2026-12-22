@@ -143,3 +143,22 @@ it('keeps a free offer and an invalid target as separate detail-view states', as
   expect(screen.getByText('No hourly target — cannot say what play would meet it')).toBeTruthy();
   expect(screen.queryByText(/if you play 8 hours/)).toBeNull();
 });
+
+it('shows a date saved before the price arrived on the confirm prompt, not the detected date', async () => {
+  getGame.mockReturnValue({
+    id: 1,
+    steamAppId: 1,
+    title: 'Owned game',
+    source: 'library',
+    genres: [],
+    tags: [],
+    isOwned: true,
+    playtimeMinutes: 0,
+    hasPricePaidSuggestion: true,
+    pricePaidSuggested: 9.99,
+    purchasedAt: '2015-03-02',
+    purchasedAtSuggested: '2026-12-01',
+  });
+  render(await GameDetailPage({ params: Promise.resolve({ id: '1' }), searchParams: Promise.resolve({}) }));
+  expect((screen.getByLabelText('Date bought') as HTMLInputElement).value).toBe('2015-03-02');
+});

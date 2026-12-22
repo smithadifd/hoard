@@ -868,6 +868,46 @@ export function capturePricePaidSuggestions(
   return captured;
 }
 
+/**
+ * Record the purchase-detection date as a *suggested* purchase date for games
+ * the library sync just saw become owned (wishlist→owned, or a net-new owned
+ * add). The date (YYYY-MM-DD, default today in UTC) only prefills the confirm
+ * step beside the price; it is never read as a purchase date, and it becomes
+ * `purchasedAt` only when the user confirms it.
+ *
+ * A game whose purchase date is already confirmed (`purchasedAt` set) is left
+ * untouched, so a resync can never move a date the user gave. Returns the
+ * number of rows that got a suggestion.
+ *
+ * Pure synchronous DB writes — safe to call inside the syncLibrary transaction.
+ */
+export function capturePurchaseDateSuggestions(
+  gameIds: number[],
+  userId: string,
+  detectedOn: string = new Date().toISOString().slice(0, 10),
+): number {
+  if (gameIds.length === 0) return 0;
+  const db = getDb();
+  const now = new Date().toISOString();
+  let suggested = 0;
+  for (let i = 0; i < gameIds.length; i += 500) {
+    const batch = gameIds.slice(i, i + 500);
+    const result = db
+      .update(userGames)
+      .set({ purchasedAtSuggested: detectedOn, updatedAt: now })
+      .where(
+        and(
+          eq(userGames.userId, userId),
+          inArray(userGames.gameId, batch),
+          sql`${userGames.purchasedAt} IS NULL`,
+        ),
+      )
+      .run();
+    suggested += result.changes;
+  }
+  return suggested;
+}
+
 // ============================================
 // Price-paid suggestion: bulk confirm/adjust (backlog UI)
 //
@@ -882,6 +922,13 @@ export interface PendingPriceSuggestion {
   title: string;
   headerImageUrl: string | null;
   pricePaidSuggested: number;
+  /**
+   * Confirmed purchase date (YYYY-MM-DD) already saved, often before the price
+   * arrived. The confirm list prefills this ahead of the detected date. Null = none.
+   */
+  purchasedAt: string | null;
+  /** Detected purchase date (YYYY-MM-DD) to prefill when nothing is confirmed; null = none detected. */
+  purchasedAtSuggested: string | null;
 }
 
 /**
@@ -902,6 +949,8 @@ export function getPendingPricePaidSuggestions(userId: string): PendingPriceSugg
       title: games.title,
       headerImageUrl: games.headerImageUrl,
       pricePaidSuggested: userGames.pricePaidSuggested,
+      purchasedAt: userGames.purchasedAt,
+      purchasedAtSuggested: userGames.purchasedAtSuggested,
     })
     .from(userGames)
     .innerJoin(games, eq(games.id, userGames.gameId))
@@ -922,6 +971,8 @@ export function getPendingPricePaidSuggestions(userId: string): PendingPriceSugg
     title: r.title,
     headerImageUrl: r.headerImageUrl,
     pricePaidSuggested: r.pricePaidSuggested as number,
+    purchasedAt: r.purchasedAt ?? null,
+    purchasedAtSuggested: r.purchasedAtSuggested ?? null,
   }));
 }
 
@@ -955,6 +1006,12 @@ export interface BulkConfirmEntry {
   gameId: number;
   /** User-adjusted amount to write instead of the stored suggestion ("adjust"). Omit to accept as-is. */
   value?: number;
+  /**
+   * Purchase date the user confirmed beside the price (YYYY-MM-DD), or null for
+   * unknown. Omit to leave the stored purchase date untouched — the detected
+   * suggestion is never written unless the caller sends it here.
+   */
+  purchasedAt?: string | null;
 }
 
 export interface BulkConfirmResult {
@@ -988,8 +1045,11 @@ export interface BulkConfirmResult {
  *     resurrect a "not now".
  *   - an unknown gameId (no user_games row) is skipped.
  *
- * Pure synchronous DB writes; no external calls, no schema change — reads/writes
- * only the existing pricePaid / pricePaidSuggested / pricePaidAt columns.
+ * The purchase date follows the same rule as the single-game PATCH: it is written
+ * only when the entry names it (`purchasedAt`, a date or null), which also clears
+ * the detected-date suggestion. An entry without it leaves `purchasedAt` as it was.
+ *
+ * Pure synchronous DB writes; no external calls.
  */
 export function bulkConfirmPricePaidSuggestions(
   entries: BulkConfirmEntry[],
@@ -1000,7 +1060,7 @@ export function bulkConfirmPricePaidSuggestions(
   const applied: number[] = [];
   const skipped: number[] = [];
 
-  for (const { gameId, value } of entries) {
+  for (const { gameId, value, purchasedAt } of entries) {
     const ug = db
       .select({
         isOwned: userGames.isOwned,
@@ -1043,6 +1103,7 @@ export function bulkConfirmPricePaidSuggestions(
         pricePaid: finalValue,
         pricePaidAt: now,
         pricePaidSuggested: null,
+        ...(purchasedAt !== undefined && { purchasedAt, purchasedAtSuggested: null }),
         updatedAt: now,
       })
       .where(
@@ -2150,6 +2211,8 @@ export function getEnrichedGameById(gameId: number, userId: string): EnrichedGam
       pricePaid: userGames.pricePaid,
       pricePaidSuggested: userGames.pricePaidSuggested,
       pricePaidSuggestionDismissedAt: userGames.pricePaidSuggestionDismissedAt,
+      purchasedAt: userGames.purchasedAt,
+      purchasedAtSuggested: userGames.purchasedAtSuggested,
       completionStatus: userGames.completionStatus,
       backlogState: userGames.backlogState,
       priority: userGames.priority,
@@ -2189,6 +2252,8 @@ export function getEnrichedGameById(gameId: number, userId: string): EnrichedGam
   game.steamPlaytimeMissCount = row.steamPlaytimeMissCount ?? undefined;
   game.priceHistoryBackfilledAt = row.priceHistoryBackfilledAt?.toISOString() ?? undefined;
   game.priceHistoryMissCount = row.priceHistoryMissCount ?? 0;
+  game.purchasedAt = row.purchasedAt ?? undefined;
+  game.purchasedAtSuggested = row.purchasedAtSuggested ?? undefined;
 
   if (snapshot) {
     applySnapshotToGame(game, snapshot, {
@@ -3230,6 +3295,13 @@ export function getPriceHistoryRetryCandidates(
   }));
 }
 
+/**
+ * Record today's live price for one store. The price check runs twice a day
+ * and both writes share the UTC date, so a conflict upserts the live fields
+ * instead of dropping the later check. snapshot_date, game_id, store and
+ * created_at are left alone. History backfill goes through
+ * bulkInsertPriceSnapshots, which still ignores conflicts.
+ */
 export function insertPriceSnapshot(data: {
   gameId: number;
   store: string;
@@ -3244,6 +3316,12 @@ export function insertPriceSnapshot(data: {
 }): void {
   const db = getDb();
   const now = new Date().toISOString().split('T')[0]; // YYYY-MM-DD
+  const currency = data.currency ?? 'USD';
+  // Null, not omitted: a later same-day write must clear a field the caller
+  // left out, matching what a fresh insert would store.
+  const url = data.url ?? null;
+  const historicalLowPrice = data.historicalLowPrice ?? null;
+  const dealScore = data.dealScore ?? null;
 
   db.insert(priceSnapshots)
     .values({
@@ -3252,15 +3330,25 @@ export function insertPriceSnapshot(data: {
       priceCurrent: data.priceCurrent,
       priceRegular: data.priceRegular,
       discountPercent: data.discountPercent,
-      currency: data.currency ?? 'USD',
-      url: data.url,
+      currency,
+      url,
       isHistoricalLow: data.isHistoricalLow,
-      historicalLowPrice: data.historicalLowPrice,
-      dealScore: data.dealScore,
+      historicalLowPrice,
+      dealScore,
       snapshotDate: now,
     })
-    .onConflictDoNothing({
+    .onConflictDoUpdate({
       target: [priceSnapshots.gameId, priceSnapshots.store, priceSnapshots.snapshotDate],
+      set: {
+        priceCurrent: data.priceCurrent,
+        priceRegular: data.priceRegular,
+        discountPercent: data.discountPercent,
+        currency,
+        url,
+        isHistoricalLow: data.isHistoricalLow,
+        historicalLowPrice,
+        dealScore,
+      },
     })
     .run();
 }
@@ -3494,8 +3582,9 @@ function daysAgoDate(days: number): string {
  * Record a playtime data point for a game. Called during library-sync BEFORE
  * upsertUserGame overwrites the stored total, so the accumulating series is the
  * history the old code destroyed. Deduped on (gameId, userId, snapshotDate): a
- * second sync the same day is a no-op (first-write-wins), mirroring
- * insertPriceSnapshot's onConflictDoNothing.
+ * second sync the same day is a no-op (first-write-wins) via onConflictDoNothing.
+ * Price snapshots do not share this rule: insertPriceSnapshot upserts the day's
+ * live price fields.
  */
 export function insertPlaytimeSnapshot(data: {
   gameId: number;
@@ -4405,6 +4494,8 @@ export function updateUserGame(
     wishlistedLocally: boolean;
     autoAlertDisabled: boolean;
     pricePaid: number | null;
+    /** YYYY-MM-DD the user bought the game, or null = unknown. Independent of pricePaid. */
+    purchasedAt: string | null;
     enjoymentRating: number | null;
     /** Action flag (not a column): "Not now" on a price-paid suggestion → stamp dismissed. */
     dismissPriceSuggestion: boolean;
@@ -4423,7 +4514,7 @@ export function updateUserGame(
         : undefined;
 
   // Only spread known user_games columns to prevent unexpected fields leaking through
-  const { personalInterest, notes, isWatchlisted, isIgnored, priceThreshold, isWishlisted, wishlistedLocally, autoAlertDisabled, pricePaid, enjoymentRating, dismissPriceSuggestion } = updates;
+  const { personalInterest, notes, isWatchlisted, isIgnored, priceThreshold, isWishlisted, wishlistedLocally, autoAlertDisabled, pricePaid, purchasedAt, enjoymentRating, dismissPriceSuggestion } = updates;
 
   const result = db
     .update(userGames)
@@ -4443,6 +4534,10 @@ export function updateUserGame(
         pricePaidAt: pricePaid === null ? null : now,
         ...(pricePaid !== null && { pricePaidSuggested: null }),
       }),
+      // The purchase date is written only when the caller names it (a date, or null
+      // for unknown); that also consumes the detected-date suggestion. A price
+      // write or correction without it leaves a confirmed date unchanged.
+      ...(purchasedAt !== undefined && { purchasedAt, purchasedAtSuggested: null }),
       // Stamp enjoymentRatedAt when a rating is recorded; clear it when the rating is cleared (null).
       ...(enjoymentRating !== undefined && {
         enjoymentRating,
@@ -5375,7 +5470,8 @@ export interface AutoAlertCandidate {
 
 /**
  * Get wishlisted, released games at ATL with deal score >= minScore
- * that don't have an explicit price alert and haven't opted out.
+ * that don't have an active price alert and haven't opted out.
+ * An inactive row (unwatch deactivates, it does not delete) does not exclude.
  */
 export function getAutoAlertCandidates(userId: string, minDealScore: number): AutoAlertCandidate[] {
   const db = getDb();
@@ -5446,7 +5542,7 @@ export function getAutoAlertCandidates(userId: string, minDealScore: number): Au
       AND (ps.deal_score >= ${minDealScore} OR ps.price_current = 0)
       AND NOT EXISTS (
         SELECT 1 FROM price_alerts pa
-        WHERE pa.game_id = g.id AND pa.user_id = ${userId}
+        WHERE pa.game_id = g.id AND pa.user_id = ${userId} AND pa.is_active = 1
       )
   `) as RawRow[];
 
@@ -5690,13 +5786,13 @@ export function getValueReceivedOverview(userId: string, filters?: GameFilters):
  * fabricate one (mirrors the honest-boundary convention in
  * capturePricePaidSuggestions).
  *
- * The purchase-time snapshot join is a best-effort approximation: it picks the
- * closest snapshot on or before `pricePaidAt` (ties broken by cheapest store,
- * same tie-break `capturePricePaidSuggestions` uses), so store/discount/deal
- * score are null whenever `pricePaidAt` was never stamped (pre-dates that
- * column) or the game has no price history from before the purchase — the
- * caller (the pure aggregation layer) buckets those as "Unknown" rather than
- * guessing.
+ * The purchase-time snapshot join picks the closest snapshot on or before the
+ * confirmed purchase date `purchasedAt` (ties broken by cheapest store, same
+ * tie-break `capturePricePaidSuggestions` uses), so store/discount/deal score are
+ * null whenever the purchase date is unknown (`purchasedAt` NULL) or the game has
+ * no price history from before the purchase — the caller (the pure aggregation
+ * layer) buckets those as "Unknown" rather than guessing. `pricePaidAt` is the
+ * time a price was typed in, not a purchase date, and is never used as one.
  */
 export function getDealOutcomeInputs(userId: string): DealOutcomeInput[] {
   const db = getDb();
@@ -5705,7 +5801,7 @@ export function getDealOutcomeInputs(userId: string): DealOutcomeInput[] {
     SELECT ug.game_id as gameId,
            g.title as title,
            ug.price_paid as pricePaid,
-           ug.price_paid_at as pricePaidAt,
+           ug.purchased_at as purchasedAt,
            ug.playtime_minutes as playtimeMinutes,
            ug.playtime_source as playtimeSource,
            g.hltb_main as hltbMain,
@@ -5722,7 +5818,7 @@ export function getDealOutcomeInputs(userId: string): DealOutcomeInput[] {
     gameId: number;
     title: string;
     pricePaid: number;
-    pricePaidAt: string | null;
+    purchasedAt: string | null;
     playtimeMinutes: number | null;
     playtimeSource: string | null;
     hltbMain: number | null;
@@ -5754,16 +5850,17 @@ export function getDealOutcomeInputs(userId: string): DealOutcomeInput[] {
     else genresByGame.set(r.gameId, [r.name]);
   }
 
-  // Purchase-time snapshot — the closest one on or before pricePaidAt, cheapest
+  // Purchase-time snapshot — the closest one on or before purchasedAt, cheapest
   // store first on a same-date tie. One query per priced game (bounded by the
-  // owned+priced library, not the full catalog); no snapshot ⇒ left null.
+  // owned+priced library, not the full catalog); unknown purchase date or no
+  // snapshot ⇒ left null.
   const snapshotByGame = new Map<
     number,
     { store: string; discountPercent: number | null; dealScore: number | null }
   >();
   for (const r of rows) {
-    if (!r.pricePaidAt) continue;
-    const purchaseDate = r.pricePaidAt.slice(0, 10); // normalize to YYYY-MM-DD
+    if (!r.purchasedAt) continue;
+    const purchaseDate = r.purchasedAt.slice(0, 10); // normalize to YYYY-MM-DD
     const snap = db
       .select({
         store: priceSnapshots.store,
