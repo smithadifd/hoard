@@ -7,7 +7,8 @@
  * The queries are synchronous, so a stuck one cannot be timed out from within
  * its own process. This process starts the queries in a second one and kills
  * that one at the limit. Ends with 0 when every read finished in time or there
- * is no account yet, and with 1 otherwise. Prints read names and timings only.
+ * is no account yet, and with 1 otherwise. A report that is not whole fails the
+ * check. Prints read names, timings and error codes only.
  */
 
 import { spawn } from 'node:child_process';
@@ -21,7 +22,8 @@ const MAX_LIMIT_MS = 60000;
 // How long to wait for the killed process to be gone before giving up on it.
 const KILL_GRACE_MS = 2000;
 
-const REPORT_LINE = /^(start|done|fail|skip|end)(?: ([\w.]+))?(?: ([\w.]+))?$/;
+// The lines src/lib/pageCheck.ts describes. Anything else is malformed.
+const REPORT_LINE = /^(?:start [\w.]+|done [\w.]+ \d+\.\d|fail [\w.]+ [\w.]+|skip|end)$/;
 
 /** Reads PAGE_CHECK_LIMIT_MS. A value that is not a usable limit is an error. */
 export function parseLimitMs(raw) {
@@ -52,8 +54,10 @@ export function runCheck({ workerPath, limitMs, print, env = process.env }) {
 
     let buffered = '';
     let currentRead = null;
+    let lastRead = null;
     let started = false;
     let outcome = null;
+    let malformed = false;
     let failedReads = 0;
     let totalMs = 0;
     let killedAtLimit = false;
@@ -80,10 +84,24 @@ export function runCheck({ workerPath, limitMs, print, env = process.env }) {
       }, limitMs);
     };
 
+    /** Whether the line is well formed and may come at this point of the report. */
+    const isExpected = (line) => {
+      if (!REPORT_LINE.test(line)) return false;
+      if (outcome !== null) return false;
+      const [kind, read] = line.split(' ');
+      if (kind === 'done' || kind === 'fail') return read === currentRead;
+      if (currentRead !== null) return false;
+      if (kind === 'skip') return lastRead === 'account';
+      return kind === 'start' || lastRead !== null;
+    };
+
     const onLine = (line) => {
-      const match = REPORT_LINE.exec(line);
-      if (!match) return;
-      const [, kind, read, value] = match;
+      if (!isExpected(line)) {
+        // Only noted, never printed: the line could hold library data.
+        malformed = true;
+        return;
+      }
+      const [kind, read, value] = line.split(' ');
       if (kind === 'start') {
         // Starting Node and loading the code is bounded too, but does not use
         // up the time allowed for the reads.
@@ -93,10 +111,12 @@ export function runCheck({ workerPath, limitMs, print, env = process.env }) {
       } else if (kind === 'done') {
         totalMs += Number(value);
         currentRead = null;
+        lastRead = read;
         print(`  ${read}: ${value} ms`);
       } else if (kind === 'fail') {
         failedReads += 1;
         currentRead = null;
+        lastRead = read;
         print(`  ${read}: failed (${value})`);
       } else {
         outcome = kind;
@@ -114,12 +134,18 @@ export function runCheck({ workerPath, limitMs, print, env = process.env }) {
     worker.on('error', () => finish(false, 'Page check failed: the query process could not be started.'));
     worker.on('close', (code, signal) => {
       const total = `${totalMs.toFixed(1)} ms`;
+      const endedEarly = `Page check failed: the query process ended early (${signal ?? `exit code ${code}`})${during()}.`;
       if (killedAtLimit) {
         finish(false, `${overLimit()} It was stopped.`);
       } else if (failedReads > 0) {
         finish(false, 'Page check failed: a read ended with an error.');
-      } else if (code !== 0 || outcome === null) {
-        finish(false, `Page check failed: the query process ended early (${signal ?? `exit code ${code}`})${during()}.`);
+      } else if (code !== 0) {
+        finish(false, endedEarly);
+      } else if (malformed || buffered !== '') {
+        // Text left in the buffer is a last line that was never finished.
+        finish(false, 'Page check failed: the report of the query process is malformed.');
+      } else if (outcome === null) {
+        finish(false, endedEarly);
       } else if (totalMs > limitMs) {
         finish(false, `Page check failed: the reads took ${total}, over the limit of ${limitMs} ms.`);
       } else if (outcome === 'skip') {

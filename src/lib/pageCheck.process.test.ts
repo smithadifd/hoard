@@ -122,7 +122,10 @@ describe('a script that does not finish cleanly', () => {
   }, 40_000);
 
   it('fails when the script crashes after its last read', async () => {
-    const { passed, output } = await run(madeUpWorker(`report('end'); process.exit(3);`), AMPLE_MS);
+    const { passed, output } = await run(madeUpWorker(`
+      report('start page.one'); report('done page.one 1.0');
+      report('end'); process.exit(3);
+    `), AMPLE_MS);
     expect(passed).toBe(false);
     expect(output).toContain('ended early (exit code 3)');
   }, 40_000);
@@ -142,6 +145,85 @@ describe('a script that does not finish cleanly', () => {
     expect(passed).toBe(false);
     expect(output).toBe('Page check failed: the query process ended early (exit code 1).');
   }, 40_000);
+});
+
+describe('a report that is not whole', () => {
+  const MALFORMED = 'Page check failed: the report of the query process is malformed.';
+  const GOOD_READ = ['start page.one', 'done page.one 1.0'];
+  const GOOD_ACCOUNT = ['start account', 'done account 1.0'];
+
+  /** Runs a script that reports `lines`, then `rest` without a line end, and ends with 0. */
+  const runReport = (lines: string[], rest = '') =>
+    run(madeUpWorker(`
+      ${JSON.stringify(lines)}.forEach((line) => report(line));
+      fs.writeSync(3, ${JSON.stringify(rest)});
+    `), AMPLE_MS);
+
+  it('passes a whole report, so the cases below fail for their one fault', async () => {
+    const { passed, output } = await runReport([...GOOD_READ, 'end']);
+    expect(output).toBe('  page.one: 1.0 ms\nPage check passed: 1.0 ms in total (limit 30000 ms).');
+    expect(passed).toBe(true);
+
+    const skipped = await runReport([...GOOD_ACCOUNT, 'skip']);
+    expect(skipped.output).toContain('Page check skipped:');
+    expect(skipped.passed).toBe(true);
+  }, 80_000);
+
+  // Where the faulty line can carry text, it carries a made-up title.
+  it.each<{ fault: string; lines: string[]; rest?: string }>([
+    { fault: 'an unreadable line between good ones', lines: ['start page.one', 'Zanzibar Quest', 'done page.one 1.0', 'end'] },
+    { fault: 'an empty line', lines: [...GOOD_READ, '', 'end'] },
+    { fault: 'a start with more than a name', lines: ['start page.one Zanzibar', 'done page.one 1.0', 'end'] },
+    { fault: 'an end with more text', lines: [...GOOD_READ, 'end Zanzibar'] },
+    { fault: 'a skip with more text', lines: [...GOOD_ACCOUNT, 'skip Zanzibar'] },
+    { fault: 'a fail without a code', lines: ['start Zanzibar.Quest', 'fail Zanzibar.Quest', 'end'] },
+    { fault: 'a done without a number', lines: ['start Zanzibar.Quest', 'done Zanzibar.Quest', 'end'] },
+    { fault: 'a done with NaN', lines: ['start Zanzibar.Quest', 'done Zanzibar.Quest NaN', 'end'] },
+    { fault: 'a done with a word', lines: ['start page.one', 'done page.one Zanzibar', 'end'] },
+    { fault: 'a done with a huge number', lines: ['start Zanzibar.Quest', 'done Zanzibar.Quest 1e999', 'end'] },
+    { fault: 'a done with a negative number', lines: ['start Zanzibar.Quest', 'done Zanzibar.Quest -5.0', 'end'] },
+    { fault: 'a done without a decimal', lines: ['start Zanzibar.Quest', 'done Zanzibar.Quest 5', 'end'] },
+    { fault: 'a done with two decimals', lines: ['start Zanzibar.Quest', 'done Zanzibar.Quest 5.25', 'end'] },
+    { fault: 'a done while no read is open', lines: [...GOOD_READ, 'done Zanzibar.Quest 1.0', 'end'] },
+    { fault: 'a done for another read than the open one', lines: ['start page.one', 'done Zanzibar.Quest 1.0', 'end'] },
+    { fault: 'a fail while no read is open', lines: [...GOOD_READ, 'fail Zanzibar.Quest SQLITE_ERROR', 'end'] },
+    { fault: 'a fail for another read than the open one', lines: ['start page.one', 'fail Zanzibar.Quest SQLITE_ERROR', 'end'] },
+    { fault: 'a start while another read is open', lines: ['start page.one', 'start Zanzibar.Quest', 'done Zanzibar.Quest 1.0', 'end'] },
+    { fault: 'an end while a read is open', lines: [...GOOD_READ, 'start Zanzibar.Quest', 'end'] },
+    { fault: 'an end before any read', lines: ['end'] },
+    { fault: 'a read after the end', lines: [...GOOD_READ, 'end', 'start Zanzibar.Quest', 'done Zanzibar.Quest 1.0'] },
+    { fault: 'an end after a skip', lines: [...GOOD_ACCOUNT, 'skip', 'end'] },
+    { fault: 'a skip after another read than account', lines: [...GOOD_ACCOUNT, ...GOOD_READ, 'skip'] },
+    { fault: 'a skip before any read', lines: ['skip'] },
+    { fault: 'a skip while a read is open', lines: [...GOOD_ACCOUNT, 'start Zanzibar.Quest', 'skip'] },
+    { fault: 'text without a line end after the end', lines: [...GOOD_READ, 'end'], rest: 'Zanzibar Quest' },
+    { fault: 'an end without its line end', lines: GOOD_READ, rest: 'end' },
+  ])('fails on $fault, without printing it', async ({ lines, rest }) => {
+    const { passed, output } = await runReport(lines, rest);
+    expect(passed).toBe(false);
+    expect(output.split('\n').at(-1)).toBe(MALFORMED);
+    expect(output).not.toMatch(/Zanzibar|Quest/i);
+  }, 40_000);
+
+  it('fails a well-formed time too large to add up as over the limit', async () => {
+    const { passed, output } = await runReport(['start page.one', `done page.one ${'9'.repeat(400)}.0`, 'end']);
+    expect(passed).toBe(false);
+    expect(output).toContain('over the limit of 30000 ms.');
+  }, 40_000);
+
+  it('names a failed read before a malformed report, and that before a missing end or a long total', async () => {
+    const failed = await runReport(['start page.one', 'fail page.one SQLITE_ERROR', 'Zanzibar Quest', 'end']);
+    expect(failed.passed).toBe(false);
+    expect(failed.output).toBe('  page.one: failed (SQLITE_ERROR)\nPage check failed: a read ended with an error.');
+
+    const unended = await runReport([...GOOD_READ, 'Zanzibar Quest']);
+    expect(unended.passed).toBe(false);
+    expect(unended.output).toBe(`  page.one: 1.0 ms\n${MALFORMED}`);
+
+    const long = await runReport(['start page.one', 'done page.one 40000.0', 'Zanzibar Quest', 'end']);
+    expect(long.passed).toBe(false);
+    expect(long.output).toBe(`  page.one: 40000.0 ms\n${MALFORMED}`);
+  }, 120_000);
 });
 
 describe('the bundled queries on a migrated database', () => {

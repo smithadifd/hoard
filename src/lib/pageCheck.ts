@@ -4,8 +4,11 @@
  * (scripts/page-check.mjs starts and limits it); the app never does.
  *
  * It reports one line per event: `start <read>`, `done <read> <ms>`,
- * `fail <read> <code>`, `skip` and `end`. Nothing a query returned, and no error
- * message, may be reported: both can hold library or account data.
+ * `fail <read> <code>`, `skip` and `end`. Reads do not overlap, <ms> has one
+ * decimal, `skip` only follows the account read, and nothing follows `skip` or
+ * `end`. scripts/page-check.mjs fails the check on any other report, so change
+ * both together. Nothing a query returned, and no error message, may be
+ * reported: both can hold library or account data.
  */
 
 import type BetterSqlite3 from 'better-sqlite3';
