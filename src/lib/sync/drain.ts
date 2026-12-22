@@ -214,7 +214,7 @@ async function runStage(
           attempted: cumAttempted,
           succeeded: cumSucceeded,
           failed: cumFailed,
-          cancelled: false,
+          cancelled: signal.aborted,
           rateLimited: false,
         };
       }
@@ -243,7 +243,7 @@ async function runStage(
           attempted: cumAttempted,
           succeeded: cumSucceeded,
           failed: cumFailed,
-          cancelled: false,
+          cancelled: signal.aborted,
           rateLimited: false,
         };
       }

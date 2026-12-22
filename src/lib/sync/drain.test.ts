@@ -394,6 +394,39 @@ describe('startDrain', () => {
       expect(findComplete()).toBeDefined();
     });
 
+    it.each([
+      {
+        response: 'throttled',
+        result: { ...makeResult({ attempted: 3, succeeded: 2, failed: 1 }), throttled: true },
+      },
+      {
+        response: 'unreadable',
+        result: makeResult({ attempted: 3, failed: 3 }),
+      },
+    ])('preserves manual pause when cancelled during a $response batch', async ({ result }) => {
+      stubEarlierStagesEmpty();
+      const { promise: batch, resolve: resolveBatch } = Promise.withResolvers<SyncResult>();
+      const { promise: inFlight, resolve: batchStarted } = Promise.withResolvers<void>();
+      mockPlaytime.mockImplementationOnce(() => {
+        batchStarted();
+        return batch;
+      });
+
+      startDrain({ mode: 'full', userId: 'user-1' });
+      await inFlight;
+      expect(cancelDrain()).toBe(true);
+      resolveBatch(result);
+      await waitForDrain();
+
+      expect(mockState.drainPauseReason).toBe('manual');
+      expect(mockState.drainCompletedAt).toBeNull();
+      expect(mockState.drainPausedUntil).toBeNull();
+      expect(findComplete()).toBeUndefined();
+      expect(findPause()).toBeUndefined();
+      expect(mockPlaytime).toHaveBeenCalledTimes(1);
+      expect(isDraining()).toBe(false);
+    });
+
     it('leaves the reviews stage looping past a batch in which every game failed', async () => {
       stubEarlierStagesEmpty();
       mockReviews
