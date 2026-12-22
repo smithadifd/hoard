@@ -6,7 +6,7 @@ import type { TestDb } from './test-helpers';
 import { SECRET_SETTING_KEYS } from '@/lib/validations';
 import { __resetSecretsCryptoStateForTests } from '@/lib/settings/secrets';
 import { calculateValueReceived } from '../scoring/valueReceived';
-import { getEffectivePlaytimeHours } from '../scoring/engine';
+import { calculateDealScore, getEffectivePlaytimeHours } from '../scoring/engine';
 import { computeDealOutcome } from '../scoring/dealOutcomes';
 import { analyzePriceRecurrence } from '../scoring/priceRecurrence';
 
@@ -3517,6 +3517,135 @@ describe('getDealScoreDistribution', () => {
     seedPriceSnapshot(testDb, g1, { priceCurrent: 9.99, priceRegular: 39.99 });
 
     expect(getDealScoreDistribution('default')).toEqual([]);
+  });
+});
+
+describe('pre-purchase value target', () => {
+  let timeOffset = 864_000_000;
+  const realDateNow = Date.now;
+  beforeEach(() => {
+    timeOffset += 61_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => realDateNow() + timeOffset);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function seedOffer(overrides: {
+    title?: string;
+    reviewScore?: number | null;
+    hltbMain?: number | null;
+    priceCurrent?: number;
+    owned?: boolean;
+    pricePaid?: number;
+    steamAppId?: number;
+  } = {}) {
+    const id = seedGame(testDb, {
+      steamAppId: overrides.steamAppId ?? 2400,
+      title: overrides.title ?? 'Offer',
+      reviewScore: overrides.reviewScore === undefined ? 90 : overrides.reviewScore,
+      hltbMain: overrides.hltbMain === undefined ? null : overrides.hltbMain,
+    });
+    seedUserGame(testDb, id, {
+      isOwned: overrides.owned ?? false,
+      isWishlisted: !(overrides.owned ?? false),
+      personalInterest: 3,
+      pricePaid: overrides.pricePaid,
+    });
+    seedPriceSnapshot(testDb, id, {
+      priceCurrent: overrides.priceCurrent ?? 24,
+      priceRegular: overrides.priceCurrent ?? 24,
+      historicalLowPrice: overrides.priceCurrent ?? 24,
+      isHistoricalLow: true,
+      discountPercent: 0,
+    });
+    return id;
+  }
+
+  it('shows 8 hours on a priced wishlist game with no duration, on the list and the detail row', () => {
+    const id = seedOffer();
+    const { weights, thresholds } = getScoringConfig();
+    const neutral = calculateDealScore({
+      currentPrice: 24,
+      regularPrice: 24,
+      historicalLow: 24,
+      reviewPercent: 90,
+      hltbMainHours: null,
+      personalInterest: 3,
+    }, weights, thresholds);
+    const ifTargetWereTheEstimate = calculateDealScore({
+      currentPrice: 24,
+      regularPrice: 24,
+      historicalLow: 24,
+      reviewPercent: 90,
+      hltbMainHours: 8,
+      personalInterest: 3,
+    }, weights, thresholds);
+    expect(ifTargetWereTheEstimate.overall).not.toBe(neutral.overall);
+
+    const listed = getEnrichedGames({ view: 'wishlist' }, undefined, undefined, 'default').games.find((g) => g.id === id);
+    const detail = getEnrichedGameById(id, 'default');
+    expect(listed?.valueTargetState).toBe('hours');
+    expect(listed?.valueTargetHours).toBe(8);
+    expect(listed?.valueTargetHourlyRate).toBe(3);
+    expect(detail?.valueTargetHours).toBe(8);
+    expect(detail?.valueTargetHourlyRate).toBe(3);
+    expect(listed?.dealScore).toBe(neutral.overall);
+    expect(detail?.dealScore).toBe(neutral.overall);
+    expect(listed?.dollarsPerHour).toBeUndefined();
+    expect(detail?.dollarsPerHour).toBeUndefined();
+    expect(neutral.valueScore).toBe(50);
+  });
+
+  it('uses a custom hourly target from settings, not the default $3 rung', () => {
+    seedSetting(testDb, 'scoring_thresholds', JSON.stringify({
+      maxDollarsPerHour: { veryPositive: 6 },
+    }));
+    const id = seedOffer({ title: 'Custom target', steamAppId: 2402 });
+    const game = getEnrichedGameById(id, 'default');
+    expect(game?.valueTargetHours).toBe(4);
+    expect(game?.valueTargetHourlyRate).toBe(6);
+    const { weights, thresholds } = getScoringConfig();
+    expect(game?.dealScore).toBe(calculateDealScore({
+      currentPrice: 24,
+      regularPrice: 24,
+      historicalLow: 24,
+      reviewPercent: 90,
+      hltbMainHours: null,
+      personalInterest: 3,
+    }, weights, thresholds).overall);
+  });
+
+  it('grades unknown reviews at the positive rung', () => {
+    const id = seedOffer({ title: 'No reviews', reviewScore: null, steamAppId: 2403 });
+    const game = getEnrichedGameById(id, 'default');
+    expect(game?.valueTargetState).toBe('hours');
+    expect(game?.valueTargetHourlyRate).toBe(2);
+    expect(game?.valueTargetHours).toBe(12);
+  });
+
+  it('keeps a free offer and a missing price as separate states', () => {
+    const freeId = seedOffer({ title: 'Free offer', priceCurrent: 0, steamAppId: 2404 });
+    const free = getEnrichedGameById(freeId, 'default');
+    expect(free?.valueTargetState).toBe('free');
+    expect(free?.valueTargetHours).toBeUndefined();
+    expect(free?.dealScore).toBeUndefined();
+
+    const missingId = seedGame(testDb, { steamAppId: 2401, title: 'No snapshot', reviewScore: 90, hltbMain: null });
+    seedUserGame(testDb, missingId, { isOwned: false, isWishlisted: true });
+    const missing = getEnrichedGameById(missingId, 'default');
+    expect(missing?.currentPrice).toBeUndefined();
+    expect(missing?.valueTargetState).toBeUndefined();
+    expect(missing?.valueTargetHours).toBeUndefined();
+  });
+
+  it('does not attach a purchase target to an owned game, and realized break-even still uses price paid', () => {
+    const id = seedOffer({ title: 'Owned', owned: true, pricePaid: 12, priceCurrent: 24, steamAppId: 2405 });
+    const game = getEnrichedGameById(id, 'default');
+    expect(game?.valueTargetState).toBeUndefined();
+    expect(game?.valueTargetHours).toBeUndefined();
+    expect(game?.hoursToBreakEven).toBe(4);
+    expect(game?.valueReceivedTier).toBe('unrealized');
   });
 });
 
