@@ -735,6 +735,50 @@ describe('getEnrichedGames', () => {
   });
 });
 
+describe('getEnrichedGames — Done flag (is_ignored) and hideDone', () => {
+  let doneUnplayed: number;
+  let doneUnder: number;
+  let openUnplayed: number;
+  let openUnder: number;
+
+  beforeEach(() => {
+    // 30 min against a 10h estimate is under 1 hour and inside the 10% backlog threshold.
+    doneUnplayed = seedGame(testDb, { steamAppId: 4100, title: 'Done Unplayed', hltbMain: 10, reviewScore: 80 });
+    seedUserGame(testDb, doneUnplayed, { isOwned: true, isIgnored: true, playtimeMinutes: 0 });
+    doneUnder = seedGame(testDb, { steamAppId: 4101, title: 'Done Under', hltbMain: 10, reviewScore: 80 });
+    seedUserGame(testDb, doneUnder, { isOwned: true, isIgnored: true, playtimeMinutes: 30 });
+    openUnplayed = seedGame(testDb, { steamAppId: 4102, title: 'Open Unplayed', hltbMain: 10, reviewScore: 80 });
+    seedUserGame(testDb, openUnplayed, { isOwned: true, playtimeMinutes: 0 });
+    openUnder = seedGame(testDb, { steamAppId: 4103, title: 'Open Under', hltbMain: 10, reviewScore: 80 });
+    seedUserGame(testDb, openUnder, { isOwned: true, playtimeMinutes: 30 });
+  });
+
+  const idsFor = (filters: Parameters<typeof getEnrichedGames>[0]): number[] =>
+    getEnrichedGames(filters, 1, 100, 'default').games.map((g) => g.id).sort((x, y) => x - y);
+
+  it.each(['unplayed', 'underplayed', 'backlog'] as const)(
+    'leaves Done games out under playtimeStatus=%s with hideDone',
+    (playtimeStatus) => {
+      const expected = {
+        unplayed: [openUnplayed],
+        underplayed: [openUnder],
+        backlog: [openUnplayed, openUnder],
+      }[playtimeStatus];
+      const filters = { view: 'library' as const, playtimeStatus, hideDone: true };
+      expect(idsFor(filters)).toEqual(expected);
+      expect(countGames(filters, 'default')).toBe(expected.length);
+    },
+  );
+
+  it('keeps Done games in the library view without hideDone', () => {
+    expect(idsFor({ view: 'library' })).toEqual([doneUnplayed, doneUnder, openUnplayed, openUnder]);
+  });
+
+  it('without hideDone, a non-backlog playtime filter still lists Done games (library behaviour unchanged)', () => {
+    expect(idsFor({ view: 'library', playtimeStatus: 'unplayed' })).toEqual([doneUnplayed, openUnplayed]);
+  });
+});
+
 describe('getEnrichedGames — requireCompleteData (deal-ready gate)', () => {
   // The wishlist's default gate: a game is "deal-ready" when it has a price to
   // judge and a review to anchor quality. HLTB is optional — a priced, reviewed
@@ -3407,9 +3451,14 @@ describe('getGamesForTriage', () => {
     expect(titles).toEqual(['Wishlisted NoHLTB']);
   });
 
-  it('view=value returns owned + played + unrated games only', () => {
+  it('view=value returns owned + played + unrated games only, Done (ignored) ones included', () => {
     const titles = getGamesForTriage('value', 'default').map((g) => g.title);
-    expect(titles).toEqual(['Owned Played']);
+    expect(titles).toEqual(['Ignored', 'Owned Played']);
+  });
+
+  it('a played, unrated Done game stays rateable in view=value and stays out of view=library', () => {
+    expect(getGamesForTriage('value', 'default').map((g) => g.title)).toContain('Ignored');
+    expect(getGamesForTriage('library', 'default').map((g) => g.title)).not.toContain('Ignored');
   });
 
   it('undefined view returns all non-ignored games', () => {

@@ -164,6 +164,11 @@ export interface GameFilters {
   completionStatus?: CompletionStatus | CompletionStatus[];
   /** When true, exclude finished/closed-out games (beaten/completed/abandoned) — the backlog default. */
   excludeFinished?: boolean;
+  /**
+   * When true, leave out games the user marked Done (user_games.is_ignored) under any
+   * playtime filter. The backlog page always sets it; library and wishlist never do.
+   */
+  hideDone?: boolean;
   maxHours?: number; // Max HLTB main hours
   minHours?: number;
   genres?: string[];

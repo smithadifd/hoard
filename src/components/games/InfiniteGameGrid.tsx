@@ -47,6 +47,7 @@ export function InfiniteGameGrid({
       if (filters.maxReviewCount !== undefined) params.set('maxReviewCount', String(filters.maxReviewCount));
       if (filters.minInterest !== undefined) params.set('minInterest', String(filters.minInterest));
       if (filters.rated !== undefined) params.set('rated', String(filters.rated));
+      if (filters.hideDone) params.set('hideDone', 'true');
       if (filters.valueReceivedTier) params.set('valueReceivedTier', filters.valueReceivedTier);
       if (filters.strictFilters !== undefined) params.set('strictFilters', String(filters.strictFilters));
       if (filters.requireCompleteData !== undefined) params.set('requireCompleteData', String(filters.requireCompleteData));
