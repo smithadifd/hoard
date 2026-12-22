@@ -28,6 +28,19 @@ export function formatZodError(error: z.ZodError): string {
     .join('; ');
 }
 
+/**
+ * A calendar date given by the user, exactly `YYYY-MM-DD` (for example the date
+ * a game was bought). Any other shape, and impossible dates such as 2024-02-30,
+ * are rejected. An empty field means unknown; clients send `null` for that.
+ */
+export const calendarDateSchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Must be a YYYY-MM-DD date')
+  .refine((value) => {
+    const parsed = new Date(`${value}T00:00:00.000Z`);
+    return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+  }, 'Must be a real calendar date');
+
 // ============================================
 // Shared Primitives
 // ============================================
@@ -90,6 +103,8 @@ export const gameUpdateSchema = z.object({
   priceThreshold: z.number().min(0).max(10000).optional(),
   // What the user paid for an owned game (USD); null clears → reverts to time lens
   pricePaid: z.number().min(0).max(100000).nullable().optional(),
+  // When the user bought the game (YYYY-MM-DD); null = unknown. Independent of pricePaid.
+  purchasedAt: calendarDateSchema.nullable().optional(),
   // Post-play enjoyment rating (1-5); null clears → reverts to efficiency/time lens
   enjoymentRating: z.number().int().min(1).max(5).nullable().optional(),
   // Action flag: "Not now" on a price-paid suggestion → server stamps pricePaidSuggestionDismissedAt
@@ -118,6 +133,9 @@ export const bulkConfirmPricePaidSchema = z.object({
       z.object({
         gameId: z.number().int().min(1),
         value: z.number().min(0).max(100000).optional(),
+        // Purchase date shown beside the price (YYYY-MM-DD, or null = unknown).
+        // Omit to leave the stored purchase date untouched.
+        purchasedAt: calendarDateSchema.nullable().optional(),
       }),
     )
     .min(1)

@@ -23,7 +23,8 @@ const DEMO_MODE = process.env.DEMO_MODE === 'true';
 const DEMO_SEED_PATH = join(ROOT, 'data', 'demo', 'demo-seed.db');
 
 const RELEASE_STATUS_MIGRATION_TAG = '0020_release_status';
-const OBSERVED_AT_MIGRATION_TAG = '0021_observed_at';
+const OBSERVED_AT_MIGRATION_TAG = '0022_observed_at';
+const NOTIFICATION_PRICES_MIGRATION_TAG = '0023_notification_prices';
 
 /**
  * Inspect and alter under the same write lock, then journal in that transaction.
@@ -66,20 +67,15 @@ function migrateReleaseStatus(db, sqlContent) {
 }
 
 /**
- * Additive observation and notified-price columns. Inspect each present table
- * under the same lock, add only absent columns, then journal. Account-only
- * databases skip absent tables. Existing rows stay NULL.
+ * Additive columns, journaled independently per migration. Inspect each present
+ * table under the same lock and add only absent columns. Account-only databases
+ * skip absent tables. Existing rows stay NULL.
  */
-function migrateObservedAt(db) {
+function migrateAdditiveColumns(db, tag, additions) {
   return db.transaction(() => {
     const alreadyApplied = db
       .prepare('SELECT 1 FROM __drizzle_migrations WHERE hash = ? LIMIT 1')
-      .get(OBSERVED_AT_MIGRATION_TAG) !== undefined;
-    const additions = [
-      ['price_snapshots', 'observed_at', 'TEXT'],
-      ['price_alerts', 'notified_price', 'REAL'],
-      ['user_games', 'last_auto_alert_price', 'REAL'],
-    ];
+      .get(tag) !== undefined;
     for (const [tableName, columnName, type] of additions) {
       const table = db
         .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
@@ -89,7 +85,7 @@ function migrateObservedAt(db) {
         .find((candidate) => candidate.name.toLowerCase() === columnName);
       if (!column) {
         if (alreadyApplied) {
-          throw new Error(`Applied observed_at migration is missing ${tableName}.${columnName}`);
+          throw new Error(`Applied ${tag} migration is missing ${tableName}.${columnName}`);
         }
         db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${type}`);
         column = db.prepare(`PRAGMA table_xinfo(${tableName})`).all()
@@ -108,7 +104,7 @@ function migrateObservedAt(db) {
     }
     if (alreadyApplied) return false;
     db.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)').run(
-      OBSERVED_AT_MIGRATION_TAG,
+      tag,
       Date.now(),
     );
     return true;
@@ -189,7 +185,12 @@ export async function runMigrations({
     for (const entry of journal.entries) {
       const tag = entry.tag;
       // Revalidate schema-aware repairs even when a journal marker already exists.
-      if (applied.has(tag) && tag !== RELEASE_STATUS_MIGRATION_TAG && tag !== OBSERVED_AT_MIGRATION_TAG) continue;
+      if (
+        applied.has(tag) &&
+        tag !== RELEASE_STATUS_MIGRATION_TAG &&
+        tag !== OBSERVED_AT_MIGRATION_TAG &&
+        tag !== NOTIFICATION_PRICES_MIGRATION_TAG
+      ) continue;
 
       if (tag === ACCOUNT_ISSUER_MIGRATION_TAG) {
         console.log(`[startup] Applying migration: ${tag}`);
@@ -222,7 +223,15 @@ export async function runMigrations({
       }
 
       if (tag === OBSERVED_AT_MIGRATION_TAG) {
-        if (migrateObservedAt(db)) migrationsRan++;
+        if (migrateAdditiveColumns(db, tag, [['price_snapshots', 'observed_at', 'TEXT']])) migrationsRan++;
+        continue;
+      }
+
+      if (tag === NOTIFICATION_PRICES_MIGRATION_TAG) {
+        if (migrateAdditiveColumns(db, tag, [
+          ['price_alerts', 'notified_price', 'REAL'],
+          ['user_games', 'last_auto_alert_price', 'REAL'],
+        ])) migrationsRan++;
         continue;
       }
 
@@ -240,9 +249,17 @@ export async function runMigrations({
         }
       }
 
-      console.log(`[startup] Applying migration: ${tag}`);
       const statements = sqlContent.split('--> statement-breakpoint');
+      // Recheck the journal under the write lock (BEGIN IMMEDIATE): another
+      // starter may have applied this migration after the applied set above was
+      // read. Statements and journal row commit together, so a stopped attempt
+      // leaves neither and a rerun applies the migration exactly once.
       const runAll = db.transaction(() => {
+        const alreadyApplied = db
+          .prepare('SELECT 1 FROM __drizzle_migrations WHERE hash = ? LIMIT 1')
+          .get(tag) !== undefined;
+        if (alreadyApplied) return false;
+        console.log(`[startup] Applying migration: ${tag}`);
         for (const statement of statements) {
           const trimmed = statement.trim();
           if (trimmed) db.exec(trimmed);
@@ -251,9 +268,9 @@ export async function runMigrations({
           tag,
           Date.now(),
         );
+        return true;
       });
-      runAll();
-      migrationsRan++;
+      if (runAll.immediate()) migrationsRan++;
     }
 
     if (migrationsRan > 0) {

@@ -7,8 +7,8 @@ import type { DealOutcomeBreakdownEntry } from '@/lib/scoring/dealOutcomes';
  * folded into the rate. Server component — pure presentation.
  *
  * `approximate` marks a dimension whose buckets come from purchase-time context
- * inferred from the price-recorded date (store / discount / deal-score band),
- * not a true purchase date — see the page-level caveat. Genre and the verdict
+ * (store / discount / deal-score band): the nearest tracked price on or before
+ * the confirmed purchase date — see the page-level caveat. Genre and the verdict
  * don't depend on that inference, so they leave it off.
  */
 export function DealOutcomesBreakdown({

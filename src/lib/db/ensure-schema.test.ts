@@ -12,7 +12,7 @@ process.env.DATABASE_URL = TMP_DB;
 
 // NOTE: deliberately NOT mocking './index' — we want the real bootstrap.
 import { getDb } from './index';
-import { insertPlaytimeSnapshot, getPlaytimeHistory, setCompletionStatus, updateAlertLastNotified, updateAutoAlertLastNotified } from './queries';
+import { insertPlaytimeSnapshot, getPlaytimeHistory, setCompletionStatus, updateAlertLastNotified, updateAutoAlertLastNotified, upsertUserGame, updateUserGame } from './queries';
 
 afterAll(() => {
   try {
@@ -108,5 +108,23 @@ describe('ensureSchema bootstrap (dev path, no migrations)', () => {
       .toEqual({ notified_price: 5, last_notified_at: expect.any(String) });
     expect(client.prepare('SELECT last_auto_alert_price, last_auto_alert_at FROM user_games WHERE game_id = ?').get(gameId))
       .toEqual({ last_auto_alert_price: 5, last_auto_alert_at: expect.any(String) });
+  });
+
+  it('adds the purchase-date columns so a dated price confirm works without migrations', () => {
+    const client = getDb().$client;
+    const cols = (client.prepare(`PRAGMA table_info(user_games)`).all() as { name: string }[]).map(
+      (c) => c.name,
+    );
+    expect(cols).toEqual(expect.arrayContaining(['purchased_at', 'purchased_at_suggested']));
+
+    const info = client.prepare(`INSERT INTO games (steam_app_id, title) VALUES (?, ?)`).run(101, 'Dated');
+    const gameId = Number(info.lastInsertRowid);
+    upsertUserGame(gameId, { isOwned: true }, 'default');
+    expect(updateUserGame(gameId, { pricePaid: 9.99, purchasedAt: '2015-03-02' }, 'default')).toBe(true);
+
+    const row = client
+      .prepare(`SELECT purchased_at FROM user_games WHERE game_id = ?`)
+      .get(gameId) as { purchased_at: string | null };
+    expect(row.purchased_at).toBe('2015-03-02');
   });
 });

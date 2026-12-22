@@ -21,16 +21,22 @@ vi.mock('../db/queries', () => ({
   getNotificationPreferences: vi.fn(),
 }));
 
+vi.mock('../notifications/create', () => ({
+  createNotification: vi.fn(() => null),
+}));
+
 import {
   checkPriceAlerts,
   isNewAtl,
   alreadyNotifiedForSnapshot,
   shouldSendDigest,
   localDateKey,
+  previousLocalDateKey,
   evaluateExplicitAlerts,
   evaluateAutoAlertCandidates,
   buildShortHistoryInApp,
 } from './alerts';
+import { createNotification } from '../notifications/create';
 import type { PendingNotification } from './alerts';
 import { getEffectiveConfig } from '../config';
 import { getDiscordClient } from '../discord/client';
@@ -60,6 +66,7 @@ const mockGetSetting = vi.mocked(getSetting);
 const mockSetSetting = vi.mocked(setSetting);
 const mockGetNotificationPreferences = vi.mocked(getNotificationPreferences);
 const _mockUpdateAutoNotified = vi.mocked(updateAutoAlertLastNotified);
+const mockCreateNotification = vi.mocked(createNotification);
 
 function makeAlert(overrides: Record<string, unknown> = {}) {
   return {
@@ -159,23 +166,91 @@ describe('alreadyNotifiedForSnapshot', () => {
 
 describe('shouldSendDigest', () => {
   const hour = 12; // the configured digest hour (server-local)
+  const today = '2026-06-03';
+  const yesterday = '2026-06-02';
 
-  it('sends on/after the digest hour with no prior send today', () => {
-    expect(shouldSendDigest(12, '2026-06-03', hour, null)).toBe(true);
-    expect(shouldSendDigest(20, '2026-06-03', hour, null)).toBe(true);
+  it('sends on or after the digest hour when today is not yet recorded', () => {
+    expect(shouldSendDigest(12, today, hour, null, yesterday)).toBe(true);
+    expect(shouldSendDigest(20, today, hour, null, yesterday)).toBe(true);
   });
 
-  it('does not send before the digest hour', () => {
-    expect(shouldSendDigest(0, '2026-06-03', hour, null)).toBe(false);
-    expect(shouldSendDigest(11, '2026-06-03', hour, null)).toBe(false);
+  it('sends before the digest hour when yesterday is not yet recorded', () => {
+    // A run before the hour covers yesterday's occurrence, so a digest hour
+    // the twice-daily checks never land on is not skipped.
+    expect(shouldSendDigest(0, today, hour, null, yesterday)).toBe(true);
+    expect(shouldSendDigest(11, today, hour, null, yesterday)).toBe(true);
   });
 
-  it('does not re-send when already sent for the same date', () => {
-    expect(shouldSendDigest(14, '2026-06-03', hour, '2026-06-03')).toBe(false);
+  it('does not re-send an occurrence that is already recorded', () => {
+    expect(shouldSendDigest(14, today, hour, today, yesterday)).toBe(false);
+    expect(shouldSendDigest(0, today, hour, yesterday, yesterday)).toBe(false);
   });
 
   it('sends again on a new date even if yesterday was sent', () => {
-    expect(shouldSendDigest(12, '2026-06-04', hour, '2026-06-03')).toBe(true);
+    expect(shouldSendDigest(12, '2026-06-04', hour, '2026-06-03', '2026-06-03')).toBe(true);
+  });
+
+  function shiftDateKey(key: string, days: number): string {
+    const [y, m, d] = key.split('-').map(Number);
+    const date = new Date(Date.UTC(y, m - 1, d));
+    date.setUTCDate(date.getUTCDate() + days);
+    const yy = date.getUTCFullYear();
+    const mm = String(date.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(date.getUTCDate()).padStart(2, '0');
+    return `${yy}-${mm}-${dd}`;
+  }
+
+  it('sends exactly once per day after the first day for every digest hour, including hours after the last run', () => {
+    // Default price check is `0 */12 * * *`: local hours 0 and 12.
+    const runHours = [0, 12];
+    const start = '2026-06-03';
+    for (let digestHour = 0; digestHour <= 23; digestHour++) {
+      let last: string | null = null;
+      const sendsByDay = [0, 0, 0];
+      for (let day = 0; day < 3; day++) {
+        const dayKey = shiftDateKey(start, day);
+        const previousKey = shiftDateKey(start, day - 1);
+        for (const runHour of runHours) {
+          if (shouldSendDigest(runHour, dayKey, digestHour, last, previousKey)) {
+            sendsByDay[day] += 1;
+            // Spec formula, not the production helper: today on/after the hour, else yesterday.
+            last = runHour >= digestHour ? dayKey : previousKey;
+          }
+        }
+      }
+      expect(sendsByDay[1], `digestHour ${digestHour} day 2`).toBe(1);
+      expect(sendsByDay[2], `digestHour ${digestHour} day 3`).toBe(1);
+    }
+  });
+
+  it('does not replay or regress the stored date when the digest hour moves later after a same-day send, and the next day sends once', () => {
+    const yesterday = '2026-06-02';
+    const today = '2026-06-03';
+    const tomorrow = '2026-06-04';
+
+    // Delivered today at hour 12, digest hour 8. The caller stores today's occurrence.
+    expect(shouldSendDigest(12, today, 8, null, yesterday)).toBe(true);
+    let stored = today;
+
+    // Operator moves the digest hour later than this run. The occurrence steps
+    // back to yesterday. Sending would replay that day and store the older key.
+    const laterHour = 20;
+    const replayed = shouldSendDigest(12, today, laterHour, stored, yesterday);
+    expect(replayed).toBe(false);
+    if (replayed) stored = yesterday;
+    expect(stored).toBe(today);
+
+    // Next day: a run before the new hour must not repeat today (the repeat a
+    // regressed store caused). The run at the new hour sends once; a later run does not.
+    let nextDaySends = 0;
+    for (const runHour of [0, laterHour, 22]) {
+      if (shouldSendDigest(runHour, tomorrow, laterHour, stored, today)) {
+        nextDaySends += 1;
+        stored = runHour >= laterHour ? tomorrow : today;
+      }
+    }
+    expect(nextDaySends).toBe(1);
+    expect(stored).toBe(tomorrow);
   });
 });
 
@@ -184,6 +259,12 @@ describe('localDateKey', () => {
     // TZ is pinned to UTC in vitest.config, so these are stable.
     expect(localDateKey(new Date('2026-06-03T23:30:00Z'))).toBe('2026-06-03');
     expect(localDateKey(new Date('2026-01-09T00:00:00Z'))).toBe('2026-01-09');
+  });
+
+  it('steps back one calendar day, including month and year boundaries', () => {
+    expect(previousLocalDateKey(new Date('2026-06-03T00:00:00Z'))).toBe('2026-06-02');
+    expect(previousLocalDateKey(new Date('2026-03-01T12:00:00Z'))).toBe('2026-02-28');
+    expect(previousLocalDateKey(new Date('2026-01-01T00:30:00Z'))).toBe('2025-12-31');
   });
 });
 
@@ -208,6 +289,8 @@ describe('checkPriceAlerts', () => {
     // Dispatch reads delivery prefs; default to all-channels-on (matches the fallback used
     // when prefs are unreadable), so existing tests behave as before. Routing tests override.
     mockGetNotificationPreferences.mockReturnValue(DEFAULT_PREFERENCES);
+    mockCreateNotification.mockReset();
+    mockCreateNotification.mockReturnValue(null);
   });
 
   afterEach(() => {
@@ -723,10 +806,14 @@ describe('checkPriceAlerts', () => {
     expect(result.stats.succeeded).toBe(1);
   });
 
-  it('skips the digest on a run before the daily digest hour (new-ATL alerts still fire)', async () => {
-    // Evening run (00:00 UTC = 8 PM ET): hour < atlDigestHour, so no still-at-ATL
-    // digest. A genuine new ATL on the same run must still ping immediately.
+  it('does not repeat an occurrence already recorded before the digest hour (new-ATL alerts still fire)', async () => {
+    // 00:00 is before atlDigestHour 12, so this run's occurrence is yesterday.
+    // That occurrence is already recorded, so the still-at-ATL list is not sent again.
+    // A genuine new ATL on the same run must still ping immediately.
     vi.setSystemTime(new Date('2026-06-03T00:00:00Z'));
+    mockGetSetting.mockImplementation((key) =>
+      key === 'last_atl_digest_date' ? '2026-06-02' : null,
+    );
     const stillAtl = makeAlert({
       id: 1,
       title: 'Still ATL',
@@ -760,6 +847,36 @@ describe('checkPriceAlerts', () => {
       expect.objectContaining({ title: 'New ATL' }),
     );
     expect(result.stats.succeeded).toBe(1);
+  });
+
+  it('sends a missed digest occurrence before the digest hour and stores that occurrence key', async () => {
+    // 00:00 never observes digest hour 12 as currentHour >= digestHour. The
+    // occurrence is yesterday. Nothing is recorded, so this run sends and stores
+    // yesterday — not today — or a digest hour after the last price check never sends.
+    vi.setSystemTime(new Date('2026-06-03T00:00:00Z'));
+    const alert = makeAlert({
+      currentPrice: 4.99,
+      targetPrice: null,
+      notifyOnThreshold: false,
+      notifyOnAllTimeLow: true,
+      isHistoricalLow: true,
+      historicalLowPrice: 4.99,
+      prevHistoricalLowPrice: 4.99,
+    });
+    mockGetAlerts.mockReturnValue([alert]);
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+
+    await checkPriceAlerts();
+
+    expect(mockDiscord.sendAtlDigest).toHaveBeenCalledWith([
+      expect.objectContaining({ title: 'Test Game', currentPrice: 4.99 }),
+    ], 'still');
+    expect(mockSetSetting).toHaveBeenCalledWith(
+      'last_atl_digest_date',
+      '2026-06-02',
+      expect.any(String),
+    );
   });
 
   it('does not re-send the digest when it already sent earlier today', async () => {
@@ -1020,8 +1137,8 @@ describe('checkPriceAlerts', () => {
 
       await checkPriceAlerts();
 
-      // createNotification is unmocked (throws → in-app false) and Discord routing is off, so the
-      // still-at-ATL digest reaches no channel.
+      // createNotification is mocked to return null (in-app not delivered) and Discord
+      // routing is off, so the still-at-ATL digest reaches no channel.
       expect(mockDiscord.sendAtlDigest).not.toHaveBeenCalled();
     });
 
@@ -1035,6 +1152,26 @@ describe('checkPriceAlerts', () => {
 
       expect(mockDiscord.sendPriceAlert).not.toHaveBeenCalled();
       expect(mockDiscord.sendAtlDigest).toHaveBeenCalledWith(expect.any(Array), 'new');
+    });
+
+    it('logs a failed discord channel for a burst and still marks each game sent when in-app delivered', async () => {
+      withBurstThreshold(3);
+      mockCreateNotification.mockReturnValue(7);
+      mockGetAlerts.mockReturnValue([1, 2, 3].map(makeNewAtlAlert));
+      const mockDiscord = makeMockDiscord({
+        sendAtlDigest: vi.fn().mockResolvedValue(false),
+      });
+      mockGetDiscordClient.mockReturnValue(mockDiscord);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await checkPriceAlerts();
+
+        expect(mockUpdateNotified).toHaveBeenCalledTimes(3);
+        const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+        expect(logged).toContain('discord channel failed for 3 games');
+      } finally {
+        warn.mockRestore();
+      }
     });
   });
 
@@ -1084,11 +1221,187 @@ describe('checkPriceAlerts', () => {
       sendAtlDigest: vi.fn().mockResolvedValue(false),
     });
     mockGetDiscordClient.mockReturnValue(mockDiscord);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const result = await checkPriceAlerts();
 
-    const result = await checkPriceAlerts();
+      expect(mockUpdateNotified).not.toHaveBeenCalled();
+      expect(result.stats.succeeded).toBe(0);
+      const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+      expect(logged).toContain('in-app channel failed for 1 games');
+      expect(logged).toContain('discord channel failed for 1 games');
+    } finally {
+      warn.mockRestore();
+    }
+  });
 
-    expect(mockUpdateNotified).not.toHaveBeenCalled();
-    expect(result.stats.succeeded).toBe(0);
+  it('marks the digest sent when only in-app delivered, and logs the failed discord channel', async () => {
+    mockCreateNotification.mockReturnValue(7);
+    const alert = makeAlert({
+      currentPrice: 4.99,
+      targetPrice: null,
+      notifyOnThreshold: false,
+      notifyOnAllTimeLow: true,
+      isHistoricalLow: true,
+      historicalLowPrice: 4.99,
+      prevHistoricalLowPrice: 4.99,
+    });
+    mockGetAlerts.mockReturnValue([alert]);
+    const mockDiscord = makeMockDiscord({
+      sendAtlDigest: vi.fn().mockResolvedValue(false),
+    });
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await checkPriceAlerts();
+
+      // Either channel delivered: do not retry, or the in-app row would duplicate.
+      expect(mockUpdateNotified).toHaveBeenCalledWith(1);
+      const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+      expect(logged).toContain('discord channel failed for 1 games');
+      expect(logged).not.toContain('in-app channel failed');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('logs a failed in-app channel and still marks the digest sent when discord delivered', async () => {
+    const alert = makeAlert({
+      currentPrice: 4.99,
+      targetPrice: null,
+      notifyOnThreshold: false,
+      notifyOnAllTimeLow: true,
+      isHistoricalLow: true,
+      historicalLowPrice: 4.99,
+      prevHistoricalLowPrice: 4.99,
+    });
+    mockGetAlerts.mockReturnValue([alert]);
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await checkPriceAlerts();
+
+      expect(mockUpdateNotified).toHaveBeenCalledWith(1);
+      const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+      expect(logged).toContain('in-app channel failed for 1 games');
+      expect(logged).not.toContain('discord channel failed');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('logs a failed discord channel for a short-history notice and still marks it sent when in-app delivered', async () => {
+    mockCreateNotification.mockReturnValue(7);
+    mockGetAutoAlertCandidates.mockReturnValue([
+      makeCandidate({
+        gameId: 795420,
+        title: 'The Darkside Detective: A Fumble in the Dark',
+        currentPrice: 3.99,
+        regularPrice: 12.99,
+        discountPercent: 69,
+        historicalLowPrice: 3.99,
+        prevHistoricalLowPrice: 4.54,
+        releaseDate: 'Apr 15, 2021',
+        earliestSnapshotDate: '2026-02-06',
+      }),
+    ]);
+    const mockDiscord = makeMockDiscord({
+      sendAtlDigest: vi.fn().mockResolvedValue(false),
+    });
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await checkPriceAlerts();
+
+      expect(_mockUpdateAutoNotified).toHaveBeenCalledWith(795420, 'user-1');
+      const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+      expect(logged).toContain('discord channel failed for 1 games');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  function stillAtAtlAlert() {
+    return makeAlert({
+      currentPrice: 4.99,
+      targetPrice: null,
+      notifyOnThreshold: false,
+      notifyOnAllTimeLow: true,
+      isHistoricalLow: true,
+      historicalLowPrice: 4.99,
+      prevHistoricalLowPrice: 4.99,
+    });
+  }
+
+  it('does not log a delivery failure when a channel is switched off', async () => {
+    mockCreateNotification.mockReturnValue(7);
+    mockGetNotificationPreferences.mockReturnValue({
+      ...DEFAULT_PREFERENCES,
+      categories: {
+        ...DEFAULT_PREFERENCES.categories,
+        'deal-digest': { inApp: false, discord: false },
+      },
+    });
+    mockGetAlerts.mockReturnValue([stillAtAtlAlert()]);
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await checkPriceAlerts();
+
+      expect(mockDiscord.sendAtlDigest).not.toHaveBeenCalled();
+      expect(mockCreateNotification).not.toHaveBeenCalled();
+      expect(mockUpdateNotified).not.toHaveBeenCalled();
+      const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+      expect(logged).not.toContain('channel failed');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not log a delivery failure when quiet hours suppress Discord', async () => {
+    // System time is 12:00 UTC, inside 0→23. In-app still records; Discord is not attempted.
+    mockCreateNotification.mockReturnValue(7);
+    mockGetNotificationPreferences.mockReturnValue({
+      ...DEFAULT_PREFERENCES,
+      quietHours: { enabled: true, start: 0, end: 23 },
+    });
+    mockGetAlerts.mockReturnValue([stillAtAtlAlert()]);
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await checkPriceAlerts();
+
+      expect(mockDiscord.sendAtlDigest).not.toHaveBeenCalled();
+      expect(mockUpdateNotified).toHaveBeenCalledWith(1);
+      const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+      expect(logged).not.toContain('channel failed');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('logs a failed discord channel when an attempted digest send is rejected', async () => {
+    mockCreateNotification.mockReturnValue(7);
+    mockGetAlerts.mockReturnValue([stillAtAtlAlert()]);
+    const mockDiscord = makeMockDiscord({
+      sendAtlDigest: vi.fn().mockResolvedValue(false),
+    });
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await checkPriceAlerts();
+
+      expect(mockDiscord.sendAtlDigest).toHaveBeenCalledTimes(1);
+      expect(mockUpdateNotified).toHaveBeenCalledWith(1);
+      const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+      expect(logged).toContain('discord channel failed for 1 games');
+      expect(logged).not.toContain('in-app channel failed');
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('computes $/hr when hltbMain is available', async () => {

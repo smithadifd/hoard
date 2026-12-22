@@ -115,7 +115,14 @@ export const userGames = sqliteTable('user_games', {
   notes: text('notes'),
   // Value received (backward-looking) — what the user actually paid for an owned game
   pricePaid: real('price_paid'), // USD, nullable — user-entered; NULL = use time/completion lens only
-  pricePaidAt: text('price_paid_at'), // ISO date the price was recorded
+  pricePaidAt: text('price_paid_at'), // ISO timestamp the price was recorded — NOT the purchase date (see purchasedAt)
+  // YYYY-MM-DD the game was bought; NULL = unknown. Written only from a date the user
+  // gives or a detected date the user confirms (plus migration 0021's bare-date carry-over).
+  // A resync or a price correction never overwrites it.
+  purchasedAt: text('purchased_at'),
+  // YYYY-MM-DD the library sync detected the purchase. Prefills the confirm step only;
+  // never read as a purchase date.
+  purchasedAtSuggested: text('purchased_at_suggested'),
   // Price-paid suggestion (Phase 3) — system estimate captured at purchase detection; never auto-applied
   pricePaidSuggested: real('price_paid_suggested'), // USD, nullable — proposed at wishlist→owned flip; user confirms/edits/dismisses
   pricePaidSuggestionDismissedAt: text('price_paid_suggestion_dismissed_at'), // ISO; non-null = dismissed, don't re-surface

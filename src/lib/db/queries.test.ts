@@ -1784,9 +1784,9 @@ describe('getDealOutcomeInputs', () => {
     expect(rows.map((r) => r.title)).toEqual(['Priced']);
   });
 
-  it('attaches the price_snapshot nearest to (on or before) pricePaidAt, not a later one', () => {
+  it('attaches the price_snapshot nearest to (on or before) purchasedAt, not a later one', () => {
     const gameId = seedGame(testDb, { steamAppId: 910, title: 'Snapshot Game', hltbMain: 10 });
-    seedUserGame(testDb, gameId, { isOwned: true, pricePaid: 15, pricePaidAt: '2024-01-15' });
+    seedUserGame(testDb, gameId, { isOwned: true, pricePaid: 15, purchasedAt: '2024-01-15' });
     // Before purchase — the one that should be picked (closest prior date).
     seedPriceSnapshot(testDb, gameId, { store: 'steam', snapshotDate: '2024-01-10', discountPercent: 40, dealScore: 60 });
     // An even earlier one — should be ignored in favor of the closer 01-10 snapshot.
@@ -1802,7 +1802,7 @@ describe('getDealOutcomeInputs', () => {
 
   it('picks the cheapest store on a same-date tie', () => {
     const gameId = seedGame(testDb, { steamAppId: 911, title: 'Tie Game', hltbMain: 10 });
-    seedUserGame(testDb, gameId, { isOwned: true, pricePaid: 15, pricePaidAt: '2024-01-15' });
+    seedUserGame(testDb, gameId, { isOwned: true, pricePaid: 15, purchasedAt: '2024-01-15' });
     seedPriceSnapshot(testDb, gameId, { store: 'steam', snapshotDate: '2024-01-15', priceCurrent: 19.99, discountPercent: 50, dealScore: 70 });
     seedPriceSnapshot(testDb, gameId, { store: 'humble', snapshotDate: '2024-01-15', priceCurrent: 14.99, discountPercent: 60, dealScore: 80 });
 
@@ -1811,9 +1811,43 @@ describe('getDealOutcomeInputs', () => {
     expect(row.discountPercent).toBe(60);
   });
 
-  it('leaves store/discount/dealScore null when pricePaidAt was never stamped (legacy row)', () => {
-    const gameId = seedGame(testDb, { steamAppId: 912, title: 'No Timestamp', hltbMain: 10 });
-    seedUserGame(testDb, gameId, { isOwned: true, pricePaid: 15 }); // no pricePaidAt
+  it('uses the shared observed-price pick as of purchasedAt, not the price-entry date', () => {
+    const gameId = seedGame(testDb, { steamAppId: 914, title: 'Observed purchase', hltbMain: 10 });
+    seedUserGame(testDb, gameId, {
+      isOwned: true,
+      pricePaid: 15,
+      purchasedAt: '2024-01-15',
+      pricePaidAt: '2024-02-10T12:00:00.000Z',
+    });
+    seedPriceSnapshot(testDb, gameId, {
+      store: 'early', snapshotDate: '2024-01-15', priceCurrent: 5,
+      observedAt: '2024-01-15T08:00:00.000Z', discountPercent: 80, dealScore: 90,
+    });
+    seedPriceSnapshot(testDb, gameId, {
+      store: 'latest-observed', snapshotDate: '2024-01-15', priceCurrent: 15,
+      observedAt: '2024-01-15T12:00:00.000Z', discountPercent: 40, dealScore: 50,
+    });
+    seedPriceSnapshot(testDb, gameId, {
+      store: 'backfill', snapshotDate: '2024-01-15', priceCurrent: 1, observedAt: null,
+    });
+    seedPriceSnapshot(testDb, gameId, {
+      store: 'after-purchase', snapshotDate: '2024-02-01', priceCurrent: 2,
+      observedAt: '2024-02-01T12:00:00.000Z',
+    });
+
+    expect(getDealOutcomeInputs('default')).toEqual([
+      expect.objectContaining({
+        gameId, store: 'latest-observed',
+        discountPercent: 40, dealScore: 50,
+      }),
+    ]);
+  });
+
+  it('leaves store/discount/dealScore null when the purchase date is unknown, even with pricePaidAt set', () => {
+    const gameId = seedGame(testDb, { steamAppId: 912, title: 'No Purchase Date', hltbMain: 10 });
+    // pricePaidAt is when the price was typed in, not when the game was bought:
+    // it must never stand in for a missing purchase date.
+    seedUserGame(testDb, gameId, { isOwned: true, pricePaid: 15, pricePaidAt: '2024-01-15T12:00:00.000Z', purchasedAt: null });
     seedPriceSnapshot(testDb, gameId, { store: 'steam', snapshotDate: '2024-01-10', discountPercent: 40, dealScore: 60 });
 
     const [row] = getDealOutcomeInputs('default');
@@ -1825,7 +1859,7 @@ describe('getDealOutcomeInputs', () => {
 
   it('leaves store/discount/dealScore null when no snapshot exists on or before the purchase date', () => {
     const gameId = seedGame(testDb, { steamAppId: 913, title: 'Too New', hltbMain: 10 });
-    seedUserGame(testDb, gameId, { isOwned: true, pricePaid: 15, pricePaidAt: '2024-01-01' });
+    seedUserGame(testDb, gameId, { isOwned: true, pricePaid: 15, purchasedAt: '2024-01-01' });
     seedPriceSnapshot(testDb, gameId, { store: 'steam', snapshotDate: '2024-02-01' }); // after purchase only
 
     const [row] = getDealOutcomeInputs('default');

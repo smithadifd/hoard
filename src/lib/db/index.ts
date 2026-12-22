@@ -390,7 +390,7 @@ export function ensureSchema(sqlite: BetterSqlite3.Database) {
   }
 
   try {
-    // Migration 0021. Fresh boots already have the column from CREATE TABLE;
+    // Migration 0022. Fresh boots already have the column from CREATE TABLE;
     // a dev DB created before that migration does not. Nullable, no default,
     // so existing rows stay NULL.
     sqlite.exec(`ALTER TABLE price_snapshots ADD COLUMN observed_at TEXT`);
@@ -399,6 +399,7 @@ export function ensureSchema(sqlite: BetterSqlite3.Database) {
   }
 
   try {
+    // Migration 0023; independent of observed_at for already-migrated databases.
     sqlite.exec(`ALTER TABLE price_alerts ADD COLUMN notified_price REAL`);
   } catch {
     // Column already exists — safe to ignore
@@ -426,7 +427,6 @@ export function ensureSchema(sqlite: BetterSqlite3.Database) {
     `ALTER TABLE user_games ADD COLUMN wishlisted_at TEXT`,
     `ALTER TABLE user_games ADD COLUMN auto_alert_disabled INTEGER DEFAULT 0`,
     `ALTER TABLE user_games ADD COLUMN last_auto_alert_at TEXT`,
-    `ALTER TABLE user_games ADD COLUMN last_auto_alert_price REAL`,
     `ALTER TABLE user_games ADD COLUMN playtime_source TEXT NOT NULL DEFAULT 'hltb'`,
     `ALTER TABLE user_games ADD COLUMN interest_rated_at TEXT`,
     `ALTER TABLE user_games ADD COLUMN enjoyment_rating INTEGER`,
@@ -441,6 +441,11 @@ export function ensureSchema(sqlite: BetterSqlite3.Database) {
     `ALTER TABLE user_games ADD COLUMN priority INTEGER`,
     `ALTER TABLE user_games ADD COLUMN started_at TEXT`,
     `ALTER TABLE user_games ADD COLUMN abandoned_at TEXT`,
+    // Purchase date (migration 0021).
+    `ALTER TABLE user_games ADD COLUMN purchased_at TEXT`,
+    `ALTER TABLE user_games ADD COLUMN purchased_at_suggested TEXT`,
+    // Notification prices (migration 0023).
+    `ALTER TABLE user_games ADD COLUMN last_auto_alert_price REAL`,
   ];
   for (const stmt of USER_GAMES_BACKFILL_COLUMNS) {
     try {

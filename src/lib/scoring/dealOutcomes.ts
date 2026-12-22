@@ -59,9 +59,11 @@ export interface DealOutcomeInput {
   genres: string[];
   /**
    * Purchase-time context, resolved by the query layer from the price_snapshot
-   * nearest to (on or before) `pricePaidAt`. All null when no such snapshot exists
-   * (e.g. `pricePaidAt` was never stamped, or the game predates price tracking) —
-   * the honest boundary: we never guess a store or discount that wasn't observed.
+   * nearest to (on or before) the confirmed purchase date `purchasedAt`. All null
+   * when no such snapshot exists (the purchase date is unknown, or the game
+   * predates price tracking) — the honest boundary: we never guess a store or
+   * discount that wasn't observed, and the time a price was typed in
+   * (`pricePaidAt`) is never used as a purchase date.
    */
   store: string | null;
   discountPercent: number | null;

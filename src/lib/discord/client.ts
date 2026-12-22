@@ -66,7 +66,15 @@ export class DiscordClient {
         signal: controller.signal,
       });
 
-      return response.ok;
+      if (!response.ok) {
+        // Status and a short body snippet only. The webhook URL is a secret and
+        // must not appear in the log, including any path or token segment.
+        const body = await response.text();
+        console.error(`Discord webhook rejected: HTTP ${response.status} ${body.slice(0, 300)}`);
+        return false;
+      }
+
+      return true;
     } catch (error) {
       console.error('Discord notification failed:', error);
       return false;
@@ -179,11 +187,15 @@ export class DiscordClient {
   }
 
   /**
-   * Condense multiple ATL games into a single compact embed. `kind` selects the framing:
+   * Condense multiple ATL games into compact embeds. `kind` selects the framing:
    * 'new' for a sale-day burst of games that just hit a new low, 'still' (default) for the
    * once-daily roundup of games sitting at a previously-known low, 'short-history' for
    * games at a low whose stored price history starts too long after launch to back an
    * all-time-low claim (each line then carries the history start and the launch).
+   * Each embed is one message: Discord rejects a message over 10 embeds or 6,000
+   * total embed characters, so a large digest is not sent as a single payload.
+   * Returns true only when every chunk was accepted. A rejected chunk does not
+   * stop the later chunks.
    */
   async sendAtlDigest(games: Array<{
     title: string;
@@ -211,8 +223,7 @@ export class DiscordClient {
       lines.push(`[${game.title}](${game.storeUrl}) — ${price} @ ${game.store}${span}`);
     }
 
-    // Chunk into multiple embeds if description exceeds safe limit
-    const embeds: DiscordEmbed[] = [];
+    // Chunk lines so each embed description stays within Discord's safe limit.
     const chunks: string[][] = [];
     let currentLines: string[] = [];
     let currentLength = 0;
@@ -230,11 +241,22 @@ export class DiscordClient {
       chunks.push(currentLines);
     }
 
+    // One message per chunk. A single message of many embeds is rejected once it
+    // passes 10 embeds or 6,000 total embed characters.
+    let allAccepted = true;
     for (let i = 0; i < chunks.length; i++) {
-      embeds.push(this.buildDigestEmbed(chunks[i], games.length, kind, chunks.length > 1 ? i + 1 : undefined, chunks.length > 1 ? chunks.length : undefined));
+      const embed = this.buildDigestEmbed(
+        chunks[i],
+        games.length,
+        kind,
+        chunks.length > 1 ? i + 1 : undefined,
+        chunks.length > 1 ? chunks.length : undefined,
+      );
+      const accepted = await this.send('', [embed]);
+      if (!accepted) allAccepted = false;
     }
 
-    return this.send('', embeds);
+    return allAccepted;
   }
 
   private buildDigestEmbed(lines: string[], totalCount: number, kind: AtlDigestKind, part?: number, totalParts?: number): DiscordEmbed {
