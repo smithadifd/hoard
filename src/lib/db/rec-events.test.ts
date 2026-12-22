@@ -22,6 +22,8 @@ import {
   computeGenreAffinity,
 } from './queries';
 
+import { SHELF_BUCKETS } from '@/lib/backlog/shelf';
+
 function eventsFor(gameId: number, userId = 'default') {
   return testDb
     .select()
@@ -72,6 +74,60 @@ describe('accept / dismiss mark the latest open event', () => {
     const g = seedGame(testDb, { steamAppId: 4, title: 'D' });
     seedUserGame(testDb, g, { isOwned: true });
     expect(recordRecommendationAccepted('default', g)).toBe(false);
+  });
+});
+
+describe('Up Next event isolation', () => {
+  it.each(SHELF_BUCKETS)('dedupes shown only against Up Next, not %s', (bucket) => {
+    const g = seedGame(testDb, { steamAppId: 100, title: 'Shared' });
+    seedUserGame(testDb, g, { isOwned: true });
+    const shelf = testDb.insert(recommendationEvents).values({
+      userId: 'default', gameId: g, bucket, reason: 'shelf',
+    }).returning().get();
+    const input = { userId: 'default', gameId: g, bucket: 'start-fresh' as const, reason: 'Up Next' };
+    const id = recordRecommendationShown(input);
+    expect(id).not.toBe(shelf.id);
+    expect(recordRecommendationShown(input)).toBe(id);
+    expect(eventsFor(g).find((e) => e.id === shelf.id)).toEqual(shelf);
+  });
+
+  it.each([
+    ['accepted', recordRecommendationAccepted, 'acceptedAt'],
+    ['dismissed', recordRecommendationDismissed, 'dismissedAt'],
+  ] as const)('%s acts only on Up Next even when a shelf event is newer', (_action, act, field) => {
+    const g = seedGame(testDb, { steamAppId: 101, title: 'Shared action' });
+    seedUserGame(testDb, g, { isOwned: true });
+    const legacy = testDb.insert(recommendationEvents).values({
+      userId: 'default', gameId: g, bucket: 'continue', reason: 'Up Next', shownAt: '2026-01-01T00:00:00Z',
+    }).returning().get();
+    const shelves = SHELF_BUCKETS.map((bucket) => testDb.insert(recommendationEvents).values({
+      userId: 'default', gameId: g, bucket, reason: 'shelf', shownAt: '2026-01-02T00:00:00Z',
+    }).returning().get());
+    expect(act('default', g)).toBe(true);
+    expect(eventsFor(g).find((e) => e.id === legacy.id)?.[field]).toBeTruthy();
+    expect(eventsFor(g).filter((e) => e.bucket.startsWith('shelf-'))).toEqual(shelves);
+    expect(act('default', g)).toBe(false);
+    expect(eventsFor(g).filter((e) => e.bucket.startsWith('shelf-'))).toEqual(shelves);
+  });
+
+  it('counts only Up Next dismissals and their latest date', () => {
+    const g = seedGame(testDb, { steamAppId: 102, title: 'Shared stats' });
+    const shelfOnly = seedGame(testDb, { steamAppId: 103, title: 'Shelf only' });
+    const older = new Date(Date.now() - 3 * 86_400_000).toISOString();
+    testDb.insert(recommendationEvents).values({
+      userId: 'default', gameId: g, bucket: 'drop', reason: 'Up Next', dismissedAt: older,
+    }).run();
+    const before = getRecommendationStats('default');
+    for (const gameId of [g, shelfOnly]) {
+      for (const bucket of SHELF_BUCKETS) {
+        testDb.insert(recommendationEvents).values({
+          userId: 'default', gameId, bucket, reason: 'shelf', dismissedAt: new Date().toISOString(),
+        }).run();
+      }
+    }
+    expect(getRecommendationStats('default')).toEqual(before);
+    expect(before.get(g)).toEqual({ dismissalCount: 1, daysSinceLastDismissal: 3 });
+    expect(getRecommendationStats('default').has(shelfOnly)).toBe(false);
   });
 });
 
