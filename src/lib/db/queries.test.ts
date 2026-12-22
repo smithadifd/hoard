@@ -4393,6 +4393,37 @@ describe('price recurrence', () => {
     expect(getEnrichedGameById(id, 'default')?.priceRecurrence).toMatchObject({ kind: 'new', previousLow: 10 });
   });
 
+  it.each([
+    { kind: 'new', price: 9.99, phrase: 'New low' },
+    { kind: 'repeat', price: 10, phrase: 'Back at its low' },
+  ])('carries the $kind low phrase into the query dealSummary', ({ kind, price, phrase }) => {
+    const id = seedGame(testDb, {
+      steamAppId: 91_009,
+      title: 'Low summary',
+      releaseDate: ago(40),
+      priceHistoryBackfilledAt: new Date(),
+    });
+    seedUserGame(testDb, id, { isWishlisted: true });
+    seedRows(id, [fill(ago(40), 'A', 10), fill(ago(39), 'A', 20)]);
+    seedPriceSnapshot(testDb, id, {
+      store: 'A',
+      priceCurrent: price,
+      priceRegular: 20,
+      historicalLowPrice: price,
+      isHistoricalLow: true,
+      snapshotDate: ago(0),
+      observedAt: new Date().toISOString(),
+    });
+
+    const card = getEnrichedGames({ view: 'wishlist' }, 1, 24, 'default').games.find((g) => g.id === id);
+    const detail = getEnrichedGameById(id, 'default');
+    for (const game of [card, detail]) {
+      expect(game?.isAtHistoricalLow).toBe(true);
+      expect(game?.priceRecurrence?.kind).toBe(kind);
+      expect(game?.dealSummary).toContain(phrase);
+    }
+  });
+
   it('the new-atls view and the activity feed use the shared predicate', () => {
     const first = seedGame(testDb, { steamAppId: 91_006, title: 'First' });
     const again = seedGame(testDb, { steamAppId: 91_007, title: 'Again' });
