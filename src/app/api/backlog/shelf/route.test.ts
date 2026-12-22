@@ -203,6 +203,16 @@ describe('POST /api/backlog/shelf', () => {
     expect((await post({ action: 'rotate', gameIds: [ids[0]] })).data.rotated).toBe(0);
   });
 
+  it('keeps a Done game off the shelf when rotating a card opened today', async () => {
+    const ids = seedWanted(5);
+    const first = await shelf();
+    await showAll(first.cards);
+    expect((await post({ action: 'accepted', gameId: ids[0] })).data.updated).toBe(true);
+    expect(await setDone(ids[3], true)).toBe(200);
+    expect((await post({ action: 'rotate', gameIds: [ids[0]] })).data.rotated).toBe(1);
+    expect((await shelf()).cards.map((c) => c.gameId)).toEqual([ids[1], ids[2], ids[4]]);
+  });
+
   it('records accepted on the shelf event despite a newer open Up Next event', async () => {
     const [id] = seedWanted(1);
     await showAll((await shelf()).cards);
