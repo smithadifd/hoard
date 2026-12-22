@@ -65,6 +65,7 @@ import {
 export { STEAM_PLAYTIME_GIVE_UP_MISSES };
 import { calculateValueReceived, type ValueReceivedTier } from '@/lib/scoring/valueReceived';
 import type { DealOutcomeInput } from '@/lib/scoring/dealOutcomes';
+import type { PurchaseOutcomeInputs } from '@/lib/scoring/purchaseOutcomes';
 import { buildDphTargetSql } from '@/lib/scoring/reviewTierLadder';
 import type { ScoringWeights, ScoringThresholds } from '@/lib/scoring/types';
 import { DEFAULT_WEIGHTS, DEFAULT_THRESHOLDS } from '@/lib/scoring/types';
@@ -6193,6 +6194,59 @@ export function getDealOutcomeInputs(userId: string): DealOutcomeInput[] {
       isReleased: r.isReleased === null ? null : r.isReleased === 1,
     };
   });
+}
+
+/**
+ * Inputs for the purchase-outcomes tables (see `computePurchaseOutcomes` in
+ * scoring/purchaseOutcomes.ts): every owned game with a recorded price above
+ * zero, with its confirmed purchase date (or null), lifetime Steam minutes and
+ * enjoyment rating, plus how many owned games have no price for the coverage
+ * line. A zero or unknown price never reaches a table, as in
+ * `getDealOutcomeInputs`; `pricePaidAt` (when a price was typed in) is never
+ * read as a purchase date.
+ */
+export function getPurchaseOutcomeInputs(userId: string): PurchaseOutcomeInputs {
+  const db = getDb();
+
+  const rows = db.all(sql`
+    SELECT ug.game_id as gameId,
+           g.title as title,
+           ug.price_paid as pricePaid,
+           ug.purchased_at as purchasedAt,
+           ug.playtime_minutes as playtimeMinutes,
+           ug.enjoyment_rating as enjoymentRating
+    FROM user_games ug
+    JOIN games g ON g.id = ug.game_id
+    WHERE ug.user_id = ${userId} AND ug.is_owned = 1
+      AND ug.price_paid IS NOT NULL AND ug.price_paid > 0
+    ORDER BY ug.game_id
+  `) as Array<{
+    gameId: number;
+    title: string;
+    pricePaid: number;
+    purchasedAt: string | null;
+    playtimeMinutes: number | null;
+    enjoymentRating: number | null;
+  }>;
+
+  const unpriced = db.get(sql`
+    SELECT COUNT(*) as n
+    FROM user_games ug
+    WHERE ug.user_id = ${userId} AND ug.is_owned = 1
+      AND (ug.price_paid IS NULL OR ug.price_paid <= 0)
+  `) as { n: number } | undefined;
+
+  return {
+    games: rows.map((r) => ({
+      gameId: r.gameId,
+      title: r.title,
+      pricePaid: r.pricePaid,
+      purchasedAt: r.purchasedAt,
+      playtimeMinutes: r.playtimeMinutes ?? 0,
+      enjoymentRating: r.enjoymentRating,
+    })),
+    unpricedOwnedCount: unpriced?.n ?? 0,
+  };
 }
 
 export type ActivityType = 'wishlisted' | 'played' | 'new_atl';
