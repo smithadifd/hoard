@@ -12,6 +12,11 @@ import { DollarSign, Loader2, Check, Pencil, X } from 'lucide-react';
  * claims look like purchases too). It is prefilled with the confirmed date, or
  * else the date the library sync detected the purchase; an empty field saves as
  * unknown. Only a saved date becomes the purchase date.
+ *
+ * The price field is prefilled with the recorded price whenever one is
+ * recorded, $0 included, so a save that changes only the date sends the price
+ * the user sees. An empty price field means no price: none was recorded, or
+ * the user cleared it.
  */
 interface PricePaidEditorProps {
   gameId: number;
@@ -30,6 +35,9 @@ export function PricePaidEditor({ gameId, pricePaid, purchasedAt, purchasedAtSug
   const dateRef = useRef<HTMLInputElement>(null);
 
   const hasPrice = pricePaid !== undefined && pricePaid > 0;
+  // Any recorded price, $0 included. Drives the edit-field prefill only; the
+  // read-only display and the Clear action still key on hasPrice.
+  const hasRecordedPrice = typeof pricePaid === 'number';
 
   const save = async (body: { pricePaid: number | null; purchasedAt?: string | null }) => {
     setSaving(true);
@@ -116,7 +124,7 @@ export function PricePaidEditor({ gameId, pricePaid, purchasedAt, purchasedAtSug
           min="0"
           max="100000"
           aria-label="Price paid in dollars"
-          defaultValue={hasPrice ? pricePaid : ''}
+          defaultValue={hasRecordedPrice ? pricePaid : ''}
           placeholder="0.00"
           className="flex-1 px-2 py-1.5 rounded-md bg-background border border-input text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
         />
