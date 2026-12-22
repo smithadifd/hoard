@@ -93,6 +93,8 @@ import {
   getPriceRecurrenceInputs,
   noEarlierRowAtOrUnderSql,
   getRecentAtlEvents,
+  markPriceHistoryBackfilled,
+  incrementPriceHistoryMissCount,
 } from './queries';
 import { evaluateExplicitAlerts, evaluateAutoAlertCandidates } from '@/lib/sync/alerts';
 
@@ -4052,6 +4054,16 @@ describe('price recurrence', () => {
       kind: 'repeat',
     },
     {
+      name: 'same-day backfill yields to live prices',
+      rows: [fill(rday(0), 'A', 20), fill(rday(20), 'A', 8), live(rday(20), 'B', 25), live(rday(60), 'B', 10)],
+      kind: 'repeat',
+    },
+    {
+      name: 'a flash low yesterday stays in the record',
+      rows: [fill(rday(0), 'A', 10), fill(rday(98), 'A', 8), live(rday(99), 'A', 2), live(rday(100), 'A', 8)],
+      kind: 'repeat',
+    },
+    {
       name: 'one cent over 2 percent does not',
       rows: [fill(rday(0), 'A', 10), fill(rday(1), 'A', 20), fill(rday(50), 'A', 10.21), fill(rday(51), 'A', 20), live(rday(100), 'A', 10)],
       kind: 'repeat',
@@ -4194,6 +4206,28 @@ describe('price recurrence', () => {
     expect(getPriceRecurrence([id], rday(100)).get(id)?.kind).toBe('unknown');
   });
 
+  it('only a successful backfill with launch-reaching rows bypasses continuity', () => {
+    const cases = [
+      { title: 'Unstamped', stamped: false, misses: 0, backfill: true, releaseDate: 'Dec 1, 2025', kind: 'unknown' },
+      { title: 'Give-up', stamped: false, misses: 3, backfill: true, releaseDate: 'Dec 1, 2025', kind: 'unknown' },
+      { title: 'No link or launch', stamped: false, misses: 3, backfill: false, releaseDate: null, kind: 'unknown' },
+      { title: 'Empty success', stamped: true, misses: 0, backfill: false, releaseDate: 'Dec 1, 2025', kind: 'unknown' },
+      { title: 'Unknown launch', stamped: true, misses: 0, backfill: true, releaseDate: null, kind: 'unknown' },
+      { title: 'Full success', stamped: true, misses: 0, backfill: true, releaseDate: 'Dec 1, 2025', kind: 'new' },
+    ];
+    const ids = cases.map((c, i) => {
+      const id = seedGame(testDb, { steamAppId: 92_000 + i, title: c.title, releaseDate: c.releaseDate });
+      const row = c.backfill ? fill : live;
+      seedRows(id, [row(rday(0), 'A', 10), row(rday(1), 'A', 20), live(rday(62), 'A', 8)]);
+      if (c.stamped) markPriceHistoryBackfilled(id);
+      for (let miss = 0; miss < c.misses; miss++) incrementPriceHistoryMissCount(id);
+      return id;
+    });
+    const results = getPriceRecurrence(ids, rday(62));
+    expect(cases.map((c, i) => ({ name: c.title, kind: results.get(ids[i])?.kind })))
+      .toEqual(cases.map((c) => ({ name: c.title, kind: c.kind })));
+  });
+
   it('without a full backfill, a long gap with no row is unknown', () => {
     const id = seedGame(testDb, { steamAppId: 91_002, title: 'Gap', releaseDate: 'Dec 1, 2025' });
     seedRows(id, [fill(rday(0), 'A', 10), fill(rday(1), 'A', 20), live(rday(100), 'A', 9)]);
@@ -4212,8 +4246,8 @@ describe('price recurrence', () => {
   });
 
   it('cards and the detail response carry priceRecurrence', () => {
-    // No release date: the launch is unknown, which the reach rule does not count as short.
-    const id = seedGame(testDb, { steamAppId: 91_005, title: 'Carried', priceHistoryBackfilledAt: new Date() });
+    // Backfill rows reach a known launch, so the gaps do not hide missing history.
+    const id = seedGame(testDb, { steamAppId: 91_005, title: 'Carried', releaseDate: ago(40), priceHistoryBackfilledAt: new Date() });
     seedUserGame(testDb, id, { isWishlisted: true });
     seedRows(id, [fill(ago(40), 'A', 10), fill(ago(39), 'A', 20), live(ago(0), 'A', 9.99)]);
     const card = getEnrichedGames({ view: 'wishlist' }, 1, 24, 'default').games.find((g) => g.id === id);

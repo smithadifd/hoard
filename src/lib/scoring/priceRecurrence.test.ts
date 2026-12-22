@@ -126,6 +126,18 @@ describe('buildDaySeries — the best price each day', () => {
     expect(result.lastSeen).toBe(day(29));
   });
 
+  it('same-day backfill prices yield to a live observation before carrying forward', () => {
+    for (const sameDay of [
+      [fill(20, 'A', 8), live(20, 'B', 25)],
+      [live(20, 'B', 25), fill(20, 'A', 8)],
+    ]) {
+      const rows = [fill(0, 'A', 20), ...sameDay, live(60, 'B', 10)];
+      expect(seriesAt(rows, 60, 20)).toBe(800);
+      expect(seriesAt(rows, 60, 21)).toBeUndefined();
+      expect(computePriceRecurrence(input(rows))).toMatchObject({ kind: 'repeat', previousLow: 8 });
+    }
+  });
+
   it('a temporary free row never enters the record', () => {
     const rows = [fill(0, 'A', 20), fill(30, 'A', 0, 20), fill(31, 'A', 20), live(100, 'A', 15)];
     expect(seriesAt(rows, 100, 30)).toBe(2000);
@@ -190,6 +202,26 @@ describe('computePriceRecurrence — the current episode', () => {
     expect(analysis.episodeStart).toBe(day(100));
     expect(analysis.recurrence.priorEpisodes).toBe(2);
     expect(analysis.recurrence.lastSeen).toBe(day(85));
+  });
+
+  it('a lower day breaks the current episode and remains in the record', () => {
+    const flash = analyzePriceRecurrence(input([
+      fill(0, 'A', 10), fill(98, 'A', 8), live(99, 'A', 2), live(100, 'A', 8),
+    ]));
+    expect(flash.episodeStart).toBe(day(100));
+    expect(flash.recurrence).toMatchObject({ kind: 'repeat', previousLow: 2, priorEpisodes: 1, lastSeen: day(99) });
+
+    const atLowerEdge = analyzePriceRecurrence(input([
+      fill(0, 'A', 20), fill(98, 'A', 9.8), live(100, 'A', 10),
+    ]));
+    expect(atLowerEdge.episodeStart).toBe(day(98));
+    expect(atLowerEdge.recurrence).toMatchObject({ kind: 'new', previousLow: 20 });
+
+    const belowLowerEdge = analyzePriceRecurrence(input([
+      fill(0, 'A', 20), fill(98, 'A', 9.79), live(100, 'A', 10),
+    ]));
+    expect(belowLowerEdge.episodeStart).toBe(day(100));
+    expect(belowLowerEdge.recurrence).toMatchObject({ kind: 'repeat', previousLow: 9.79 });
   });
 });
 

@@ -16,18 +16,18 @@
  * 3. `regular-reduced` when not on sale and the regular price is below the
  *    store's earlier regular price.
  * 4. Otherwise build a day series of the best price, find the current episode
- *    (the trailing run of days at or under the current price plus 2 percent,
- *    runs joined across fewer than 14 days above that line) and compare the
- *    current price with the lowest day before it: `first-recorded` when there
- *    is no earlier day, `new` when strictly below it in exact cents, `repeat`
- *    otherwise.
+ *    (the trailing run of days within 2 percent of the current price on both
+ *    sides, joined across fewer than 14 higher-price days; a lower day breaks
+ *    the episode) and compare the current price with the lowest day before it:
+ *    `first-recorded` when there is no earlier day, `new` when strictly below
+ *    it in exact cents, `repeat` otherwise.
  *
  * Temporary free rows (price 0, regular above 0) never enter the record.
  */
 
 import { isHistoryShort, type HistoryReach } from '../sync/history-reach';
 
-/** The current episode takes in days at or under the current price plus this percentage. */
+/** The current episode takes in days within this percentage of the current price. */
 export const RECURRENCE_BAND_PERCENT = 2;
 
 /** Two runs at the low are one episode when fewer than this many days separate them. */
@@ -171,19 +171,18 @@ export function buildDaySeries(rows: RecurrenceRow[], endDate: string): DayPrice
   for (let dn = start; dn <= end; dn++) {
     const today = byDay.get(dn) ?? [];
 
-    const liveStores = new Set(today.filter((r) => r.isLive).map((r) => r.store));
-    if (liveStores.size > 0) {
-      for (const store of [...carried.keys()]) {
-        if ([...liveStores].some((liveStore) => liveStore !== store)) carried.delete(store);
-      }
-    }
-
     let best = Number.POSITIVE_INFINITY;
     for (const row of today) {
       const cents = toCents(row.priceCurrent);
       if (row.isLive) carried.delete(row.store);
       else carried.set(row.store, cents);
       best = Math.min(best, cents);
+    }
+    const liveStores = new Set(today.filter((r) => r.isLive).map((r) => r.store));
+    if (liveStores.size > 0) {
+      for (const store of [...carried.keys()]) {
+        if ([...liveStores].some((liveStore) => liveStore !== store)) carried.delete(store);
+      }
     }
     for (const cents of carried.values()) best = Math.min(best, cents);
 
@@ -198,11 +197,15 @@ interface Episode {
   end: string;
 }
 
-/** Group the days at or under the line into episodes, joining runs across short gaps. */
-function findEpisodes(series: DayPrice[], currentCents: number): Episode[] {
+/** Group low days, optionally bounding the current episode below as well as above. */
+function findEpisodes(series: DayPrice[], currentCents: number, boundedBelow = false): Episode[] {
   const episodes: Episode[] = [];
   let lastLowDay: number | null = null;
   for (const d of series) {
+    if (boundedBelow && d.cents * 100 < currentCents * (100 - RECURRENCE_BAND_PERCENT)) {
+      lastLowDay = null;
+      continue;
+    }
     if (d.cents * 100 > currentCents * (100 + RECURRENCE_BAND_PERCENT)) continue;
     const dn = dayNumber(d.date);
     const last = episodes[episodes.length - 1];
@@ -257,7 +260,7 @@ export function analyzePriceRecurrence(input: PriceRecurrenceInput): PriceRecurr
   const series = buildDaySeries(input.rows, current.date);
   if (series.length === 0 || series[series.length - 1].date !== current.date) return verdict('unknown');
 
-  const episodes = findEpisodes(series, currentCents);
+  const episodes = findEpisodes(series, currentCents, true);
   const currentEpisode = episodes[episodes.length - 1];
   if (!currentEpisode || currentEpisode.end !== current.date) return verdict('unknown');
 
@@ -268,7 +271,7 @@ export function analyzePriceRecurrence(input: PriceRecurrenceInput): PriceRecurr
   const previousLow = previousLowCents / 100;
   if (currentCents < previousLowCents) return verdict('new', { previousLow }, currentEpisode.start);
 
-  const prior = episodes.slice(0, -1);
+  const prior = findEpisodes(history, currentCents);
   return verdict(
     'repeat',
     { previousLow, priorEpisodes: prior.length, lastSeen: prior[prior.length - 1]?.end ?? null },

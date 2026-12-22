@@ -69,6 +69,7 @@ import { buildDphTargetSql } from '@/lib/scoring/reviewTierLadder';
 import {
   computePriceRecurrence,
   historyHasContinuity,
+  isTemporaryFree,
   parseMinSnapshots,
   type PriceRecurrence,
   type PriceRecurrenceInput,
@@ -3699,6 +3700,7 @@ export function getPriceRecurrenceInputs(gameIds: number[], asOf: string): Map<n
     gameId: number;
     releaseDate: string | null;
     backfilledAt: number | null;
+    backfillMissCount: number;
     currentId: number | null;
     id: number;
     store: string;
@@ -3716,6 +3718,7 @@ export function getPriceRecurrenceInputs(gameIds: number[], asOf: string): Map<n
         g.id AS game_id,
         g.release_date AS release_date,
         g.price_history_backfilled_at AS backfilled_at,
+        COALESCE(g.price_history_miss_count, 0) AS backfill_miss_count,
         ${latestSnapshotIdSql(sql`g.id`, asOf)} AS current_id
       FROM games g
       WHERE g.id IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})
@@ -3724,6 +3727,7 @@ export function getPriceRecurrenceInputs(gameIds: number[], asOf: string): Map<n
       cur.game_id AS gameId,
       cur.release_date AS releaseDate,
       cur.backfilled_at AS backfilledAt,
+      cur.backfill_miss_count AS backfillMissCount,
       cur.current_id AS currentId,
       ps.id,
       ps.store,
@@ -3761,6 +3765,15 @@ export function getPriceRecurrenceInputs(gameIds: number[], asOf: string): Map<n
     const rowDates = gameRows.map((r) => r.snapshotDate);
     const usd = gameRows.filter((r) => (r.currency ?? 'USD') === 'USD');
     const currentRow = usd.find((r) => r.id === r.currentId);
+    // A stamp also records give-ups and empty pulls. Only a successful attempt
+    // with usable backfill rows reaching launch can waive the gap check.
+    const backfillReach = assessHistoryReach({
+      releaseDate: first.releaseDate,
+      earliestSnapshotDate: usd.find((r) => r.isLive === 0 && !isTemporaryFree(r))?.snapshotDate,
+    });
+    const fullyBackfilled = first.backfilledAt != null
+      && first.backfillMissCount === 0
+      && backfillReach.status === 'reaches-launch';
     result.set(gameId, {
       rows: usd.map(toRecurrenceRow),
       current: currentRow ? toRecurrenceRow(currentRow) : null,
@@ -3769,7 +3782,7 @@ export function getPriceRecurrenceInputs(gameIds: number[], asOf: string): Map<n
       reach: assessHistoryReach({ releaseDate: first.releaseDate, earliestSnapshotDate: first.snapshotDate }),
       snapshotCount: gameRows.length,
       minSnapshots,
-      continuityOk: historyHasContinuity({ rowDates, backfilled: first.backfilledAt != null, asOf }),
+      continuityOk: historyHasContinuity({ rowDates, backfilled: fullyBackfilled, asOf }),
     });
   }
 
