@@ -129,23 +129,20 @@ confirm_restore() {
   fi
 }
 
-# Existing regular host files select host mode. Otherwise require a missing
-# target with an existing parent: successful inspect selects container mode;
-# host recovery requires Docker absent or an explicit no-such-object/container.
-# Non-regular targets, missing parents and every other inspect failure refuse.
+# Existing regular host files select host mode. Otherwise a missing target
+# selects container mode on successful inspect; host recovery requires Docker
+# absent or an explicit no-such-object/container. Non-regular targets and every
+# other inspect failure refuse. Only host mode requires an existing parent.
 if { [ -e "$DB_PATH" ] || [ -L "$DB_PATH" ]; } && [ ! -f "$DB_PATH" ]; then
   log_error "Database target is not a regular file: $DB_PATH; nothing was restored"
-  exit 1
-fi
-DB_DIR=$(dirname "$DB_PATH")
-if [ ! -d "$DB_DIR" ]; then
-  log_error "Database parent directory does not exist: $DB_DIR; nothing was restored"
   exit 1
 fi
 
 RESTORE_MODE="host"
 if [ ! -f "$DB_PATH" ] && command -v docker > /dev/null 2>&1; then
-  if CONTAINER_RUNNING=$(docker inspect --format '{{.State.Running}}' "$HOARD_CONTAINER" 2>&1); then
+  INSPECT_ERROR_FILE=$(mktemp)
+  if CONTAINER_RUNNING=$(docker inspect --format '{{.State.Running}}' "$HOARD_CONTAINER" 2>"$INSPECT_ERROR_FILE"); then
+    rm -f "$INSPECT_ERROR_FILE"
     RESTORE_MODE="container"
     if [ "$CONTAINER_RUNNING" != "false" ]; then
       if [ "$CONTAINER_RUNNING" = "true" ]; then
@@ -158,10 +155,12 @@ if [ ! -f "$DB_PATH" ] && command -v docker > /dev/null 2>&1; then
       exit 1
     fi
   else
-    case "$CONTAINER_RUNNING" in
+    CONTAINER_INSPECT_ERROR=$(<"$INSPECT_ERROR_FILE")
+    rm -f "$INSPECT_ERROR_FILE"
+    case "$CONTAINER_INSPECT_ERROR" in
       *"No such object:"*|*"No such container:"*) ;;
       *)
-        log_error "Could not inspect container $HOARD_CONTAINER; nothing was restored: $CONTAINER_RUNNING"
+        log_error "Could not inspect container $HOARD_CONTAINER; nothing was restored: $CONTAINER_INSPECT_ERROR"
         exit 1
         ;;
     esac
@@ -169,6 +168,11 @@ if [ ! -f "$DB_PATH" ] && command -v docker > /dev/null 2>&1; then
 fi
 
 if [ "$RESTORE_MODE" = "host" ]; then
+  DB_DIR=$(dirname "$DB_PATH")
+  if [ ! -d "$DB_DIR" ]; then
+    log_error "Database parent directory does not exist: $DB_DIR; nothing was restored"
+    exit 1
+  fi
   log_warn "Make sure Hoard is stopped before restoring!"
   confirm_restore
 
@@ -181,7 +185,8 @@ if [ "$RESTORE_MODE" = "host" ]; then
     fi
     SAFETY_BACKUP="${DB_PATH}.pre-restore.$(date +%Y%m%d_%H%M%S)-$$"
     # VACUUM INTO takes an SQL string, so quote apostrophes in the file name.
-    if ! sqlite3 "$DB_PATH" "VACUUM INTO '${SAFETY_BACKUP//\'/\'\'}';" > /dev/null; then
+    SQL_QUOTE="'"
+    if ! sqlite3 "$DB_PATH" "VACUUM INTO '${SAFETY_BACKUP//$SQL_QUOTE/$SQL_QUOTE$SQL_QUOTE}';" > /dev/null; then
       log_error "Could not take a self-contained host safety copy; nothing was restored"
       exit 1
     fi

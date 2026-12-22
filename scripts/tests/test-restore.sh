@@ -177,6 +177,9 @@ fs.closeSync(descriptor);
 
 case "$1" in
   inspect)
+    if [ -n "${STUB_INSPECT_WARNING:-}" ]; then
+      printf '%s\n' "$STUB_INSPECT_WARNING" >&2
+    fi
     if [ -n "${STUB_INSPECT_ERROR:-}" ]; then
       printf '%s\n' "$STUB_INSPECT_ERROR" >&2
       exit 1
@@ -259,6 +262,11 @@ case "$1" in
       mapped+=("$(map_path "$argument")")
     done
     node "${mapped[@]}"
+    if [[ "${mapped[1]}" == *"const [dir, name, snapshot]"* ]] &&
+       [ "${STUB_FAIL_SNAPSHOT_AFTER_METADATA:-0}" = "1" ]; then
+      printf 'stub: snapshot failed after valid metadata\n' >&2
+      exit 1
+    fi
     ;;
   *)
     printf 'Unexpected docker command: %s\n' "$*" >&2
@@ -307,7 +315,7 @@ if ! PATH="$BIN_DIR:$PATH" \
   DATABASE_URL="$HOST_DB" \
   BACKUP_DIR="$HOST_DIR/backups" \
   DOCKER_LOG="$HOST_DOCKER_LOG" \
-  bash "$RESTORE_SCRIPT" --yes "$ROUND_TRIP_BACKUP" > "$HOST_OUTPUT" 2>&1; then
+  "$BASH" "$RESTORE_SCRIPT" --yes "$ROUND_TRIP_BACKUP" > "$HOST_OUTPUT" 2>&1; then
   fail "host restore should succeed; output: $(<"$HOST_OUTPUT")"
 fi
 [ ! -e "$HOST_DB-wal" ] || fail "host restore should remove the -wal sidecar"
@@ -332,7 +340,7 @@ if ! printf 'n' | PATH="$BIN_DIR:$PATH" \
   DATABASE_URL="$HOST_DB" \
   BACKUP_DIR="$HOST_DIR/backups" \
   DOCKER_LOG="$HOST_DOCKER_LOG" \
-  bash "$RESTORE_SCRIPT" "$ROUND_TRIP_BACKUP" > "$CANCEL_OUTPUT" 2>&1; then
+  "$BASH" "$RESTORE_SCRIPT" "$ROUND_TRIP_BACKUP" > "$CANCEL_OUTPUT" 2>&1; then
   fail "cancelled host restore should exit 0; output: $(<"$CANCEL_OUTPUT")"
 fi
 [[ "$(<"$CANCEL_OUTPUT")" == *"Restore cancelled."* ]] || fail "cancelled host restore should say so; output: $(<"$CANCEL_OUTPUT")"
@@ -348,7 +356,7 @@ if PATH="$BIN_DIR:$PATH" \
   DATABASE_URL="$HOST_DB" \
   BACKUP_DIR="$HOST_DIR/backups" \
   DOCKER_LOG="$HOST_DOCKER_LOG" \
-  bash "$RESTORE_SCRIPT" --yes "$CORRUPT_BACKUP" > "$CORRUPT_OUTPUT" 2>&1; then
+  "$BASH" "$RESTORE_SCRIPT" --yes "$CORRUPT_BACKUP" > "$CORRUPT_OUTPUT" 2>&1; then
   fail "corrupt backup restore should fail"
 fi
 [[ "$(<"$CORRUPT_OUTPUT")" == *"Backup integrity check FAILED"* ]] || fail "corrupt backup should report the integrity failure; output: $(<"$CORRUPT_OUTPUT")"
@@ -366,7 +374,7 @@ if PATH="$BIN_DIR:$PATH" \
   DATABASE_URL="$HOST_DB" \
   BACKUP_DIR="$HOST_DIR/backups" \
   DOCKER_LOG="$HOST_DOCKER_LOG" \
-  bash "$RESTORE_SCRIPT" --yes "$WAL_SOURCE" > "$WAL_SOURCE_OUTPUT" 2>&1; then
+  "$BASH" "$RESTORE_SCRIPT" --yes "$WAL_SOURCE" > "$WAL_SOURCE_OUTPUT" 2>&1; then
   fail "a backup with an unmerged -wal should be refused"
 fi
 [[ "$(<"$WAL_SOURCE_OUTPUT")" == *"Backup has an unmerged write-ahead log: $WAL_SOURCE-wal; nothing was restored"* ]] ||
@@ -375,30 +383,35 @@ fi
 pass "a backup with an unmerged -wal is refused with nothing changed"
 
 # Host safety snapshots must include rows committed only in the live WAL.
+REAL_SQLITE=$(command -v sqlite3) || fail "real sqlite3 is absent: apostrophe-path safety snapshot cannot be tested"
+REAL_SQLITE_BIN="$SCRATCH/real-sqlite-bin"
+mkdir -p "$REAL_SQLITE_BIN"
+ln -s "$REAL_SQLITE" "$REAL_SQLITE_BIN/sqlite3"
 HOST_WAL_DB="$HOST_DIR/data/hoard's-wal.db"
 create_wal_db "$HOST_WAL_DB" "November,Oscar" "Papa"
 cp "$HOST_WAL_DB" "$HOST_DIR/main-file-only.db"
 [ "$(titles "$HOST_DIR/main-file-only.db")" = "November,Oscar" ] || fail "fixture: host main file should omit the WAL-only row"
 HOST_WAL_OUTPUT="$SCRATCH/host-wal-output.txt"
-if ! PATH="$BIN_DIR:$PATH" DATABASE_URL="$HOST_WAL_DB" \
-  bash "$RESTORE_SCRIPT" --yes "$ROUND_TRIP_BACKUP" > "$HOST_WAL_OUTPUT" 2>&1; then
-  fail "host restore with committed WAL rows should succeed; output: $(<"$HOST_WAL_OUTPUT")"
+if ! PATH="$REAL_SQLITE_BIN:$BIN_DIR:$PATH" DATABASE_URL="$HOST_WAL_DB" \
+  "$BASH" "$RESTORE_SCRIPT" --yes "$ROUND_TRIP_BACKUP" > "$HOST_WAL_OUTPUT" 2>&1; then
+  fail "real sqlite3 apostrophe-path restore with committed WAL rows should succeed; output: $(<"$HOST_WAL_OUTPUT")"
 fi
 HOST_WAL_SAFETY=("$HOST_WAL_DB".pre-restore.*)
 [ "${#HOST_WAL_SAFETY[@]}" -eq 1 ] || fail "host WAL restore should leave one safety snapshot"
+[ -f "${HOST_WAL_SAFETY[0]}" ] || fail "real sqlite3 safety snapshot must exist at the exact apostrophe path: ${HOST_WAL_SAFETY[0]}"
 [ ! -e "${HOST_WAL_SAFETY[0]}-wal" ] && [ ! -e "${HOST_WAL_SAFETY[0]}-shm" ] ||
   fail "host WAL safety snapshot should be self-contained"
 [ "$(titles "${HOST_WAL_SAFETY[0]}")" = "November,Oscar,Papa" ] ||
   fail "host safety snapshot should include committed WAL-only rows"
 [ ! -e "$HOST_WAL_DB-wal" ] && [ ! -e "$HOST_WAL_DB-shm" ] || fail "host WAL restore should remove live sidecars"
 [ "$(titles "$HOST_WAL_DB")" = "Alpha,Bravo,Charlie" ] || fail "host WAL restore should install backup rows"
-pass "host safety snapshot folds committed WAL-only rows into one file"
+pass "real sqlite3 apostrophe-path safety snapshot folds committed WAL-only rows into one file (bash $BASH_VERSION)"
 
 # Restricted PATHs model a host with no Docker, or with no SQLite CLI.
 NO_DOCKER_BIN="$SCRATCH/no-docker-bin"
 NO_SQLITE_BIN="$SCRATCH/no-sqlite-bin"
 mkdir -p "$NO_DOCKER_BIN" "$NO_SQLITE_BIN"
-for tool in bash cp date dirname node rm; do
+for tool in bash cp date dirname mktemp node rm; do
   ln -s "$(command -v "$tool")" "$NO_DOCKER_BIN/$tool"
   ln -s "$(command -v "$tool")" "$NO_SQLITE_BIN/$tool"
 done
@@ -406,7 +419,7 @@ ln -s "$BIN_DIR/sqlite3" "$NO_DOCKER_BIN/sqlite3"
 NO_DOCKER_DB="$HOST_DIR/data/recovered.db"
 NO_DOCKER_OUTPUT="$SCRATCH/no-docker-output.txt"
 if ! PATH="$NO_DOCKER_BIN" DATABASE_URL="$NO_DOCKER_DB" \
-  bash "$RESTORE_SCRIPT" --yes "$ROUND_TRIP_BACKUP" > "$NO_DOCKER_OUTPUT" 2>&1; then
+  "$BASH" "$RESTORE_SCRIPT" --yes "$ROUND_TRIP_BACKUP" > "$NO_DOCKER_OUTPUT" 2>&1; then
   fail "missing host database should restore when docker is absent; output: $(<"$NO_DOCKER_OUTPUT")"
 fi
 cmp -s "$NO_DOCKER_DB" "$ROUND_TRIP_BACKUP" || fail "docker-absent recovery should install the backup at DATABASE_URL"
@@ -417,7 +430,7 @@ create_wal_db "$NO_SQLITE_DB" "Quebec,Romeo" "Sierra"
 NO_SQLITE_OUTPUT="$SCRATCH/no-sqlite-output.txt"
 BEFORE_NO_SQLITE=$(snapshot "$HOST_DIR")
 if PATH="$NO_SQLITE_BIN" DATABASE_URL="$NO_SQLITE_DB" \
-  bash "$RESTORE_SCRIPT" --yes "$ROUND_TRIP_BACKUP" > "$NO_SQLITE_OUTPUT" 2>&1; then
+  "$BASH" "$RESTORE_SCRIPT" --yes "$ROUND_TRIP_BACKUP" > "$NO_SQLITE_OUTPUT" 2>&1; then
   fail "host safety snapshot without sqlite3 should refuse"
 fi
 [[ "$(<"$NO_SQLITE_OUTPUT")" == *"Cannot take a self-contained host safety copy without sqlite3; nothing was restored"* ]] ||
@@ -429,7 +442,7 @@ UNREADABLE_HOST_DB="$HOST_DIR/data/unreadable.db"
 printf 'not a sqlite database\n' > "$UNREADABLE_HOST_DB"
 HOST_SNAPSHOT_FAILURE_OUTPUT="$SCRATCH/host-snapshot-failure-output.txt"
 if PATH="$BIN_DIR:$PATH" DATABASE_URL="$UNREADABLE_HOST_DB" \
-  bash "$RESTORE_SCRIPT" --yes "$ROUND_TRIP_BACKUP" > "$HOST_SNAPSHOT_FAILURE_OUTPUT" 2>&1; then
+  "$BASH" "$RESTORE_SCRIPT" --yes "$ROUND_TRIP_BACKUP" > "$HOST_SNAPSHOT_FAILURE_OUTPUT" 2>&1; then
   fail "failed host safety snapshot should refuse"
 fi
 [[ "$(<"$HOST_SNAPSHOT_FAILURE_OUTPUT")" == *"Could not take a self-contained host safety copy; nothing was restored"* ]] ||
@@ -472,7 +485,7 @@ run_container_restore() {
     STUB_VOLUME="$VOLUME" \
     STUB_STATE_DIR="$CASE_STATE" \
     "$@" \
-    bash "$RESTORE_SCRIPT" --yes "$CASE_SOURCE" > "$output" 2>&1
+    "$BASH" "$RESTORE_SCRIPT" --yes "$CASE_SOURCE" > "$output" 2>&1
 }
 
 assert_untouched() {
@@ -584,6 +597,56 @@ assert_untouched "missing-directory refusal"
 [ -z "$(snapshot "$CASE_BACKUPS")" ] || fail "missing-directory refusal should write no safety copy"
 pass "with no host database, no container and no directory the restore is refused with nothing changed"
 
+# Parent validation belongs to host mode, not container target selection.
+for parent_state in present missing; do
+  for running_state in false true; do
+    setup_container_case "warning-$parent_state-$running_state"
+    PRISTINE_VOLUME=$(snapshot "$VOLUME")
+    TARGET="$CASE_DIR/no-host-database.db"
+    if [ "$parent_state" = missing ]; then
+      TARGET="$CASE_DIR/missing-directory/hoard.db"
+    fi
+    WARNING_OUTPUT="$CASE_DIR/output.txt"
+    if run_container_restore "$WARNING_OUTPUT" STUB_RUNNING="$running_state" \
+      STUB_INSPECT_WARNING="WARNING: Error loading config file" DATABASE_URL="$TARGET"; then
+      [ "$running_state" = false ] || fail "inspect warning must not permit a running-container restore"
+      cmp -s "$VOLUME/hoard.db" "$ROUND_TRIP_BACKUP" || fail "stopped container with inspect warning should hold the backup bytes"
+      [ "$(titles "$VOLUME/hoard.db")" = "Alpha,Bravo,Charlie" ] || fail "stopped container with inspect warning should hold backup rows"
+      WARNING_SAFETY=("$CASE_BACKUPS"/pre-restore_hoard_*.db)
+      [ "${#WARNING_SAFETY[@]}" -eq 1 ] || fail "stopped container with inspect warning should retain a safety copy"
+      [ "$(titles "${WARNING_SAFETY[0]}")" = "Foxtrot,Golf,Hotel" ] || fail "inspect warning safety copy should retain WAL-only rows"
+    else
+      [ "$running_state" = true ] || fail "stopped container with inspect warning should restore ($parent_state host parent); output: $(<"$WARNING_OUTPUT")"
+      [[ "$(<"$WARNING_OUTPUT")" == *"Container hoard_app is running; nothing was restored"* ]] ||
+        fail "inspect warning with $parent_state host parent should still refuse as running; output: $(<"$WARNING_OUTPUT")"
+      assert_untouched "running-container inspect-warning refusal"
+      [ -z "$(snapshot "$CASE_BACKUPS")" ] || fail "running-container inspect warning should write no safety copy"
+    fi
+    [ ! -e "$TARGET" ] || fail "container mode should not create the host database"
+    [ ! -e "$CASE_DIR/missing-directory" ] || fail "container mode should not create the host parent"
+    pass "inspect warning with $parent_state host parent preserves running=$running_state target selection"
+  done
+done
+
+for docker_state in absent no-such-container; do
+  setup_container_case "missing-parent-$docker_state"
+  PRISTINE_VOLUME=$(snapshot "$VOLUME")
+  RECOVERY_PATH="$BIN_DIR:$PATH"
+  [ "$docker_state" != absent ] || RECOVERY_PATH="$NO_DOCKER_BIN"
+  RECOVERY_OUTPUT="$CASE_DIR/output.txt"
+  if run_container_restore "$RECOVERY_OUTPUT" PATH="$RECOVERY_PATH" \
+    STUB_INSPECT_ERROR="Error: No such container: hoard_app" \
+    DATABASE_URL="$CASE_DIR/missing-directory/hoard.db"; then
+    fail "host recovery with $docker_state Docker and a missing parent should refuse"
+  fi
+  [[ "$(<"$RECOVERY_OUTPUT")" == *"Database parent directory does not exist: $CASE_DIR/missing-directory; nothing was restored"* ]] ||
+    fail "host recovery with $docker_state Docker should name the missing parent; output: $(<"$RECOVERY_OUTPUT")"
+  [ ! -e "$CASE_DIR/missing-directory" ] || fail "host recovery should not create the missing parent"
+  assert_untouched "missing-parent host recovery refusal"
+  [ -z "$(snapshot "$CASE_BACKUPS")" ] || fail "missing-parent host recovery should write no safety copy"
+  pass "host recovery with $docker_state Docker refuses a missing parent with nothing changed"
+done
+
 # Stopped container: restored, verified, safety copy taken, sidecars removed.
 setup_container_case container-stopped
 # The fixture's Hotel row is committed only in the -wal.
@@ -660,6 +723,18 @@ fi
 assert_untouched "failed-snapshot refusal"
 [ -z "$(snapshot "$CASE_BACKUPS")" ] || fail "failed-snapshot refusal should leave no safety copy"
 pass "a current database that cannot be snapshotted is refused with the volume unchanged"
+
+setup_container_case container-snapshot-fails-after-metadata
+PRISTINE_VOLUME=$(snapshot "$VOLUME")
+SNAPSHOT_METADATA_OUTPUT="$CASE_DIR/output.txt"
+if run_container_restore "$SNAPSHOT_METADATA_OUTPUT" STUB_RUNNING=false STUB_FAIL_SNAPSHOT_AFTER_METADATA=1; then
+  fail "snapshot helper failing after valid metadata must stop the restore"
+fi
+[[ "$(<"$SNAPSHOT_METADATA_OUTPUT")" == *"Could not take a safety copy of the current database in hoard_app; nothing was restored"* ]] ||
+  fail "snapshot failure after valid metadata should be refused by name; output: $(<"$SNAPSHOT_METADATA_OUTPUT")"
+assert_untouched "snapshot failure after valid metadata"
+[ -z "$(snapshot "$CASE_BACKUPS")" ] || fail "snapshot failure after valid metadata should leave no host safety copy"
+pass "snapshot helper failure after valid metadata refuses with the volume unchanged"
 
 setup_container_case container-copy-out-fails
 PRISTINE_VOLUME=$(snapshot "$VOLUME")
