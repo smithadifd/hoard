@@ -409,7 +409,7 @@ export function evaluateExplicitAlerts(
         // Free and explicit-threshold hits stay individual even in a burst; only a generic
         // new ATL is foldable into the sale digest.
         individualKind: isFree || triggeredByThreshold ? 'priority' : 'new-atl',
-        onSent: () => updateAlertLastNotified(alert.id),
+        onSent: () => updateAlertLastNotified(alert.id, alert.currentPrice),
       });
     } else if (alert.discountPercent > 0) {
       // Still-at-ATL with a real discount — goes to the once-daily digest. Frequency is
@@ -515,7 +515,7 @@ export function evaluateAutoAlertCandidates(
         alertPayload: buildAlertPayload(candidate, candidate.dealScore),
         // Auto alerts only ever fire free or new-ATL; free is high-signal and stays individual.
         individualKind: isFree ? 'priority' : 'new-atl',
-        onSent: () => updateAutoAlertLastNotified(candidate.gameId, effectiveUserId),
+        onSent: () => updateAutoAlertLastNotified(candidate.gameId, effectiveUserId, candidate.currentPrice),
       });
     } else if (candidate.discountPercent > 0) {
       // Still-at-ATL with a discount — once-daily digest, gated like the explicit path.

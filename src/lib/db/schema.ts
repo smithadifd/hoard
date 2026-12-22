@@ -95,6 +95,7 @@ export const userGames = sqliteTable('user_games', {
   wishlistedAt: text('wishlisted_at'),
   autoAlertDisabled: integer('auto_alert_disabled', { mode: 'boolean' }).default(false), // Opt out of auto ATL deal alerts
   lastAutoAlertAt: text('last_auto_alert_at'), // Throttle tracking for auto ATL deal alerts
+  lastAutoAlertPrice: real('last_auto_alert_price'), // Price announced with the last individual auto alert
   // Playtime from Steam
   playtimeMinutes: integer('playtime_minutes').default(0),
   playtimeRecentMinutes: integer('playtime_recent_minutes').default(0), // last 2 weeks
@@ -210,6 +211,7 @@ export const priceAlerts = sqliteTable('price_alerts', {
   notifyOnThreshold: integer('notify_on_threshold', { mode: 'boolean' }).default(true),
   isActive: integer('is_active', { mode: 'boolean' }).default(true),
   lastNotifiedAt: text('last_notified_at'),
+  notifiedPrice: real('notified_price'), // Price announced with the last individual alert
   createdAt: text('created_at').notNull().default(sql`(datetime('now'))`),
 }, (table) => ({
   userGameIdx: uniqueIndex('alert_user_game_idx').on(table.userId, table.gameId),

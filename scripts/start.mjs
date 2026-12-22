@@ -66,46 +66,45 @@ function migrateReleaseStatus(db, sqlContent) {
 }
 
 /**
- * Additive observed_at on price_snapshots. Same lock as the release-status
- * repair: inspect, alter only when the column is absent, then journal.
- * Account-only databases have no price_snapshots table; they are journaled
- * without an ALTER so startup can finish. Existing rows stay NULL.
+ * Additive observation and notified-price columns. Inspect each present table
+ * under the same lock, add only absent columns, then journal. Account-only
+ * databases skip absent tables. Existing rows stay NULL.
  */
-function migrateObservedAt(db, sqlContent) {
+function migrateObservedAt(db) {
   return db.transaction(() => {
     const alreadyApplied = db
       .prepare('SELECT 1 FROM __drizzle_migrations WHERE hash = ? LIMIT 1')
       .get(OBSERVED_AT_MIGRATION_TAG) !== undefined;
-    const table = db
-      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'price_snapshots'")
-      .get();
-    if (!table) {
-      if (alreadyApplied) return false;
-      db.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)').run(
-        OBSERVED_AT_MIGRATION_TAG,
-        Date.now(),
-      );
-      return true;
-    }
-    let column = db.prepare('PRAGMA table_xinfo(price_snapshots)').all()
-      .find((candidate) => candidate.name.toLowerCase() === 'observed_at');
-    if (!column) {
-      if (alreadyApplied) {
-        throw new Error('Applied observed_at migration is missing price_snapshots.observed_at');
+    const additions = [
+      ['price_snapshots', 'observed_at', 'TEXT'],
+      ['price_alerts', 'notified_price', 'REAL'],
+      ['user_games', 'last_auto_alert_price', 'REAL'],
+    ];
+    for (const [tableName, columnName, type] of additions) {
+      const table = db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+        .get(tableName);
+      if (!table) continue;
+      let column = db.prepare(`PRAGMA table_xinfo(${tableName})`).all()
+        .find((candidate) => candidate.name.toLowerCase() === columnName);
+      if (!column) {
+        if (alreadyApplied) {
+          throw new Error(`Applied observed_at migration is missing ${tableName}.${columnName}`);
+        }
+        db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${type}`);
+        column = db.prepare(`PRAGMA table_xinfo(${tableName})`).all()
+          .find((candidate) => candidate.name.toLowerCase() === columnName);
       }
-      db.exec(sqlContent);
-      column = db.prepare('PRAGMA table_xinfo(price_snapshots)').all()
-        .find((candidate) => candidate.name.toLowerCase() === 'observed_at');
-    }
-    if (
-      !column ||
-      column.type.toUpperCase() !== 'TEXT' ||
-      column.notnull !== 0 ||
-      (column.dflt_value !== null && column.dflt_value.toUpperCase() !== 'NULL') ||
-      column.pk !== 0 ||
-      column.hidden !== 0
-    ) {
-      throw new Error('Incompatible price_snapshots.observed_at schema: expected a nullable TEXT with no non-NULL default');
+      if (
+        !column ||
+        column.type.toUpperCase() !== type ||
+        column.notnull !== 0 ||
+        (column.dflt_value !== null && column.dflt_value.toUpperCase() !== 'NULL') ||
+        column.pk !== 0 ||
+        column.hidden !== 0
+      ) {
+        throw new Error(`Incompatible ${tableName}.${columnName} schema: expected a nullable ${type} with no non-NULL default`);
+      }
     }
     if (alreadyApplied) return false;
     db.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)').run(
@@ -223,7 +222,7 @@ export async function runMigrations({
       }
 
       if (tag === OBSERVED_AT_MIGRATION_TAG) {
-        if (migrateObservedAt(db, sqlContent)) migrationsRan++;
+        if (migrateObservedAt(db)) migrationsRan++;
         continue;
       }
 

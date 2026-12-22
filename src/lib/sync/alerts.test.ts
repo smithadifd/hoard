@@ -238,7 +238,7 @@ describe('checkPriceAlerts', () => {
         regularPrice: 19.99,
       })
     );
-    expect(mockUpdateNotified).toHaveBeenCalledWith(1);
+    expect(mockUpdateNotified).toHaveBeenCalledWith(1, 9.99);
     expect(result.stats.succeeded).toBe(1);
   });
 
@@ -1590,7 +1590,7 @@ describe('evaluateAutoAlertCandidates (extraction fidelity)', () => {
     const candidates = [makeCandidate({ gameId: 60, currentPrice: 0 })];
     const real = evaluateAutoAlertCandidates(candidates, minSnapshots, now, alertThrottleHours, true, effectiveUserId);
     real.notifications[0].onSent();
-    expect(_mockUpdateAutoNotified).toHaveBeenCalledWith(60, effectiveUserId);
+    expect(_mockUpdateAutoNotified).toHaveBeenCalledWith(60, effectiveUserId, 0);
   });
 });
 

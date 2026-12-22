@@ -12,7 +12,7 @@ process.env.DATABASE_URL = TMP_DB;
 
 // NOTE: deliberately NOT mocking './index' — we want the real bootstrap.
 import { getDb } from './index';
-import { insertPlaytimeSnapshot, getPlaytimeHistory, setCompletionStatus } from './queries';
+import { insertPlaytimeSnapshot, getPlaytimeHistory, setCompletionStatus, updateAlertLastNotified, updateAutoAlertLastNotified } from './queries';
 
 afterAll(() => {
   try {
@@ -91,5 +91,22 @@ describe('ensureSchema bootstrap (dev path, no migrations)', () => {
       .get(gameId) as { completion_status: string; started_at: string | null };
     expect(row.completion_status).toBe('playing');
     expect(row.started_at).toBeTruthy();
+  });
+
+  it('persists announced prices beside both notification stamps on a dev boot', () => {
+    const client = getDb().$client;
+    const info = client.prepare(`INSERT INTO games (steam_app_id, title) VALUES (?, ?)`).run(100, 'Notification prices');
+    const gameId = Number(info.lastInsertRowid);
+    client.prepare('INSERT INTO user_games (game_id) VALUES (?)').run(gameId);
+    const alert = client.prepare('INSERT INTO price_alerts (game_id) VALUES (?)').run(gameId);
+    updateAlertLastNotified(Number(alert.lastInsertRowid), 5);
+    updateAutoAlertLastNotified(gameId, 'default', 5);
+    // Digest-only stamps must not erase the last individually announced price.
+    updateAlertLastNotified(Number(alert.lastInsertRowid));
+    updateAutoAlertLastNotified(gameId, 'default');
+    expect(client.prepare('SELECT notified_price, last_notified_at FROM price_alerts WHERE game_id = ?').get(gameId))
+      .toEqual({ notified_price: 5, last_notified_at: expect.any(String) });
+    expect(client.prepare('SELECT last_auto_alert_price, last_auto_alert_at FROM user_games WHERE game_id = ?').get(gameId))
+      .toEqual({ last_auto_alert_price: 5, last_auto_alert_at: expect.any(String) });
   });
 });

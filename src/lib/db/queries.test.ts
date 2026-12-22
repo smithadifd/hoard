@@ -89,7 +89,7 @@ import {
   recomputeLatestSnapshotDealScore,
   recomputeAllLatestDealScores,
 } from './queries';
-import { evaluateExplicitAlerts } from '@/lib/sync/alerts';
+import { evaluateExplicitAlerts, evaluateAutoAlertCandidates } from '@/lib/sync/alerts';
 
 beforeEach(() => {
   testDb = createTestDb();
@@ -3807,4 +3807,101 @@ describe('one latest price', () => {
 
     expect(notificationsFor(gameId, false)).toHaveLength(0);
   });
+});
+
+describe('persisted notification prices', () => {
+  afterEach(() => vi.useRealTimers());
+
+  function fixture(kind: 'explicit' | 'auto', price: number) {
+    vi.useFakeTimers();
+    const gameId = seedGame(testDb, { steamAppId: 999, title: 'Ordinary multi-store sync', isReleased: true });
+    seedUserGame(testDb, gameId, { isWatchlisted: true, isWishlisted: true });
+    seedPriceSnapshot(testDb, gameId, {
+      store: 'steam', snapshotDate: '2026-12-19', priceCurrent: 20,
+      historicalLowPrice: 20, createdAt: '2026-12-19 12:00:00',
+      observedAt: '2026-12-19T12:00:00.000Z',
+    });
+    if (kind === 'explicit') {
+      seedPriceAlert(testDb, gameId, { notifyOnThreshold: false, notifyOnAllTimeLow: true });
+    }
+    function observe(store: string, currentPrice: number, hour: string) {
+      vi.setSystemTime(new Date(`2026-12-20T${hour}:00:00.000Z`));
+      insertPriceSnapshot({
+        gameId, store, priceCurrent: currentPrice, priceRegular: 20,
+        discountPercent: 100 - currentPrice * 5, isHistoricalLow: true,
+        historicalLowPrice: Math.min(price, currentPrice), dealScore: 90,
+      });
+      // SQLite's creation clock is independent of the fake JS clock.
+      testDb.update(schema.priceSnapshots)
+        .set({ createdAt: `2026-12-20 ${hour}:00:00` })
+        .where(sql`${schema.priceSnapshots.gameId} = ${gameId} AND ${schema.priceSnapshots.store} = ${store} AND ${schema.priceSnapshots.snapshotDate} = '2026-12-20'`).run();
+    }
+    function evaluate() {
+      return kind === 'explicit'
+        ? evaluateExplicitAlerts(getActivePriceAlerts('default'), 1, new Date(), 24, false)
+        : evaluateAutoAlertCandidates(getAutoAlertCandidates('default', 50), 1, new Date(), 24, false, 'default');
+    }
+    function stamp() {
+      return kind === 'explicit'
+        ? testDb.select().from(schema.priceAlerts).get()
+        : testDb.select().from(schema.userGames).get();
+    }
+    observe('steam', price, '01');
+    vi.setSystemTime(new Date('2026-12-20T02:00:00.000Z'));
+    const first = evaluate().notifications;
+    expect(first.map((n) => n.alertPayload?.currentPrice)).toEqual([price]);
+    first[0].onSent();
+    return { gameId, observe, evaluate, stamp };
+  }
+
+  for (const kind of ['explicit', 'auto'] as const) {
+    it(`${kind}: mutable store prices cannot re-fire an already announced $5 low`, () => {
+      const { observe, evaluate, stamp } = fixture(kind, 5);
+      observe('steam', 15, '06');
+      observe('gog', 5, '18');
+      expect(evaluate().notifications).toEqual([]);
+      expect(stamp()).toMatchObject(kind === 'explicit'
+        ? { lastNotifiedAt: '2026-12-20T02:00:00.000Z', notifiedPrice: 5 }
+        : { lastAutoAlertAt: '2026-12-20T02:00:00.000Z', lastAutoAlertPrice: 5 });
+    });
+
+    it(`${kind}: a lower same-day price notifies once and stamps the announced $5`, () => {
+      const { gameId, observe, evaluate, stamp } = fixture(kind, 10);
+      // The original row keeps its creation time on live upsert.
+      vi.setSystemTime(new Date('2026-12-20T18:00:00.000Z'));
+      insertPriceSnapshot({
+        gameId, store: 'steam', priceCurrent: 5, priceRegular: 20,
+        discountPercent: 75, isHistoricalLow: true, historicalLowPrice: 5, dealScore: 90,
+      });
+      const next = evaluate().notifications;
+      expect(next.map((n) => n.alertPayload?.currentPrice)).toEqual([5]);
+      // Stamp the payload, not a price reread at dispatch completion.
+      observe('gog', 15, '19');
+      next[0].onSent();
+      expect(stamp()).toMatchObject(kind === 'explicit' ? { notifiedPrice: 5 } : { lastAutoAlertPrice: 5 });
+      expect(evaluate().notifications).toEqual([]);
+      observe('gog', 5, '20');
+      expect(evaluate().notifications).toEqual([]);
+    });
+
+    it.each([10, 15])(`${kind}: picking $%s after announcing $10 does not re-fire`, (price) => {
+      const { observe, evaluate } = fixture(kind, 10);
+      observe('steam', 20, '06');
+      observe('gog', price, '18');
+      expect(evaluate().notifications).toEqual([]);
+    });
+
+    it(`${kind}: NULL notified price retains the legacy snapshot-price fallback`, () => {
+      const { observe, evaluate } = fixture(kind, 10);
+      if (kind === 'explicit') {
+        testDb.run(sql`UPDATE price_alerts SET notified_price = NULL`);
+      } else {
+        testDb.run(sql`UPDATE user_games SET last_auto_alert_price = NULL`);
+      }
+      observe('gog', 10, '18');
+      expect(evaluate().notifications).toEqual([]);
+      observe('gog', 5, '19');
+      expect(evaluate().notifications.map((n) => n.alertPayload?.currentPrice)).toEqual([5]);
+    });
+  }
 });

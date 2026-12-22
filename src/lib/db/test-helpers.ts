@@ -82,6 +82,7 @@ const SCHEMA_SQL = `
     wishlisted_at TEXT,
     auto_alert_disabled INTEGER DEFAULT 0,
     last_auto_alert_at TEXT,
+    last_auto_alert_price REAL,
     playtime_minutes INTEGER DEFAULT 0,
     playtime_recent_minutes INTEGER DEFAULT 0,
     last_played TEXT,
@@ -151,6 +152,7 @@ const SCHEMA_SQL = `
     notify_on_threshold INTEGER DEFAULT 1,
     is_active INTEGER DEFAULT 1,
     last_notified_at TEXT,
+    notified_price REAL,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
   CREATE UNIQUE INDEX IF NOT EXISTS alert_user_game_idx ON price_alerts (user_id, game_id);
@@ -338,6 +340,7 @@ export function seedUserGame(
       wishlistRemovedAt: overrides.wishlistRemovedAt,
       autoAlertDisabled: overrides.autoAlertDisabled,
       lastAutoAlertAt: overrides.lastAutoAlertAt,
+      lastAutoAlertPrice: overrides.lastAutoAlertPrice,
       interestRatedAt: overrides.interestRatedAt,
       enjoymentRating: overrides.enjoymentRating,
       enjoymentRatedAt: overrides.enjoymentRatedAt,
@@ -440,6 +443,7 @@ export function seedPriceAlert(
       notifyOnThreshold: overrides.notifyOnThreshold ?? true,
       isActive: overrides.isActive ?? true,
       lastNotifiedAt: overrides.lastNotifiedAt,
+      notifiedPrice: overrides.notifiedPrice,
     })
     .returning({ id: schema.priceAlerts.id })
     .get();

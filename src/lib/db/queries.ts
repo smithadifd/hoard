@@ -833,16 +833,18 @@ export function latestSnapshotIdSql(
 }
 
 /**
- * price_current of the latest-price row that already existed when
- * `lastNotifiedAtExpr` was stamped. NULL if that stamp is missing or no row
- * existed yet. A later row cheaper than this price is a new low; the same
- * price or a higher one is the low already announced.
+ * Prefer the immutable price announced by an individual alert. Legacy stamps
+ * have no stored price; retain their snapshot-at-notification reconstruction.
  */
-export function notifiedLowPriceSql(gameIdExpr: SQLWrapper, lastNotifiedAtExpr: SQLWrapper): SQL {
-  return sql`(
+export function notifiedLowPriceSql(
+  gameIdExpr: SQLWrapper,
+  lastNotifiedAtExpr: SQLWrapper,
+  notifiedPriceExpr: SQLWrapper,
+): SQL {
+  return sql`COALESCE(${notifiedPriceExpr}, (
     SELECT ps_note.price_current FROM price_snapshots ps_note
     WHERE ps_note.id = ${latestSnapshotIdSql(gameIdExpr, undefined, lastNotifiedAtExpr)}
-  )`;
+  ))`;
 }
 
 /**
@@ -5042,9 +5044,8 @@ export interface ActiveAlertRow extends PriceAlertRow {
   // created_at of the picked latest-price row. Never rewritten, so a repeated
   // read of that snapshot keeps the same identity.
   latestSnapshotAt: string | null;
-  // Price of the latest-price row that existed at lastNotifiedAt. NULL when
-  // we have never notified. A lower current price is a new low; the same or
-  // a higher price must not re-fire.
+  // Price announced by the last individual alert, with legacy reconstruction
+  // for pre-migration stamps. Only a strictly lower current price is new.
   notifiedLowPrice: number | null;
   // Launch (Steam free-text) and the earliest stored snapshot day — the inputs to
   // the short-history check that replaces an ATL claim the history can't back.
@@ -5191,7 +5192,7 @@ export function getActivePriceAlerts(userId: string): ActiveAlertRow[] {
       ) as prevHistoricalLowPrice,
       (SELECT COUNT(*) FROM price_snapshots ps_all WHERE ps_all.game_id = g.id) as snapshotCount,
       ps.created_at as latestSnapshotAt,
-      ${notifiedLowPriceSql(sql`g.id`, sql`pa.last_notified_at`)} as notifiedLowPrice,
+      ${notifiedLowPriceSql(sql`g.id`, sql`pa.last_notified_at`, sql`pa.notified_price`)} as notifiedLowPrice,
       g.release_date as releaseDate,
       (SELECT MIN(ps_first.snapshot_date) FROM price_snapshots ps_first WHERE ps_first.game_id = g.id) as earliestSnapshotDate
     FROM price_alerts pa
@@ -5297,10 +5298,10 @@ export function getAllPriceAlertsWithGames(userId: string): AlertWithGame[] {
   }));
 }
 
-export function updateAlertLastNotified(alertId: number): void {
+export function updateAlertLastNotified(alertId: number, notifiedPrice?: number): void {
   const db = getDb();
   db.update(priceAlerts)
-    .set({ lastNotifiedAt: new Date().toISOString() })
+    .set({ lastNotifiedAt: new Date().toISOString(), notifiedPrice })
     .where(eq(priceAlerts.id, alertId))
     .run();
 }
@@ -5388,8 +5389,8 @@ export interface AutoAlertCandidate {
   // created_at of the picked latest-price row. Never rewritten, so a repeated
   // read of that snapshot keeps the same identity.
   latestSnapshotAt: string | null;
-  // Price of the latest-price row that existed at lastAutoAlertAt. NULL when
-  // we have never auto-alerted. Same rule as ActiveAlertRow.notifiedLowPrice.
+  // Price announced by the last individual auto alert, with the same legacy
+  // fallback as ActiveAlertRow.notifiedLowPrice.
   notifiedLowPrice: number | null;
   // Launch (Steam free-text) and the earliest stored snapshot day — the inputs to
   // the short-history check that replaces an ATL claim the history can't back.
@@ -5450,7 +5451,7 @@ export function getAutoAlertCandidates(userId: string, minDealScore: number): Au
       ) as prevHistoricalLowPrice,
       (SELECT COUNT(*) FROM price_snapshots ps_all WHERE ps_all.game_id = g.id) as snapshotCount,
       ps.created_at as latestSnapshotAt,
-      ${notifiedLowPriceSql(sql`g.id`, sql`ug.last_auto_alert_at`)} as notifiedLowPrice,
+      ${notifiedLowPriceSql(sql`g.id`, sql`ug.last_auto_alert_at`, sql`ug.last_auto_alert_price`)} as notifiedLowPrice,
       g.release_date as releaseDate,
       (SELECT MIN(ps_first.snapshot_date) FROM price_snapshots ps_first WHERE ps_first.game_id = g.id) as earliestSnapshotDate
     FROM user_games ug
@@ -5471,10 +5472,10 @@ export function getAutoAlertCandidates(userId: string, minDealScore: number): Au
   return rows;
 }
 
-export function updateAutoAlertLastNotified(gameId: number, userId: string): void {
+export function updateAutoAlertLastNotified(gameId: number, userId: string, notifiedPrice?: number): void {
   const db = getDb();
   db.update(userGames)
-    .set({ lastAutoAlertAt: new Date().toISOString() })
+    .set({ lastAutoAlertAt: new Date().toISOString(), lastAutoAlertPrice: notifiedPrice })
     .where(and(eq(userGames.gameId, gameId), eq(userGames.userId, userId)))
     .run();
 }

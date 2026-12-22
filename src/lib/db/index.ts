@@ -399,6 +399,12 @@ export function ensureSchema(sqlite: BetterSqlite3.Database) {
   }
 
   try {
+    sqlite.exec(`ALTER TABLE price_alerts ADD COLUMN notified_price REAL`);
+  } catch {
+    // Column already exists — safe to ignore
+  }
+
+  try {
     sqlite.exec(`ALTER TABLE games ADD COLUMN hltb_manual INTEGER DEFAULT 0`);
   } catch {
     // Column already exists — safe to ignore
@@ -420,6 +426,7 @@ export function ensureSchema(sqlite: BetterSqlite3.Database) {
     `ALTER TABLE user_games ADD COLUMN wishlisted_at TEXT`,
     `ALTER TABLE user_games ADD COLUMN auto_alert_disabled INTEGER DEFAULT 0`,
     `ALTER TABLE user_games ADD COLUMN last_auto_alert_at TEXT`,
+    `ALTER TABLE user_games ADD COLUMN last_auto_alert_price REAL`,
     `ALTER TABLE user_games ADD COLUMN playtime_source TEXT NOT NULL DEFAULT 'hltb'`,
     `ALTER TABLE user_games ADD COLUMN interest_rated_at TEXT`,
     `ALTER TABLE user_games ADD COLUMN enjoyment_rating INTEGER`,
