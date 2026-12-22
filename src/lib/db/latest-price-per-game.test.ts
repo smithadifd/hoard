@@ -3,7 +3,7 @@ import { and, inArray, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import * as schema from './schema';
 import { priceSnapshots } from './schema';
-import { createTestDb, seedGame, seedPriceSnapshot } from './test-helpers';
+import { createTestDb, seedGame, seedPriceSnapshot, seedUserGame } from './test-helpers';
 import type { TestDb } from './test-helpers';
 
 let testDb: TestDb;
@@ -14,7 +14,15 @@ vi.mock('./index', async () => {
   return { getDb: () => testDb, schema: actualSchema };
 });
 
-import { getDealsCount, getLatestPriceSnapshots, latestSnapshotIdSql } from './queries';
+import {
+  getDealsCount,
+  getLatestPriceSnapshots,
+  getPriceRecurrenceInputs,
+  getRecentAtlEvents,
+  latestSnapshotIdSql,
+  noEarlierRowAtOrUnderSql,
+  previousSnapshotIdSql,
+} from './queries';
 
 beforeEach(() => {
   const client = createTestDb().$client;
@@ -54,31 +62,110 @@ function dealsCountPerPriceRow(): number | undefined {
     .get()?.count;
 }
 
+/** The nested-MAX form getRecentAtlEvents used before; kept only as the reference answer. */
+function recentAtlEventsPerPriceRow(daysBack = 14, limit = 10) {
+  const rows = testDb.all(sql`
+    SELECT g.id AS gameId, g.title AS title, ps.price_current AS price, ps.discount_percent AS discount, ps.snapshot_date AS date
+    FROM price_snapshots ps
+    JOIN games g ON g.id = ps.game_id
+    JOIN user_games ug ON ug.game_id = g.id AND ug.user_id = 'default'
+    WHERE ps.is_historical_low = 1
+      AND ps.snapshot_date >= date('now', '-' || ${daysBack} || ' days')
+      AND (ug.is_owned = 1 OR (ug.is_wishlisted = 1 AND ug.wishlist_removed_at IS NULL))
+      AND ${noEarlierRowAtOrUnderSql(sql`ps.game_id`, sql`ps.snapshot_date`, sql`ps.price_current`)}
+      AND ps.snapshot_date = (
+        SELECT MAX(ps_latest.snapshot_date) FROM price_snapshots ps_latest
+        WHERE ps_latest.game_id = ps.game_id
+          AND ps_latest.is_historical_low = 1
+          AND ps_latest.snapshot_date >= date('now', '-' || ${daysBack} || ' days')
+          AND ${noEarlierRowAtOrUnderSql(sql`ps_latest.game_id`, sql`ps_latest.snapshot_date`, sql`ps_latest.price_current`)}
+      )
+    GROUP BY g.id
+    ORDER BY ps.snapshot_date DESC
+    LIMIT ${limit}
+  `) as Array<{ gameId: number; title: string; price: number; discount: number; date: string }>;
+  return rows.map(({ gameId, title, price, discount, date }) => ({
+    type: 'new_atl',
+    gameId,
+    title,
+    detail: `$${price.toFixed(2)} (-${discount}%) new low`,
+    date,
+  }));
+}
+
+interface RecurrenceRowSent {
+  gameId: number;
+  currentId: number | null;
+  id: number;
+  snapshotDate: string;
+}
+
+/** The merged-list form getPriceRecurrenceInputs used before; kept only as the reference answer. */
+function recurrenceRowsPerPriceRow(gameIds: number[], asOf: string): RecurrenceRowSent[] {
+  return testDb.all(sql`
+    WITH cur AS (
+      SELECT
+        g.id AS game_id,
+        g.release_date AS release_date,
+        g.price_history_backfilled_at AS backfilled_at,
+        COALESCE(g.price_history_miss_count, 0) AS backfill_miss_count,
+        ${latestSnapshotIdSql(sql`g.id`, asOf)} AS current_id
+      FROM games g
+      WHERE g.id IN (${sql.join(gameIds.map((id) => sql`${id}`), sql`, `)})
+    )
+    SELECT
+      cur.game_id AS gameId,
+      cur.release_date AS releaseDate,
+      cur.backfilled_at AS backfilledAt,
+      cur.backfill_miss_count AS backfillMissCount,
+      cur.current_id AS currentId,
+      ps.id,
+      ps.store,
+      ps.price_current AS priceCurrent,
+      ps.price_regular AS priceRegular,
+      ps.discount_percent AS discountPercent,
+      ps.currency,
+      ps.snapshot_date AS snapshotDate,
+      CASE WHEN ps.observed_at IS NOT NULL OR date(ps.created_at) = ps.snapshot_date THEN 1 ELSE 0 END AS isLive
+    FROM cur
+    INNER JOIN price_snapshots ps
+      ON ps.game_id = cur.game_id AND ps.snapshot_date <= ${asOf}
+    ORDER BY cur.game_id, ps.snapshot_date, ps.id
+  `) as RecurrenceRowSent[];
+}
+
 interface PlanRow {
   id: number;
   parent: number;
   detail: string;
 }
 
-/**
- * For the one statement `run` executes, reads SQLite's plan and reports, for each
- * latest-price pick (the subquery over ps_pick), the tables whose rows drive it
- * and whether any query around it is itself re-run per outer row.
- */
-function latestPricePicks(run: () => unknown): Array<{ drivenBy: string[]; nestedInCorrelated: boolean }> {
+/** The one price_snapshots statement `run` executes. */
+function priceStatement(run: () => unknown): { query: string; params: unknown[] } {
   statements = [];
   run();
-  expect(statements).toHaveLength(1);
-  const [{ query, params }] = statements;
+  const priceReads = statements.filter(({ query }) => query.includes('price_snapshots'));
+  expect(priceReads).toHaveLength(1);
+  return priceReads[0];
+}
+
+/**
+ * For the one price statement `run` executes, reads SQLite's plan and reports, for
+ * each pick (a subquery over a ps_* alias), the tables whose rows drive it and
+ * whether any query around it is itself re-run per outer row. ps_prior is left out:
+ * it is the prior-low check on one candidate row, not a pick.
+ */
+function pricePicks(run: () => unknown): Array<{ drivenBy: string[]; nestedInCorrelated: boolean }> {
+  const { query, params } = priceStatement(run);
   const plan = testDb.$client.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...params) as PlanRow[];
   const byId = new Map(plan.map((row) => [row.id, row]));
   const tableOf = (row: PlanRow) => /^(?:SCAN|SEARCH) (\S+)/.exec(row.detail)?.[1];
 
   return plan
-    .filter((row) => tableOf(row) === 'ps_pick')
+    .filter((row) => /^ps_(?!prior$)/.test(tableOf(row) ?? ''))
     .map((pick) => {
       const subquery = byId.get(pick.parent);
-      if (!subquery) throw new Error(`ps_pick is not in a subquery: ${JSON.stringify(plan)}`);
+      if (!subquery) throw new Error(`${pick.detail} is not in a subquery: ${JSON.stringify(plan)}`);
       let nestedInCorrelated = false;
       for (let up = byId.get(subquery.parent); up; up = byId.get(up.parent)) {
         if (up.detail.startsWith('CORRELATED')) nestedInCorrelated = true;
@@ -93,19 +180,39 @@ function latestPricePicks(run: () => unknown): Array<{ drivenBy: string[]; neste
 /** One pick, driven only by the games rows, inside a list SQLite builds once. */
 const ONCE_PER_GAME = [{ drivenBy: ['g'], nestedInCorrelated: false }];
 
-describe('the latest price is picked once per game, not once per price row', () => {
+describe('each price pick runs once per game, not once per price row', () => {
   it('getLatestPriceSnapshots', () => {
-    expect(latestPricePicks(() => getLatestPriceSnapshots([1, 2, 3]))).toEqual(ONCE_PER_GAME);
+    expect(pricePicks(() => getLatestPriceSnapshots([1, 2, 3]))).toEqual(ONCE_PER_GAME);
   });
 
   it('getDealsCount', () => {
-    expect(latestPricePicks(() => getDealsCount())).toEqual(ONCE_PER_GAME);
+    expect(pricePicks(() => getDealsCount())).toEqual(ONCE_PER_GAME);
+  });
+
+  it('getRecentAtlEvents', () => {
+    // One membership row per game, so ug and g together are still once per game.
+    expect(pricePicks(() => getRecentAtlEvents('default'))).toEqual([
+      { drivenBy: ['ug', 'g'], nestedInCorrelated: false },
+    ]);
+  });
+
+  it('getPriceRecurrenceInputs', () => {
+    // The merge does not depend on the number of games, so check one game and several.
+    for (const ids of [[1], [1, 2, 3]]) {
+      expect(pricePicks(() => getPriceRecurrenceInputs(ids, '2026-12-20'))).toEqual(ONCE_PER_GAME);
+    }
   });
 
   it('the plan check recognises the per-price-row form', () => {
     const perPriceRow = [{ drivenBy: ['price_snapshots'], nestedInCorrelated: false }];
-    expect(latestPricePicks(() => latestRowsPerPriceRow([1, 2, 3]))).toEqual(perPriceRow);
-    expect(latestPricePicks(() => dealsCountPerPriceRow())).toEqual(perPriceRow);
+    expect(pricePicks(() => latestRowsPerPriceRow([1, 2, 3]))).toEqual(perPriceRow);
+    expect(pricePicks(() => dealsCountPerPriceRow())).toEqual(perPriceRow);
+    expect(pricePicks(() => recentAtlEventsPerPriceRow())).toEqual([
+      { drivenBy: ['ug', 'g', 'ps'], nestedInCorrelated: false },
+    ]);
+    expect(pricePicks(() => recurrenceRowsPerPriceRow([1, 2, 3], '2026-12-20'))).toEqual([
+      { drivenBy: ['g', 'ps'], nestedInCorrelated: false },
+    ]);
   });
 });
 
@@ -191,5 +298,224 @@ describe('the per-game reads return the same rows as the per-price-row form', ()
     expect(getDealsCount()).toBe(dealsCountPerPriceRow());
     // Every priced game but the one whose sale is over.
     expect(getDealsCount()).toBe(winners.size - 1);
+  });
+
+  it('getPriceRecurrenceInputs', () => {
+    const { winners, single, noPrices } = seedCases();
+
+    // Newest row in another currency: it is the latest row, but it is no USD price.
+    const foreignLatest = game('Latest row in another currency');
+    price(foreignLatest, 'steam', { snapshotDate: '2026-12-10', priceCurrent: 15 });
+    winners.set(foreignLatest, price(foreignLatest, 'gog', { priceCurrent: 5, currency: 'EUR' }));
+
+    // Its only row is newer than the early dates below, so it has no entry there.
+    const upcoming = game('Prices only after the early dates');
+    winners.set(upcoming, price(upcoming, 'steam', { priceCurrent: 7 }));
+
+    const all = [...winners.keys(), noPrices];
+
+    /** Runs the function, then the exact statement it sent, so the raw rows can be compared. */
+    const read = (ids: number[], asOf: string) => {
+      let inputs: ReturnType<typeof getPriceRecurrenceInputs> = new Map();
+      const { query, params } = priceStatement(() => {
+        inputs = getPriceRecurrenceInputs(ids, asOf);
+      });
+      return { inputs, rows: testDb.$client.prepare(query).all(...params) as RecurrenceRowSent[] };
+    };
+
+    // After every row, on the newest day, before it, and before any row.
+    for (const asOf of ['2026-12-31', DAY, '2026-12-10', '2025-01-01']) {
+      for (const ids of [all, [single], [single, single], [noPrices], [9999]]) {
+        const { inputs, rows } = read(ids, asOf);
+        const reference = recurrenceRowsPerPriceRow(ids, asOf);
+        expect(rows).toEqual(reference);
+        expect([...inputs.keys()]).toEqual([...new Set(reference.map(({ gameId }) => gameId))]);
+      }
+    }
+
+    const latest = read(all, DAY);
+    expect(new Map(latest.rows.map(({ gameId, currentId }) => [gameId, currentId]))).toEqual(winners);
+    expect(latest.inputs.get(foreignLatest)).toMatchObject({ current: null, snapshotCount: 2 });
+    expect(latest.inputs.get(foreignLatest)?.rows.map(({ priceCurrent }) => priceCurrent)).toEqual([15]);
+
+    const [byDate] = winners.keys();
+    const early = read(all, '2026-12-10').inputs;
+    expect(early.get(byDate)).toMatchObject({
+      current: { store: 'steam', date: '2026-12-10', priceCurrent: 10 },
+      snapshotCount: 20,
+    });
+    expect(early.get(foreignLatest)?.current?.priceCurrent).toBe(15);
+    expect(early.has(upcoming)).toBe(false);
+
+    expect(getPriceRecurrenceInputs([], DAY).size).toBe(0);
+  });
+});
+
+describe('the shared latest-price order', () => {
+  /*
+   * The reads of the latest row cannot show this rule at work: they walk the
+   * (game_id, snapshot_date) index backwards, which already visits the highest id
+   * first. The same-day baseline fixes the date, so SQLite walks the index forwards
+   * and visits the lowest id first; only the last sort key makes the highest id win.
+   */
+  it('the highest id wins when date, observation and price all tie', () => {
+    // Both store orders, so an index on the store cannot give the right row by luck.
+    for (const [i, stores] of [['steam', 'humble', 'gog'], ['gog', 'humble', 'steam']].entries()) {
+      const gameId = seedGame(testDb, { steamAppId: 1 + i, title: stores.join() });
+      const ids = stores.map((store) =>
+        seedPriceSnapshot(testDb, gameId, {
+          store,
+          priceCurrent: 5,
+          historicalLowPrice: 5,
+          snapshotDate: '2026-12-20',
+          observedAt: '2026-12-20T08:00:00.000Z',
+        }),
+      );
+      const pick = previousSnapshotIdSql(sql`${gameId}`, sql`${'2026-12-20'}`, sql`${'2026-12-20T18:00:00.000Z'}`);
+      expect(testDb.all(sql`SELECT ${pick} AS id`)).toEqual([{ id: Math.max(...ids) }]);
+    }
+  });
+});
+
+describe('getRecentAtlEvents returns the same events as the per-price-row form', () => {
+  const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+  let nextAppId = 1;
+  /** `membership` null leaves the game untracked. */
+  const game = (title: string, membership: Parameters<typeof seedUserGame>[2] | null = { isOwned: true }) => {
+    const id = seedGame(testDb, { steamAppId: nextAppId++, title });
+    if (membership) seedUserGame(testDb, id, membership);
+    return id;
+  };
+  /** A row flagged as a low. The discount is part of the event, so a different one tells rows apart. */
+  const low = (
+    gameId: number,
+    days: number,
+    store: string,
+    priceCurrent: number,
+    discountPercent: number,
+    over: Partial<typeof priceSnapshots.$inferInsert> = {},
+  ) =>
+    seedPriceSnapshot(testDb, gameId, {
+      store, priceCurrent, discountPercent, snapshotDate: ago(days), isHistoricalLow: true, ...over,
+    });
+
+  /** Seeds every case and returns the expected events, in game order. */
+  function seedCases() {
+    const expected: Array<{ gameId: number; detail: string; date: string }> = [];
+    const expectEvent = (gameId: number, days: number, detail: string) =>
+      void expected.push({ gameId, detail: `${detail} new low`, date: ago(days) });
+
+    const severalDays = game('Several qualifying days, newest inserted first');
+    low(severalDays, 2, 'steam', 10, 50);
+    low(severalDays, 9, 'steam', 30, 10);
+    low(severalDays, 5, 'gog', 20, 30);
+    expectEvent(severalDays, 2, '$10.00 (-50%)');
+
+    const dearerFirst = game('Two stores on one day, dearer row first');
+    low(dearerFirst, 2, 'steam', 12, 40);
+    low(dearerFirst, 2, 'gog', 10, 50);
+    expectEvent(dearerFirst, 2, '$12.00 (-40%)');
+
+    const cheaperFirst = game('Two stores on one day, cheaper row first');
+    low(cheaperFirst, 2, 'gog', 10, 50);
+    low(cheaperFirst, 2, 'steam', 12, 40);
+    expectEvent(cheaperFirst, 2, '$10.00 (-50%)');
+
+    const equalPrices = game('Three stores on one day at one price');
+    low(equalPrices, 2, 'humble', 10, 51);
+    low(equalPrices, 2, 'gog', 10, 52);
+    low(equalPrices, 2, 'steam', 10, 53);
+    expectEvent(equalPrices, 2, '$10.00 (-51%)');
+
+    const oneStoreQualifies = game('Only the second store of the day is a new low');
+    low(oneStoreQualifies, 30, 'steam', 10, 50);
+    low(oneStoreQualifies, 2, 'steam', 10, 50);
+    low(oneStoreQualifies, 2, 'gog', 8, 60);
+    expectEvent(oneStoreQualifies, 2, '$8.00 (-60%)');
+
+    const repeated = game('New low, then the same price again');
+    low(repeated, 6, 'steam', 9, 55);
+    low(repeated, 2, 'steam', 9, 56);
+    expectEvent(repeated, 6, '$9.00 (-55%)');
+
+    const notFlagged = game('Newest day is not flagged as a low');
+    low(notFlagged, 4, 'steam', 9, 55);
+    low(notFlagged, 1, 'steam', 5, 75, { isHistoricalLow: false });
+    expectEvent(notFlagged, 4, '$9.00 (-55%)');
+
+    low(game('Low outside the window'), 20, 'steam', 9, 55);
+
+    const earlierEqual = game('Earlier equal price outside the window');
+    low(earlierEqual, 30, 'gog', 10, 50, { isHistoricalLow: false });
+    low(earlierEqual, 2, 'steam', 10, 50);
+
+    const foreignPrior = game('Earlier lower price in another currency');
+    low(foreignPrior, 30, 'gog', 5, 50, { currency: 'EUR' });
+    low(foreignPrior, 2, 'steam', 10, 50);
+    expectEvent(foreignPrior, 2, '$10.00 (-50%)');
+
+    const foreignLow = game('The low itself is in another currency');
+    low(foreignLow, 3, 'steam', 10, 50);
+    low(foreignLow, 2, 'gog', 8, 60, { currency: 'EUR' });
+    expectEvent(foreignLow, 2, '$8.00 (-60%)');
+
+    const observations = game('NULL observation first, then a stamped one');
+    low(observations, 2, 'steam', 10, 50, { observedAt: null });
+    low(observations, 2, 'gog', 9, 55, { observedAt: `${ago(2)}T12:00:00.000Z` });
+    expectEvent(observations, 2, '$10.00 (-50%)');
+
+    const wishlisted = game('Wishlisted', { isWishlisted: true });
+    low(wishlisted, 2, 'steam', 10, 50);
+    expectEvent(wishlisted, 2, '$10.00 (-50%)');
+
+    const removedAt = '2026-01-01T00:00:00.000Z';
+    low(game('Removed from the wishlist', { isWishlisted: true, wishlistRemovedAt: removedAt }), 2, 'steam', 10, 50);
+
+    const removedOwned = game('Removed from the wishlist, owned', {
+      isOwned: true, isWishlisted: true, wishlistRemovedAt: removedAt,
+    });
+    low(removedOwned, 2, 'steam', 10, 50);
+    expectEvent(removedOwned, 2, '$10.00 (-50%)');
+
+    low(game('Neither owned nor wishlisted', {}), 2, 'steam', 10, 50);
+    low(game("Another user's game", { userId: 'someone-else', isOwned: true }), 2, 'steam', 10, 50);
+    low(game('Untracked', null), 2, 'steam', 10, 50);
+    game('No prices');
+
+    return expected;
+  }
+
+  it('one event per game, from the first stored row of its newest qualifying day', () => {
+    const expected = seedCases();
+    const events = getRecentAtlEvents('default', 14, 100);
+    expect(events).toEqual(recentAtlEventsPerPriceRow(14, 100));
+    expect(
+      events.map(({ gameId, detail, date }) => ({ gameId, detail, date })).sort((a, b) => a.gameId - b.gameId),
+    ).toEqual(expected);
+  });
+
+  it('games tied on the date at the limit go by highest game id', () => {
+    const expected = seedCases();
+    const order = [...expected]
+      .sort((a, b) => b.date.localeCompare(a.date) || b.gameId - a.gameId)
+      .map(({ gameId }) => gameId);
+    // Several games share the newest day, so a low limit cuts through a tie.
+    expect(expected.filter(({ date }) => date === ago(2)).length).toBeGreaterThan(5);
+
+    for (let limit = 1; limit <= expected.length + 1; limit++) {
+      const events = getRecentAtlEvents('default', 14, limit);
+      expect(events).toEqual(recentAtlEventsPerPriceRow(14, limit));
+      expect(events.map(({ gameId }) => gameId)).toEqual(order.slice(0, limit));
+    }
+  });
+
+  it('a different window', () => {
+    seedCases();
+    // 2 puts the shared newest day exactly on the window's first day.
+    for (const daysBack of [1, 2, 4, 25, 60]) {
+      expect(getRecentAtlEvents('default', daysBack, 100)).toEqual(recentAtlEventsPerPriceRow(daysBack, 100));
+    }
+    // The low from 20 days ago is news in a 25-day window.
+    expect(getRecentAtlEvents('default', 25, 100).map(({ title }) => title)).toContain('Low outside the window');
   });
 });

@@ -3926,8 +3926,10 @@ export function getPriceRecurrenceInputs(gameIds: number[], asOf: string): Map<n
     isLive: number;
   }
 
+  // MATERIALIZED keeps the latest-price pick at one run per game. Without it SQLite
+  // merges cur into the join and runs the pick again for every history row.
   const rows = db.all(sql`
-    WITH cur AS (
+    WITH cur AS MATERIALIZED (
       SELECT
         g.id AS game_id,
         g.release_date AS release_date,
@@ -6752,6 +6754,10 @@ export function getRecentPlayed(userId: string, limit = 10): ActivityEvent[] {
  * is_historical_low=1 AND no prior snapshot (including backfilled history) had
  * a price equal to or lower than this one. Filters out games sitting at a
  * previously-known ATL — those are not news.
+ *
+ * One event per game: its newest qualifying day, and the lowest snapshot id when
+ * several stores qualify that day. Newest events first; games tied on the date
+ * go by highest game id.
  */
 export function getRecentAtlEvents(
   userId: string,
@@ -6760,31 +6766,36 @@ export function getRecentAtlEvents(
 ): ActivityEvent[] {
   const db = getDb();
 
+  // MATERIALIZED keeps the pick at one run per game: the prior-low check reads a
+  // game's history, so running it again for every qualifying row blocks the app.
   const rows = db.all(sql`
+    WITH newest AS MATERIALIZED (
+      SELECT
+        g.id AS game_id,
+        g.title AS title,
+        (
+          SELECT ps_new.id FROM price_snapshots ps_new
+          WHERE ps_new.game_id = g.id
+            AND ps_new.is_historical_low = 1
+            AND ps_new.snapshot_date >= date('now', '-' || ${daysBack} || ' days')
+            AND ${noEarlierRowAtOrUnderSql(sql`ps_new.game_id`, sql`ps_new.snapshot_date`, sql`ps_new.price_current`)}
+          ORDER BY ps_new.snapshot_date DESC, ps_new.id ASC
+          LIMIT 1
+        ) AS snapshot_id
+      FROM user_games ug
+      JOIN games g ON g.id = ug.game_id
+      WHERE ug.user_id = ${userId}
+        AND (ug.is_owned = 1 OR (ug.is_wishlisted = 1 AND ug.wishlist_removed_at IS NULL))
+    )
     SELECT
-      g.id as game_id,
-      g.title,
+      newest.game_id,
+      newest.title,
       ps.price_current as price_current,
       ps.discount_percent as discount_percent,
       ps.snapshot_date as date
-    FROM price_snapshots ps
-    JOIN games g ON g.id = ps.game_id
-    JOIN user_games ug ON ug.game_id = g.id AND ug.user_id = ${userId}
-    WHERE ps.is_historical_low = 1
-      AND ps.snapshot_date >= date('now', '-' || ${daysBack} || ' days')
-      AND (ug.is_owned = 1 OR (ug.is_wishlisted = 1 AND ug.wishlist_removed_at IS NULL))
-      AND ${noEarlierRowAtOrUnderSql(sql`ps.game_id`, sql`ps.snapshot_date`, sql`ps.price_current`)}
-      -- Pin to the most recent qualifying new-ATL snapshot per game so the
-      -- displayed price/discount/date match the row that drives ordering.
-      AND ps.snapshot_date = (
-        SELECT MAX(ps_latest.snapshot_date) FROM price_snapshots ps_latest
-        WHERE ps_latest.game_id = ps.game_id
-          AND ps_latest.is_historical_low = 1
-          AND ps_latest.snapshot_date >= date('now', '-' || ${daysBack} || ' days')
-          AND ${noEarlierRowAtOrUnderSql(sql`ps_latest.game_id`, sql`ps_latest.snapshot_date`, sql`ps_latest.price_current`)}
-      )
-    GROUP BY g.id
-    ORDER BY ps.snapshot_date DESC
+    FROM newest
+    JOIN price_snapshots ps ON ps.id = newest.snapshot_id
+    ORDER BY ps.snapshot_date DESC, newest.game_id DESC
     LIMIT ${limit}
   `) as Array<{ game_id: number; title: string; price_current: number; discount_percent: number; date: string }>;
 
