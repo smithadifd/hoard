@@ -148,6 +148,9 @@ export function setSetting(key: string, value: string, description?: string): vo
       set: { value: storedValue, updatedAt: now, ...(description !== undefined && { description }) },
     })
     .run();
+  // Drop the cached scoring configuration so a recompute right after a save
+  // reads the saved values. After the write, so a failed one keeps the copy.
+  if (key === 'scoring_weights' || key === 'scoring_thresholds') scoringConfigCache = null;
 }
 
 export function getAllSettings(): Record<string, string> {
