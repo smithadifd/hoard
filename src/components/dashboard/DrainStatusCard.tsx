@@ -8,9 +8,9 @@ import type { DrainProgress, DrainStage } from '@/lib/onboarding/types';
 const POLL_MS = 2_000;
 
 const STAGE_LABELS: Record<DrainStage, string> = {
+  'steam-playtime': 'Steam reviewer hours',
   'price-history': 'Price history',
   metadata: 'Metadata',
-  hltb: 'HowLongToBeat',
   reviews: 'Reviews',
 };
 

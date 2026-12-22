@@ -5,7 +5,7 @@ import type { TestDb } from '@/lib/db/test-helpers';
 import * as schema from '@/lib/db/schema';
 
 // The real routes and query module over an in-memory SQLite, with only the
-// providers (Steam, HLTB) and auth mocked.
+// Steam provider and auth mocked.
 let testDb: TestDb;
 
 vi.mock('@/lib/db/index', async () => {
@@ -20,15 +20,11 @@ vi.mock('@/lib/auth-helpers', () => ({
 const steam = {
   getAppDetails: vi.fn(),
   getReviewSummary: vi.fn(),
-  getReviewPlaytimes: vi.fn(),
+  readReviewPlaytimes: vi.fn(),
 };
+const complete = (playtimes: number[]) => ({ status: 'complete' as const, playtimes });
 vi.mock('@/lib/steam/client', () => ({
   getSteamClient: vi.fn(() => steam),
-}));
-
-const hltbSearch = vi.fn();
-vi.mock('@/lib/hltb/client', () => ({
-  getHLTBClient: vi.fn(() => ({ search: hltbSearch })),
 }));
 
 import { POST as refresh } from './route';
@@ -36,6 +32,7 @@ import { POST as playtimeFetch } from '../steam-playtime-fetch/route';
 import { getSetting, updateGameSteamPlaytime } from '@/lib/db/queries';
 import { getSteamPlaytimeHealth } from '@/lib/sync/steam-playtime-health';
 import { readPlaytimeObservation } from '@/lib/sync/steam-playtime-state';
+import { sampleSteamPlaytime } from '@/lib/sync/steam-playtime';
 
 const NOW = new Date('2026-11-01T12:00:00Z');
 // 40 reviewers with 5h each: a usable sample with a 5h median.
@@ -86,8 +83,7 @@ beforeEach(() => {
     release_date: { coming_soon: false, date: 'Oct 9, 2026' },
   });
   steam.getReviewSummary.mockResolvedValue({ total_positive: 1244, total_reviews: 1282, review_score_desc: 'Overwhelmingly Positive' });
-  steam.getReviewPlaytimes.mockResolvedValue(PLAYTIMES);
-  hltbSearch.mockResolvedValue({ id: '555', similarity: 0.9, gameplayMain: 8, gameplayMainExtra: 12, gameplayCompletionist: 20 });
+  steam.readReviewPlaytimes.mockResolvedValue(complete(PLAYTIMES));
 });
 
 afterEach(() => {
@@ -109,7 +105,6 @@ describe('POST /api/games/:id/refresh', () => {
     expect(after.steamPlaytimeMedian).toBe(5);
     expect(after.steamPlaytimeMissCount).toBe(0);
     expect(after.hltbMain).toBeNull();
-    expect(hltbSearch).not.toHaveBeenCalled();
     const tags = testDb
       .select({ name: schema.tags.name, type: schema.tags.type })
       .from(schema.gameTags)
@@ -128,7 +123,6 @@ describe('POST /api/games/:id/refresh', () => {
 
     await call(refresh, id, 'refresh');
 
-    expect(hltbSearch).not.toHaveBeenCalled();
     expect(readGame(id).hltbMain).toBe(3);
   });
 
@@ -143,7 +137,7 @@ describe('POST /api/games/:id/refresh', () => {
 
   it('reports each source separately when one fails', async () => {
     const id = seedCarPark();
-    steam.getReviewPlaytimes.mockRejectedValue(new Error('rate limited'));
+    steam.readReviewPlaytimes.mockRejectedValue(new Error('rate limited'));
     const body = await (await call(refresh, id, 'refresh')).json();
 
     expect(body.data).toEqual({ reviews: 'updated', playtime: 'error' });
@@ -151,7 +145,7 @@ describe('POST /api/games/:id/refresh', () => {
 
   it('reports a failed playtime request as an error without counting a miss', async () => {
     const id = seedCarPark();
-    steam.getReviewPlaytimes.mockResolvedValue(null);
+    steam.readReviewPlaytimes.mockResolvedValue({ status: 'unavailable' });
 
     const body = await (await call(refresh, id, 'refresh')).json();
 
@@ -200,7 +194,7 @@ describe('POST /api/games/:id/steam-playtime-fetch', () => {
     const body = await (await call(playtimeFetch, id, 'steam-playtime-fetch')).json();
 
     expect(body.data).toEqual({ steamPlaytimeMedian: 5, steamPlaytimeSampleSize: 40, refreshed: true });
-    expect(steam.getReviewPlaytimes).toHaveBeenCalledWith(3031880);
+    expect(steam.readReviewPlaytimes).toHaveBeenCalledWith(3031880);
   });
 
   it('returns the stored median without a Steam call when not due', async () => {
@@ -213,7 +207,7 @@ describe('POST /api/games/:id/steam-playtime-fetch', () => {
     const body = await (await call(playtimeFetch, id, 'steam-playtime-fetch')).json();
 
     expect(body.data).toEqual({ steamPlaytimeMedian: 4, steamPlaytimeSampleSize: 30, refreshed: false });
-    expect(steam.getReviewPlaytimes).not.toHaveBeenCalled();
+    expect(steam.readReviewPlaytimes).not.toHaveBeenCalled();
   });
 
   it("re-samples a young game's week-old median on page open", async () => {
@@ -235,7 +229,7 @@ describe('POST /api/games/:id/steam-playtime-fetch', () => {
     const body = await (await call(playtimeFetch, id, 'steam-playtime-fetch')).json();
 
     expect(body.data.refreshed).toBe(false);
-    expect(steam.getReviewPlaytimes).not.toHaveBeenCalled();
+    expect(steam.readReviewPlaytimes).not.toHaveBeenCalled();
     expect(readGame(id).steamPlaytimeMissCount).toBe(0);
   });
 
@@ -243,7 +237,7 @@ describe('POST /api/games/:id/steam-playtime-fetch', () => {
     // Car Park Capital sits at 3 misses; an unreadable Steam response is not a
     // 4th miss, or an outage pushes every game's next sample out for a month.
     const id = seedCarPark();
-    steam.getReviewPlaytimes.mockResolvedValue(null);
+    steam.readReviewPlaytimes.mockResolvedValue({ status: 'unavailable' });
 
     const body = await (await call(playtimeFetch, id, 'steam-playtime-fetch')).json();
 
@@ -258,12 +252,48 @@ describe('POST /api/games/:id/steam-playtime-fetch', () => {
       steamPlaytimeMedian: 4, steamPlaytimeSampleSize: 30,
     });
     testDb.update(schema.games).set({ steamPlaytimeUpdatedAt: '2026-10-20T00:00:00.000Z' }).where(eq(schema.games.id, id)).run();
-    steam.getReviewPlaytimes.mockResolvedValue([60, 60]);
+    steam.readReviewPlaytimes.mockResolvedValue(complete([60, 60]));
 
     const body = await (await call(playtimeFetch, id, 'steam-playtime-fetch')).json();
 
     expect(body.data).toEqual({ steamPlaytimeMedian: 4, steamPlaytimeSampleSize: 30, refreshed: false });
     expect(readGame(id).steamPlaytimeMedian).toBe(4);
+  });
+
+  it('samples a game parked by misses from before the fix, inside its 30-day backoff', async () => {
+    const id = seedCarPark();
+    testDb.update(schema.games).set({ steamPlaytimeUpdatedAt: '2026-10-28T00:00:00.000Z' }).where(eq(schema.games.id, id)).run();
+
+    const body = await (await call(playtimeFetch, id, 'steam-playtime-fetch')).json();
+
+    expect(body.data).toEqual({ steamPlaytimeMedian: 5, steamPlaytimeSampleSize: 40, refreshed: true });
+    expect(readGame(id).steamPlaytimeMissCount).toBe(0);
+  });
+
+  it('records a throttled read as a failure, not a miss', async () => {
+    const id = seedCarPark();
+    steam.readReviewPlaytimes.mockResolvedValue({ status: 'throttled' });
+
+    const body = await (await call(playtimeFetch, id, 'steam-playtime-fetch')).json();
+
+    expect(body.data.refreshed).toBe(false);
+    expect(readGame(id)).toMatchObject({ steamPlaytimeMissCount: 3, steamPlaytimeUpdatedAt: '2026-07-04T02:31:03.229Z' });
+    expect(readPlaytimeObservation(getSetting(`steam_playtime_observation:${id}`))?.outcome).toBe('failure');
+  });
+
+  it('does not sample a game the nightly batch is sampling right now', async () => {
+    const id = seedCarPark();
+    let release!: (read: unknown) => void;
+    steam.readReviewPlaytimes.mockReturnValueOnce(new Promise((resolve) => { release = resolve; }));
+    const batchRead = sampleSteamPlaytime({ id, steamAppId: 3031880 });
+
+    const body = await (await call(playtimeFetch, id, 'steam-playtime-fetch')).json();
+    release(complete(PLAYTIMES));
+    await batchRead;
+
+    expect(body.data.refreshed).toBe(false);
+    expect(steam.readReviewPlaytimes).toHaveBeenCalledTimes(1);
+    expect(readGame(id).steamPlaytimeMedian).toBe(5);
   });
 });
 
@@ -277,15 +307,15 @@ describe.each([
     vi.setSystemTime(new Date(sampledAt));
     updateGameSteamPlaytime(id, { medianHours: 5, sampleSize: 40 });
     vi.setSystemTime(NOW);
-    if (failure === 'null response') steam.getReviewPlaytimes.mockResolvedValue(null);
-    else steam.getReviewPlaytimes.mockRejectedValue(new Error('Steam unavailable'));
+    if (failure === 'null response') steam.readReviewPlaytimes.mockResolvedValue({ status: 'unavailable' });
+    else steam.readReviewPlaytimes.mockRejectedValue(new Error('Steam unavailable'));
 
     const response = await call(handler, id, path);
     const body = await response.json();
     if (path === 'refresh') expect(body.data.playtime).toBe('error');
     else expect(response.status).toBe(failure === 'null response' ? 200 : 500);
     expect(readPlaytimeObservation(getSetting(`steam_playtime_observation:${id}`))).toEqual({
-      attemptedAt: NOW.toISOString(), sampledAt, outcome: 'failure', failurePending: true,
+      attemptedAt: NOW.toISOString(), sampledAt, outcome: 'failure', failurePending: true, readAt: sampledAt,
     });
     expect(getSteamPlaytimeHealth('default').collections[0]).toMatchObject({ covered: 1, fetchFailures: 1 });
     expect(readGame(id)).toMatchObject({

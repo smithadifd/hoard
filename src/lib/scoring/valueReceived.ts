@@ -60,6 +60,7 @@ export interface ValueReceivedScore {
   lens: ValueReceivedLens;
   completionRatio: number;                 // hoursPlayed / hltbMain (NOT clamped; 0 when no HLTB)
   hoursPlayed: number;                     // playtimeMinutes / 60, 1dp
+  estimatedHours: number | null;           // baseline hours graded against (hltbMainHours input), 1dp; null when none
   realizedDollarsPerHour: number | null;   // pricePaid / hoursPlayed; null if no price or 0h played
   hoursToBreakEven: number | null;         // pricePaid / tierThreshold; null if no price
   receivedExpectedValue: boolean | null;   // money lens: realized $/hr <= threshold; null on time lens
@@ -208,6 +209,7 @@ export function calculateValueReceived(
   const hasPrice = input.pricePaid !== null && input.pricePaid > 0;
   const rawRatio = hasHltb ? rawHours / (input.hltbMainHours as number) : 0;
   const completionRatio = round2(rawRatio);
+  const estimatedHours = hasHltb ? round1(input.hltbMainHours as number) : null;
 
   // Break-even hours are informational and defined whenever a price is set,
   // independent of playtime (the hours you'd need to "earn out" what you paid).
@@ -231,6 +233,7 @@ export function calculateValueReceived(
       lens: 'money',
       completionRatio,
       hoursPlayed,
+      estimatedHours,
       realizedDollarsPerHour,
       hoursToBreakEven,
       receivedExpectedValue: rawDph <= tierThreshold,
@@ -251,6 +254,7 @@ export function calculateValueReceived(
       lens: 'none',
       completionRatio,
       hoursPlayed,
+      estimatedHours,
       realizedDollarsPerHour: null,
       hoursToBreakEven, // null here (no price), kept for shape parity
       receivedExpectedValue: null,
@@ -270,10 +274,11 @@ export function calculateValueReceived(
     lens: 'time',
     completionRatio,
     hoursPlayed,
+    estimatedHours,
     realizedDollarsPerHour: null,
     hoursToBreakEven, // may be non-null when a price is set but the game is unplayed
     receivedExpectedValue: null,
-    summary: timeSummary(tier, rawRatio, hoursPlayed),
+    summary: timeSummary(tier, hoursPlayed, estimatedHours),
     enjoymentRating: rating,
     // Time lens has no $/hr efficiency tier, so the rating-led verdict carries no qualifier.
     verdict: rating !== null ? formatVerdict(rating, null) : null,
@@ -295,9 +300,12 @@ function timeTier(ratio: number): ValueReceivedTier {
   return 'unrealized';
 }
 
-function timeSummary(tier: ValueReceivedTier, ratio: number, hoursPlayed: number): string {
+// Hours played against the same baseline hours the tier is graded on — never a
+// percent, which reads as a finish prediction. No baseline → hours played only.
+function timeSummary(tier: ValueReceivedTier, hoursPlayed: number, estimatedHours: number | null): string {
   if (hoursPlayed <= 0) return 'Never played — value unrealized';
-  return `${Math.round(ratio * 100)}% of main story — ${TIME_PHRASE[tier]}`;
+  if (estimatedHours === null) return noBaselineSummary(hoursPlayed);
+  return `${hoursPlayed}h played of ~${estimatedHours}h estimated — ${TIME_PHRASE[tier]}`;
 }
 
 function noBaselineSummary(hoursPlayed: number): string {

@@ -1500,7 +1500,7 @@ describe('checkPriceAlerts', () => {
 
     await checkPriceAlerts(undefined, 'custom-user');
 
-    expect(mockGetAlerts).toHaveBeenCalledWith('custom-user');
+    expect(mockGetAlerts).toHaveBeenCalledWith('custom-user', expect.any(Date));
     expect(mockGetFirstUserId).not.toHaveBeenCalled();
   });
 

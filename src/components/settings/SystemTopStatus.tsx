@@ -7,7 +7,6 @@ import type { SourceEntry, ApiCallsByService, Health } from '@/lib/sync/api-type
 
 const STEAM_COLOR = '#66c0f4';
 const ITAD_COLOR = '#F59E0B';
-const HLTB_COLOR = '#14B8A6';
 
 const HEALTH_LABEL: Record<Health, string> = {
   healthy: 'All systems healthy',
@@ -39,7 +38,7 @@ function aggregateOverallHealth(sources: SourceEntry[]): Health {
  */
 function serviceSparklineData(
   sources: SourceEntry[],
-  service: 'steam' | 'itad' | 'hltb',
+  service: 'steam' | 'itad',
   nowMs: number,
 ) {
   const sevenDaysAgo = nowMs - 7 * 24 * 60 * 60 * 1000;
@@ -129,7 +128,6 @@ export function SystemTopStatus({ sources, apiCallsByService7d, loadedAtMs }: Sy
     () => ({
       steam: serviceSparklineData(sources, 'steam', loadedAtMs),
       itad: serviceSparklineData(sources, 'itad', loadedAtMs),
-      hltb: serviceSparklineData(sources, 'hltb', loadedAtMs),
     }),
     [sources, loadedAtMs],
   );
@@ -159,7 +157,7 @@ export function SystemTopStatus({ sources, apiCallsByService7d, loadedAtMs }: Sy
         </p>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <ServiceCard
           label="Steam"
           total={apiCallsByService7d.steam}
@@ -171,12 +169,6 @@ export function SystemTopStatus({ sources, apiCallsByService7d, loadedAtMs }: Sy
           total={apiCallsByService7d.itad}
           color={ITAD_COLOR}
           data={sparklines.itad}
-        />
-        <ServiceCard
-          label="HLTB"
-          total={apiCallsByService7d.hltb}
-          color={HLTB_COLOR}
-          data={sparklines.hltb}
         />
       </div>
     </section>

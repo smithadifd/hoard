@@ -72,6 +72,7 @@ export const gameFiltersSchema = z.object({
   earlyAccess: booleanString.optional(),
   minInterest: z.coerce.number().int().min(1).max(5).optional(),
   rated: booleanString.optional(),
+  hideDone: booleanString.optional(),
   valueReceivedTier: z.enum(['unrealized', 'approaching', 'realized', 'exceeded']).optional(),
   genres: z
     .string()
@@ -113,7 +114,7 @@ export const gameUpdateSchema = z.object({
   hltbMain: z.number().min(0).max(10000).nullable().optional(),
   hltbMainExtra: z.number().min(0).max(10000).nullable().optional(),
   hltbCompletionist: z.number().min(0).max(10000).nullable().optional(),
-  // Exclude game from HLTB sync entirely (true = stop looking, false = resume sync)
+  // Story-time exclusion flag kept from the retired scheduled lookup (true = excluded)
   hltbExcluded: z.boolean().optional(),
   // Which playtime basis feeds $/hour scoring for this game
   playtimeSource: z.enum(['hltb', 'steam_reviews']).optional(),
@@ -333,7 +334,6 @@ export const syncTriggerSchema = z.object({
     'library',
     'wishlist',
     'prices',
-    'hltb',
     'reviews',
     'price-history-backfill',
     'price-history-prime',

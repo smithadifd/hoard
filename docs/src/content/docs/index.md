@@ -5,7 +5,7 @@ description: Self-hosted game deal tracker and backlog manager with $/hour value
 
 Hoard is a self-hosted web app for tracking game deals, managing your Steam library and backlog, and deciding what to play next.
 
-The problem it solves: games go on sale constantly across 30+ stores, review quality varies wildly, and a cheap game you'll never finish is a worse deal than a pricier one you'll sink 80 hours into. Hoard pulls together prices from [IsThereAnyDeal](https://isthereanydeal.com), play-time estimates from HowLongToBeat, and Steam review data, then combines them into a single configurable deal score.
+The problem it solves: games go on sale constantly across 30+ stores, review quality varies wildly, and a cheap game you'll never finish is a worse deal than a pricier one you'll sink 80 hours into. Hoard pulls together prices from [IsThereAnyDeal](https://isthereanydeal.com), Steam review data and Steam reviewer play-time, plus any story times you already have or enter yourself, then combines them into a single configurable deal score.
 
 **Project status:** all phases and polish plans complete.
 
@@ -22,7 +22,7 @@ The problem it solves: games go on sale constantly across 30+ stores, review qua
 - Sends Discord notifications when watched games hit price thresholds; distinguishes new all-time lows from still-at-ATL digests to reduce noise
 - Installable as a PWA with a responsive mobile layout
 
-After `docker compose up`, Hoard walks you through a seven-step onboarding wizard — Steam validation, optional integrations, initial library sync, and a tunable drain that populates prices, metadata, HowLongToBeat, and reviews up front. No manual sync buttons; you can re-run any step later from **Settings → Onboarding**.
+After `docker compose up`, Hoard walks you through a seven-step onboarding wizard — Steam validation, optional integrations, initial library sync, and a tunable drain that populates Steam reviewer hours first, then prices, metadata and reviews, up front. No manual sync buttons; you can re-run any step later from **Settings → Onboarding**.
 
 ![Hoard dashboard showing library, wishlist, and playtime stats, genre breakdown and deal score charts, and recent activity](../../assets/dashboard.png)
 
@@ -36,7 +36,7 @@ After `docker compose up`, Hoard walks you through a seven-step onboarding wizar
 | Styling | Tailwind CSS + shadcn/ui |
 | Charts | Recharts |
 | Price data | IsThereAnyDeal API v2 |
-| Play-time data | HowLongToBeat (unofficial package) |
+| Play-time data | Steam reviewer hours; cached or hand-entered story times |
 | Notifications | Discord Webhooks |
 | Scheduling | node-cron (in-process) |
 | Testing | Vitest |
@@ -49,7 +49,6 @@ All external data syncs into SQLite on a schedule. The UI reads exclusively from
 ```
 Steam API  --> sync --> SQLite <-- UI
 ITAD API   --> sync --|
-HLTB       --> sync --|
 ```
 
 The value scoring engine lives in `src/lib/scoring/`. Weights are user-configurable through the Settings page and stored in the `settings` table. Cron tasks run in-process via node-cron — no separate worker container.
@@ -59,6 +58,6 @@ The value scoring engine lives in `src/lib/scoring/`. Weights are user-configura
 - [Self-hosting](/self-hosting/) — Docker setup, environment variables, NAS deployment
 - [Architecture](/architecture/) — data flow, service layer, scoring engine, cron design
 - [Features](/features/) — a tour of every page: Dashboard, Library, Wishlist, Releases, Backlog, Watchlist
-- [Data sources](/data-sources/) — Steam, ITAD, HLTB, Discord — what each provides and the quirks to know
+- [Data sources](/data-sources/) — Steam, ITAD, Discord, and cached story times — what each provides and the quirks to know
 - [Product philosophy](/product-philosophy/) — what Hoard is for and what it refuses to become
 - [Design decisions](/design-decisions/) — why SQLite, in-process cron, cache-first reads, and other tradeoffs

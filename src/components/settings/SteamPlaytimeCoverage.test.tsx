@@ -34,13 +34,16 @@ describe('Steam playtime settings surface', () => {
     expect(screen.getByText(/3 pending · 2 small samples · 1 fetch failures/)).toBeTruthy();
     expect(screen.getByText('Sample yield: 0% over 2')).toBeTruthy();
     expect(screen.getByRole('status').textContent).toContain('Refresh from Steam');
-    expect(screen.getByText(/Automatic sampling: wishlist only/)).toBeTruthy();
+    expect(screen.getByText(/Automatic sampling: wishlist first, then owned games/)).toBeTruthy();
     expect(screen.getByText('Sampling stalled')).toBeTruthy();
   });
 
   it('surfaces the persistent warning in overall system status', () => {
-    render(<SystemTopStatus sources={[source]} apiCallsByService7d={{ steam: 2, itad: 0, hltb: 0 }} loadedAtMs={Date.parse('2026-12-20T12:00:00Z')} />);
+    render(<SystemTopStatus sources={[source]} apiCallsByService7d={{ steam: 2, itad: 0 }} loadedAtMs={Date.parse('2026-12-20T12:00:00Z')} />);
     expect(screen.getByText('Some sources degraded')).toBeTruthy();
     expect(screen.getByRole('status').textContent).toContain('2 wishlist games');
+    expect(screen.getByText('Steam')).toBeTruthy();
+    expect(screen.getByText('ITAD')).toBeTruthy();
+    expect(screen.queryByText('HLTB')).toBeNull();
   });
 });

@@ -387,7 +387,7 @@ describe('SteamClient', () => {
     });
   });
 
-  describe('getReviewPlaytimes', () => {
+  describe('readReviewPlaytimes', () => {
     function page(minutes: number[], cursor?: string): Response {
       return new Response(JSON.stringify({
         response: {
@@ -403,9 +403,9 @@ describe('SteamClient', () => {
         .mockResolvedValueOnce(page([30], 'cursor-two'))
         .mockResolvedValueOnce(page([]));
 
-      const result = await client.getReviewPlaytimes(440);
+      const result = await client.readReviewPlaytimes(440);
 
-      expect(result).toEqual([60, 120, 30]);
+      expect(result).toEqual({ status: 'complete', playtimes: [60, 120, 30] });
       const first = new URL(String(fetchSpy.mock.calls[0][0]));
       expect(first.searchParams.get('filter')).toBe('1'); // Recent; the default (Helpful) widens a 30-day window
       expect(first.searchParams.get('num_per_page')).toBe('100');
@@ -422,53 +422,67 @@ describe('SteamClient', () => {
         .mockResolvedValueOnce(page([61], 'same'))
         .mockResolvedValue(page([62], 'same'));
 
-      const result = await client.getReviewPlaytimes(440);
+      const result = await client.readReviewPlaytimes(440);
 
-      expect(result).toEqual([60, 61]);
+      expect(result).toEqual({ status: 'complete', playtimes: [60, 61] });
       expect(fetchSpy).toHaveBeenCalledTimes(2);
     });
 
     it('stops once maxReviews playtimes are collected', async () => {
       const fetchSpy = vi.spyOn(global, 'fetch').mockResolvedValue(page([10, 20, 30], 'next'));
-      const result = await client.getReviewPlaytimes(440, 3);
+      const result = await client.readReviewPlaytimes(440, 3);
 
-      expect(result).toEqual([10, 20, 30]);
+      expect(result).toEqual({ status: 'complete', playtimes: [10, 20, 30] });
       expect(fetchSpy).toHaveBeenCalledTimes(1);
     });
 
-    it('returns null when the first page cannot be read, so an outage is not "too few reviews"', async () => {
+    it('reports an unreadable first page as unavailable, so an outage is not "too few reviews"', async () => {
       vi.spyOn(global, 'fetch').mockResolvedValue(
         new Response('<!DOCTYPE html><html>store</html>', { status: 200 })
       );
-      expect(await client.getReviewPlaytimes(440)).toBeNull();
+      expect(await client.readReviewPlaytimes(440)).toEqual({ status: 'unavailable' });
 
       vi.spyOn(global, 'fetch').mockResolvedValue(new Response(null, { status: 503 }));
-      expect(await client.getReviewPlaytimes(440)).toBeNull();
+      expect(await client.readReviewPlaytimes(440)).toEqual({ status: 'unavailable' });
 
       vi.spyOn(global, 'fetch').mockRejectedValue(new Error('Network error'));
-      expect(await client.getReviewPlaytimes(440)).toBeNull();
+      expect(await client.readReviewPlaytimes(440)).toEqual({ status: 'unavailable' });
     });
 
-    it('returns null when the response has no body', async () => {
+    it('reports a response with no body, or reviews that are not a list, as unavailable', async () => {
       vi.spyOn(global, 'fetch').mockResolvedValue(
         new Response(JSON.stringify({ success: 1, reviews: [] }), { status: 200 })
       );
+      expect(await client.readReviewPlaytimes(440)).toEqual({ status: 'unavailable' });
 
-      expect(await client.getReviewPlaytimes(440)).toBeNull();
+      vi.spyOn(global, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify({ response: { reviews: 'none' } }), { status: 200 })
+      );
+      expect(await client.readReviewPlaytimes(440)).toEqual({ status: 'unavailable' });
     });
 
-    it('returns an empty sample, not null, for a readable game with no reviews', async () => {
+    it('returns a complete empty read, not unavailable, for a readable game with no reviews', async () => {
       vi.spyOn(global, 'fetch').mockResolvedValue(page([]));
 
-      expect(await client.getReviewPlaytimes(440)).toEqual([]);
+      expect(await client.readReviewPlaytimes(440)).toEqual({ status: 'complete', playtimes: [] });
     });
 
-    it('keeps the reviews gathered so far when a later page fails', async () => {
+    it('discards a partial read when a later page fails, so the partial sample is never stored or counted as a miss', async () => {
       vi.spyOn(global, 'fetch')
         .mockResolvedValueOnce(page([60, 90], 'next'))
         .mockResolvedValueOnce(new Response(null, { status: 503 }));
 
-      expect(await client.getReviewPlaytimes(440)).toEqual([60, 90]);
+      expect(await client.readReviewPlaytimes(440)).toEqual({ status: 'unavailable' });
+    });
+
+    it('reports HTTP 429 as throttled on any page', async () => {
+      vi.spyOn(global, 'fetch').mockResolvedValue(new Response(null, { status: 429 }));
+      expect(await client.readReviewPlaytimes(440)).toEqual({ status: 'throttled' });
+
+      vi.spyOn(global, 'fetch')
+        .mockResolvedValueOnce(page([60, 90], 'next'))
+        .mockResolvedValueOnce(new Response(null, { status: 429 }));
+      expect(await client.readReviewPlaytimes(440)).toEqual({ status: 'throttled' });
     });
   });
 });

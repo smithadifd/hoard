@@ -15,6 +15,7 @@ vi.mock('@/lib/auth-helpers', () => ({ requireUserIdFromRequest: vi.fn(async () 
 
 import { requireUserIdFromRequest } from '@/lib/auth-helpers';
 import { GET, POST } from './route';
+import { PATCH as patchGame } from '@/app/api/games/[id]/route';
 
 interface CardBody {
   gameId: number;
@@ -66,6 +67,15 @@ function showAll(cards: CardBody[]) {
   });
 }
 
+async function setDone(gameId: number, done: boolean): Promise<number> {
+  const req = new Request(`http://localhost:3000/api/games/${gameId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ isIgnored: done }),
+  });
+  return (await patchGame(req, { params: Promise.resolve({ id: String(gameId) }) })).status;
+}
+
 function eventCount(): number {
   return db.select().from(recommendationEvents).all().length;
 }
@@ -113,6 +123,17 @@ describe('GET /api/backlog/shelf', () => {
     await shelf('?coop=1');
     expect(eventCount()).toBe(0);
     expect(db.select().from(userGames).all()).toEqual(userGamesBefore);
+  });
+
+  it('leaves out a Done game (PATCH isIgnored true) and shows it again after PATCH isIgnored false', async () => {
+    const [a, b] = seedWanted(2);
+    expect((await shelf()).cards.map((c) => c.gameId)).toEqual([a, b]);
+
+    expect(await setDone(a, true)).toBe(200);
+    expect((await shelf()).cards.map((c) => c.gameId)).toEqual([b]);
+
+    expect(await setDone(a, false)).toBe(200);
+    expect((await shelf()).cards.map((c) => c.gameId)).toEqual([a, b]);
   });
 
   it('filters to co-op games with ?coop=1', async () => {
@@ -180,6 +201,16 @@ describe('POST /api/backlog/shelf', () => {
     expect(rotated.data.rotated).toBe(1);
     expect((await shelf()).cards.map((c) => c.gameId)).toEqual(ids.slice(1, 4));
     expect((await post({ action: 'rotate', gameIds: [ids[0]] })).data.rotated).toBe(0);
+  });
+
+  it('keeps a Done game off the shelf when rotating a card opened today', async () => {
+    const ids = seedWanted(5);
+    const first = await shelf();
+    await showAll(first.cards);
+    expect((await post({ action: 'accepted', gameId: ids[0] })).data.updated).toBe(true);
+    expect(await setDone(ids[3], true)).toBe(200);
+    expect((await post({ action: 'rotate', gameIds: [ids[0]] })).data.rotated).toBe(1);
+    expect((await shelf()).cards.map((c) => c.gameId)).toEqual([ids[1], ids[2], ids[4]]);
   });
 
   it('records accepted on the shelf event despite a newer open Up Next event', async () => {

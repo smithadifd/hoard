@@ -2,7 +2,6 @@ import { NextRequest } from 'next/server';
 import { syncLibrary } from '@/lib/sync/library';
 import { syncWishlist } from '@/lib/sync/wishlist';
 import { syncPrices } from '@/lib/sync/prices';
-import { syncHltb } from '@/lib/sync/hltb';
 import { syncReviews } from '@/lib/sync/reviews';
 import { syncPriceHistoryBackfill, primePriceHistory } from '@/lib/sync/price-history-backfill';
 import { getRecentSyncLogs } from '@/lib/db/queries';
@@ -14,7 +13,7 @@ import { createSyncSSEResponse } from '@/lib/utils/sse';
 /**
  * POST /api/sync
  * Trigger a manual sync operation.
- * Body: { type: 'library' | 'wishlist' | 'prices' | 'hltb' }
+ * Body: { type: 'library' | 'wishlist' | 'prices' | 'reviews' | 'price-history-backfill' | 'price-history-prime' }
  * Returns SSE stream with progress events.
  */
 export async function POST(request: NextRequest) {
@@ -36,8 +35,6 @@ export async function POST(request: NextRequest) {
           return createSyncSSEResponse(syncWishlist, 'Wishlist', request, userId);
         case 'prices':
           return createSyncSSEResponse(syncPrices, 'Price', request, userId);
-        case 'hltb':
-          return createSyncSSEResponse(syncHltb, 'HLTB', request, userId);
         case 'reviews':
           return createSyncSSEResponse(syncReviews, 'Review', request, userId);
         case 'price-history-backfill':

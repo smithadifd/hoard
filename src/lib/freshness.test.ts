@@ -3,7 +3,6 @@ import {
   daysSinceRelease,
   isYoungGame,
   isSteamPlaytimeDue,
-  isHltbYoungRetryDue,
   prioritizeMetadataRefresh,
 } from './freshness';
 
@@ -73,20 +72,6 @@ describe('isSteamPlaytimeDue', () => {
     const old = { ...base, steamPlaytimeMedian: 12 };
     expect(isSteamPlaytimeDue({ ...old, steamPlaytimeUpdatedAt: daysAgo(30) }, NOW)).toBe(false);
     expect(isSteamPlaytimeDue({ ...old, steamPlaytimeUpdatedAt: daysAgo(90) }, NOW)).toBe(true);
-  });
-});
-
-describe('isHltbYoungRetryDue', () => {
-  const young = { isReleased: true, releaseDate: 'Oct 9, 2026', hltbId: null, hltbLastUpdated: daysAgo(8) };
-
-  it('retries a young unmatched game weekly', () => {
-    expect(isHltbYoungRetryDue(young, NOW)).toBe(true);
-    expect(isHltbYoungRetryDue({ ...young, hltbLastUpdated: daysAgo(3) }, NOW)).toBe(false);
-  });
-
-  it('leaves matched and established games to the normal backoff', () => {
-    expect(isHltbYoungRetryDue({ ...young, hltbId: 123 }, NOW)).toBe(false);
-    expect(isHltbYoungRetryDue({ ...young, releaseDate: 'Jun 25, 2024' }, NOW)).toBe(false);
   });
 });
 

@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Clock, DollarSign, Loader2, MoonStar, Sparkles } from 'lucide-react';
 import { StepLayout, PrimaryButton, SecondaryButton } from '../StepLayout';
 import { useApiMutation } from '@/hooks/useApiMutation';
+import { estimateDrain } from '@/lib/onboarding/drain-plan';
 import type { DrainMode, DrainProgress } from '@/lib/onboarding/types';
 import type { StepProps } from '../OnboardingWizard';
 
@@ -27,7 +28,8 @@ export function Step5DrainChoice({ step, totalSteps, shared, onNext, onBack }: S
     void start.mutate({ mode: selected });
   };
 
-  const estimates = computeEstimates(libSize);
+  const full = estimateDrain('full', libSize, { itadAvailable });
+  const lite = estimateDrain('lite', libSize, { itadAvailable });
 
   return (
     <StepLayout
@@ -60,10 +62,10 @@ export function Step5DrainChoice({ step, totalSteps, shared, onNext, onBack }: S
         selected={selected === 'full'}
         onClick={() => itadAvailable && setSelected('full')}
         disabled={!itadAvailable}
-        estimate={estimates.full}
+        estimate={{ wall: formatMin(full.seconds), api: `≈${approximate(full.calls)} calls` }}
         body={
           itadAvailable
-            ? 'Prices, metadata, play-time estimates, and reviews. Best fit if you want to start triaging right away.'
+            ? 'Steam reviewer hours first, then prices, metadata, and review scores. Best fit if you want to start triaging right away.'
             : 'Requires an IsThereAnyDeal API key. Go back to step 3 to add one.'
         }
       />
@@ -72,8 +74,12 @@ export function Step5DrainChoice({ step, totalSteps, shared, onNext, onBack }: S
         title="Lite"
         selected={selected === 'lite'}
         onClick={() => setSelected('lite')}
-        estimate={estimates.lite}
-        body="Prices and metadata only. Skips play-time and reviews — cron will fill those in over the next week."
+        estimate={{ wall: formatMin(lite.seconds), api: `≈${approximate(lite.calls)} calls` }}
+        body={
+          itadAvailable
+            ? 'Steam reviewer hours, prices and metadata. Skips review scores — cron fills those in over the next week.'
+            : 'Steam reviewer hours and metadata, no extra account needed. No prices: add an IsThereAnyDeal key in Settings to track them.'
+        }
       />
       <ModeCard
         icon={<MoonStar className="h-4 w-4" />}
@@ -81,7 +87,7 @@ export function Step5DrainChoice({ step, totalSteps, shared, onNext, onBack }: S
         selected={selected === 'cron-only'}
         onClick={() => setSelected('cron-only')}
         estimate={{ wall: 'instant', api: 'no calls now' }}
-        body="Don't drain anything now — let scheduled cron catch up overnight. Charts and scores stay empty for ~1 week."
+        body="Don't drain anything now — let scheduled cron catch up overnight, Steam reviewer hours included. Charts and scores stay empty for ~1 week."
       />
 
       {start.error && (
@@ -132,25 +138,6 @@ function ModeCard({
       <p className="text-xs text-muted-foreground leading-snug">{body}</p>
     </button>
   );
-}
-
-function computeEstimates(libSize: number) {
-  // Rough heuristics — these are sticker-shock numbers, not promises.
-  // Full: ~1s/game ITAD + ~3s/game metadata + ~1s × 300 HLTB + ~3s/game reviews
-  const fullSec =
-    libSize * 1 + libSize * 3 + Math.min(libSize, 300) * 1 + libSize * 3;
-  const liteSec = libSize * 1 + libSize * 3;
-
-  return {
-    full: {
-      wall: formatMin(fullSec),
-      api: `≈${approximate(libSize * 7 + Math.min(libSize, 300))} calls`,
-    },
-    lite: {
-      wall: formatMin(liteSec),
-      api: `≈${approximate(libSize * 3)} calls`,
-    },
-  };
 }
 
 function formatMin(seconds: number): string {

@@ -1,7 +1,7 @@
 import {
   getSteamPlaytimeCoverageRows, getSteamPlaytimeUserIds, getSetting, setSetting,
 } from '../db/queries';
-import { isSteamPlaytimeDue } from '../freshness';
+import { steamPlaytimeDueReason } from '../freshness';
 import { STEAM_PLAYTIME_MIN_SAMPLE } from '../playtimeSource';
 import { getTaskStatus } from '../scheduler';
 import { getDiscordClient } from '../discord/client';
@@ -9,7 +9,7 @@ import { emitNotification } from '../notifications/dispatch';
 import { ALERT_COOLDOWN_MS } from './health';
 import type { SyncStats } from './types';
 import {
-  PLAYTIME_SCHEDULE_KEY, PLAYTIME_SCHEDULE_GRACE_MS, readPlaytimeObservation,
+  hasRecordedSteamRead, PLAYTIME_SCHEDULE_KEY, PLAYTIME_SCHEDULE_GRACE_MS, readPlaytimeObservation,
   readPlaytimeSchedule, type PlaytimeCollectionCoverage, type SteamPlaytimeHealth,
 } from './steam-playtime-state';
 
@@ -50,7 +50,7 @@ export function getSteamPlaytimeHealth(userId: string, now: Date = new Date()): 
     const covered = game.steamPlaytimeMedian !== null && game.steamPlaytimeMedian > 0 &&
       (game.steamPlaytimeSampleSize ?? 0) >= STEAM_PLAYTIME_MIN_SAMPLE;
     const sampledAt = observation?.sampledAt ?? (covered && !game.steamPlaytimeMissCount ? game.steamPlaytimeUpdatedAt : null);
-    const due = isSteamPlaytimeDue(game, now);
+    const due = steamPlaytimeDueReason(game, hasRecordedSteamRead(observation), now) !== null;
     const failure = observation?.failurePending ?? false;
     const zeroYield = covered && (game.steamPlaytimeMissCount ?? 0) >= 2;
     const small = observation?.outcome === 'small' || (game.steamPlaytimeMissCount ?? 0) > 0;

@@ -7,6 +7,7 @@ export type { InferSelectModel, InferInsertModel } from 'drizzle-orm';
 import type { ValueReceivedTier, ValueReceivedLens, BetPayoff } from '@/lib/scoring/valueReceived';
 import type { ValueTargetState } from '@/lib/scoring/valueTargetCopy';
 import type { CompletionStatus, BacklogState } from '@/lib/backlog/lifecycle';
+import type { PriceRecurrence } from '@/lib/scoring/priceRecurrence';
 
 export type { CompletionStatus, BacklogState } from '@/lib/backlog/lifecycle';
 
@@ -81,6 +82,10 @@ export interface EnrichedGame {
   isAtHistoricalLow?: boolean;
   bestStore?: string;
   storeUrl?: string;
+  /** Hours since the latest price was last seen; undefined when it cannot be computed. */
+  priceAgeHours?: number;
+  /** Latest price is older than STALE_PRICE_HOURS, or its age is unknown (price-age.ts). */
+  priceIsStale?: boolean;
 
   // Computed
   dollarsPerHour?: number;
@@ -141,6 +146,12 @@ export interface EnrichedGame {
   dealBadge?: 'new-atl' | 'discount' | 'below-avg';
   /** % below 90-day average price (populated for view='heating-up'). */
   belowAvgPercent?: number;
+  /**
+   * Whether the current price is a new low, a repeat of an earlier sale, or not
+   * judgeable (src/lib/scoring/priceRecurrence.ts). Set for the returned page's
+   * games and on the detail response; undefined when the game has no price row.
+   */
+  priceRecurrence?: PriceRecurrence;
 
   // Source tracking — 'sync' (came from Steam library/wishlist sync) or 'lookup'
   // (created on-demand via the search Cmd+K Steam result click)
@@ -169,6 +180,11 @@ export interface GameFilters {
   completionStatus?: CompletionStatus | CompletionStatus[];
   /** When true, exclude finished/closed-out games (beaten/completed/abandoned) — the backlog default. */
   excludeFinished?: boolean;
+  /**
+   * When true, leave out games the user marked Done (user_games.is_ignored) under any
+   * playtime filter. The backlog page always sets it; library and wishlist never do.
+   */
+  hideDone?: boolean;
   maxHours?: number; // Max HLTB main hours
   minHours?: number;
   genres?: string[];

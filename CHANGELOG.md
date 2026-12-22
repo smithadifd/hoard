@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.2.0](https://github.com/smithadifd/hoard/compare/v1.1.0...v1.2.0) (2026-12-22)
+
+
+### Features
+
+* add the backlog shelf selection rule, query and API ([#523](https://github.com/smithadifd/hoard/issues/523)) ([45b9526](https://github.com/smithadifd/hoard/commit/45b95264c8749544d7132a0217fc99c1eb6ea40d))
+* add the purchase outcomes data layer ([#529](https://github.com/smithadifd/hoard/issues/529)) ([59644ec](https://github.com/smithadifd/hoard/commit/59644ec0f6ebfde995231a2a7ec939d0794115d6))
+* classify a current price as a new low, a repeat or not judgeable ([#533](https://github.com/smithadifd/hoard/issues/533)) ([6e265bd](https://github.com/smithadifd/hoard/commit/6e265bd86164db3d1ce31d7ba86e4985924c64e3))
+* collect Steam reviewer hours during setup and retire scheduled HLTB ([#538](https://github.com/smithadifd/hoard/issues/538)) ([e34ced4](https://github.com/smithadifd/hoard/commit/e34ced4f6a034c027db9b38d3e00bd97e994749e))
+* make Done one flag that leaves every play list, and stop predicting finishes ([#527](https://github.com/smithadifd/hoard/issues/527)) ([e6bf3ee](https://github.com/smithadifd/hoard/commit/e6bf3eeb54a3f6d74fdbf794cbb5ebabd9e06253))
+* sample Steam reviewer hours during the onboarding drain ([#534](https://github.com/smithadifd/hoard/issues/534)) ([d8cf889](https://github.com/smithadifd/hoard/commit/d8cf88943070b1ee52c3a69761c4310fdf63e731))
+* sample Steam reviewer hours for owned games and catch up medians missed in the outage ([#525](https://github.com/smithadifd/hoard/issues/525)) ([6fa872b](https://github.com/smithadifd/hoard/commit/6fa872b0c43e3fb21701666d5b534a1982d329df))
+* store the purchase date separately from when a price was typed in ([#520](https://github.com/smithadifd/hoard/issues/520)) ([f7914cb](https://github.com/smithadifd/hoard/commit/f7914cb281586def96ac09aaf8a99fe61140c7b5))
+
+
+### Bug Fixes
+
+* alert on a same-day new low when price history begins today ([#530](https://github.com/smithadifd/hoard/issues/530)) ([22eb2c5](https://github.com/smithadifd/hoard/commit/22eb2c5978c24706adb248680b53a495c59e311d))
+* keep a recorded $0 price when only the purchase date is edited ([#526](https://github.com/smithadifd/hoard/issues/526)) ([6026d14](https://github.com/smithadifd/hoard/commit/6026d14fe95be213109465723acdb26c7e6b120c))
+* label stale prices and keep them out of alerts ([#531](https://github.com/smithadifd/hoard/issues/531)) ([130f68a](https://github.com/smithadifd/hoard/commit/130f68a1040e8c4ccc4dba2a32d5b04399f475e1))
+* let an opened shelf card rotate the same day ([#528](https://github.com/smithadifd/hoard/issues/528)) ([667a0e1](https://github.com/smithadifd/hoard/commit/667a0e1d7bb0459618769a8e11cd42764a96d983))
+* pick one latest price for cards, sorts, filters and alerts ([#521](https://github.com/smithadifd/hoard/issues/521)) ([6cd8cb9](https://github.com/smithadifd/hoard/commit/6cd8cb985f1cbbd87c362ef10c8dc570661b57d9))
+* skip a NULL earlier-date low when picking the new-low baseline ([#532](https://github.com/smithadifd/hoard/issues/532)) ([22de5f1](https://github.com/smithadifd/hoard/commit/22de5f10ebe42e34805ca6d2c2079ac7418219d3))
+
 ## [1.1.0](https://github.com/smithadifd/hoard/compare/v1.0.0...v1.1.0) (2026-12-21)
 
 

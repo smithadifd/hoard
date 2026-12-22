@@ -29,7 +29,7 @@ export const SOURCE_ICONS: Record<string, LucideIcon> = {
   itad_history: History,
   'price-history-backfill': History,
   'price-history-prime': Zap,
-  hltb: Clock,
+  hltb: Clock, // runs logged before the scheduled HLTB lookup was retired
   reviews: Star,
   steam_playtime: Clock,
   metadata_refresh: RefreshCw,

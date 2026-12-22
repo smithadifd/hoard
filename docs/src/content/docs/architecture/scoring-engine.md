@@ -143,6 +143,35 @@ Once you record a **post-play enjoyment rating** (`user_games.enjoyment_rating`,
 
 The verdict is purely additive: the existing `tier`/`lens`/`summary` fields are unchanged, so an unrated game scores exactly as before (`verdict: null`). A separate **bet → payoff** signal (`computeBetPayoff`) compares pre-purchase `personalInterest` against the post-play rating — but only when both were explicitly set — to surface whether the bet paid off ("exceeded / met / fell short"). The opt-in *Worth it?* triage view (`/triage?view=value`) lists owned, played, unrated games for backfill; settled (rated) games drop out of it.
 
+## New low or repeat: price recurrence
+
+The deal score says how good a price is. A separate rule says whether that price is **new**: a game's current price is classified against its own USD price history, so every surface makes the same claim about it. The rule is pure and lives in `src/lib/scoring/priceRecurrence.ts`; `getPriceRecurrence(gameIds, asOf)` in `src/lib/db/queries.ts` reads its inputs for many games in one query and takes the current price from the shared latest-price row, the one cards show. Game list pages and the game detail response carry the result as `priceRecurrence`.
+
+**The day series.** Prices are compared in whole cents, one best price per day:
+
+- A history-backfill row is a store's price change, so it carries forward until that store's next row.
+- A live row (a price check: `observed_at` set, or created on its own snapshot day) counts on its own day only, and ends every other store's carried price from that day on, including backfill prices recorded on the live day itself.
+- A temporary free row (price 0 with a regular price above 0, a giveaway) never enters the record.
+
+**The current episode** is the trailing run of days within 2 percent of the current price on both sides. Two runs are one episode when fewer than 14 higher-price days separate them. A lower day breaks the episode and stays in the comparison history. The current episode is left out of the history it is compared with.
+
+**The verdict**, checked in this order:
+
+| Kind | When |
+|------|------|
+| `unknown` | The history cannot be trusted: its reach falls short of launch, it has fewer snapshots than the `min_snapshots_for_atl_alert` floor (default 3), or, without a full backfill, it has a gap of more than 14 days with no row. |
+| `none` | The current price is free, or not on sale with the regular price unchanged. |
+| `regular-reduced` | Not on sale, and the regular price is below the store's earlier regular price. |
+| `first-recorded` | No day before the current episode. Never `new`: there is nothing to beat. |
+| `new` | The current price is strictly below `previousLow`, the lowest day before the current episode. |
+| `repeat` | Otherwise. `priorEpisodes` counts the earlier episodes (this is time `priorEpisodes + 1`) and `lastSeen` is the last day of the latest one. |
+
+A backfill stamp alone does not waive continuity: it also records give-ups and empty pulls. The waiver requires a stamp, zero consecutive misses, and usable USD backfill rows that reach a known launch under the history-reach rule. Otherwise the gap check still applies.
+
+Every result also carries `trackingSince`, the earliest usable price day. Any doubt about the history gives `unknown` or `first-recorded`, never `new`.
+
+The Deals page's *New ATLs* view uses the same test for "no earlier price at or under this one" (`noEarlierRowAtOrUnderSql`), with the same usable rows, so the view and the `new` verdict agree.
+
 ## Implementation note
 
 The value score branching is a flat conditional chain, not a recursive tree. The Mermaid flowchart described in the plan would be misleading — there's no looping or backtracking. The path is: check if hours are known → compute $/hr → look up the review-tier threshold → compare against the five stepped bands → return the score.

@@ -47,6 +47,22 @@ describe('GET /api/games/:id', () => {
     expect(body.data.title).toBe('TF2');
   });
 
+  it('returns the price recurrence with the game', async () => {
+    const priceRecurrence = {
+      kind: 'repeat',
+      priorEpisodes: 2,
+      lastSeen: '2026-06-01',
+      previousLow: 9.99,
+      trackingSince: '2024-01-01',
+    };
+    mockGetGame.mockReturnValue({ id: 1, steamAppId: 440, title: 'TF2', priceRecurrence } as never);
+
+    const res = await GET(new Request('http://localhost/api/games/1'), makeParams('1'));
+    const body = await res.json();
+
+    expect(body.data.priceRecurrence).toEqual(priceRecurrence);
+  });
+
   it('returns 404 for non-existent game', async () => {
     mockGetGame.mockReturnValue(null);
 

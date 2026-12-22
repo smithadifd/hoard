@@ -162,3 +162,28 @@ it('shows a date saved before the price arrived on the confirm prompt, not the d
   render(await GameDetailPage({ params: Promise.resolve({ id: '1' }), searchParams: Promise.resolve({}) }));
   expect((screen.getByLabelText('Date bought') as HTMLInputElement).value).toBe('2015-03-02');
 });
+
+it.each([
+  [true, 3 * 24 + 5, 'price from 3 days ago'],
+  [false, 10, null],
+])('labels the detail price by its age (stale=%s)', async (priceIsStale, priceAgeHours, label) => {
+  getGame.mockReturnValue({
+    id: 1,
+    steamAppId: 1,
+    title: 'Priced game',
+    source: 'sync',
+    genres: [],
+    tags: [],
+    isWishlisted: true,
+    playtimeMinutes: 0,
+    currentPrice: 9.99,
+    regularPrice: 19.99,
+    discountPercent: 50,
+    priceIsStale,
+    priceAgeHours,
+  });
+  render(await GameDetailPage({ params: Promise.resolve({ id: '1' }), searchParams: Promise.resolve({}) }));
+  expect(screen.getByRole('heading', { name: 'Pricing' })).toBeTruthy();
+  if (label) expect(screen.getByText(label)).toBeTruthy();
+  else expect(screen.queryByText(/price from|price date unknown/)).toBeNull();
+});
