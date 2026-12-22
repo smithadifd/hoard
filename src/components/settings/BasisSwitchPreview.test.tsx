@@ -196,7 +196,7 @@ describe('choosing games', () => {
     expect(screen.getByTestId('basis-list').classList.contains('pb-36')).toBe(true);
   });
 
-  // jsdom has no layout, so these two check the classes that a browser needs.
+  // jsdom has no layout, so the rest of this group checks the classes that a browser needs.
   it('a long unbroken title can wrap inside its link, in the list and in the result', async () => {
     const title = 'Extraordinarily'.repeat(6);
     open([row(1, { title }), row(2)]);
@@ -240,6 +240,16 @@ describe('choosing games', () => {
     expect(screen.getByText('Could not load the preview.')).toBeTruthy();
     expect(button('Try again')).toBeTruthy();
     expect(underBar()).toEqual([]);
+  });
+
+  it('focus on a switched game link scrolls clear of the action bar, in a box tall enough for it', async () => {
+    open(rows(3));
+    fetchMock.mockResolvedValueOnce(applied(1, 2)).mockResolvedValueOnce(freshPreview([row(3)]));
+    await selectAndSwitch(1, 2);
+    const list = screen.getByRole('link', { name: 'Game 001' }).closest('ul')!;
+    expect([...list.querySelectorAll('a')].map((link) => link.textContent)).toEqual(['Game 001', 'Game 002']);
+    expect(underBar()).toEqual([]);
+    expect(list.classList.contains('max-h-72')).toBe(true);
   });
 });
 

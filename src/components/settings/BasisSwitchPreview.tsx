@@ -213,12 +213,14 @@ function PreviewCard({ row, rankedCount, checked, disabled, changed, onToggle }:
 
 function GameLinks({ items }: { items: NamedGame[] }) {
   return (
-    <ul className="mt-2 max-h-56 overflow-y-auto">
+    // Taller than clearOfBar plus one 44px link (268px): the margin applies inside this
+    // scroll box too, and in a shorter one it pushes the focused link out of the top.
+    <ul className="mt-2 max-h-72 overflow-y-auto">
       {items.map((game) => (
         <li key={game.gameId}>
           <Link
             href={`/games/${game.gameId}`}
-            className="inline-flex min-h-[44px] items-center text-sm underline [overflow-wrap:anywhere] focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={`inline-flex min-h-[44px] items-center text-sm underline [overflow-wrap:anywhere] focus:outline-none focus-visible:ring-2 focus-visible:ring-ring ${clearOfBar}`}
           >
             {game.title}
           </Link>

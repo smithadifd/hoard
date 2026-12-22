@@ -455,4 +455,20 @@ describe('a switch is not price news', () => {
     expect(membership(db, id).lastAutoAlertPrice).toBeNull();
     expect(membership(db, crossing).lastAutoAlertPrice).toBe(30);
   });
+
+  it('A14: a score of exactly the alert score after the switch holds the price', async () => {
+    // 74% reviews and an 8h median: 51 on Story, 55 on Automatic.
+    const id = seedOlderGame(db, {
+      ...CROSSES_55,
+      game: { ...CROSSES_55.game, reviewScore: 74, steamPlaytimeMedian: 8 },
+      price: { dealScore: 51 },
+    });
+    seedNewLowHistory(db, id);
+    expect(previewRow(id)).toMatchObject({ current: { score: 51 }, automatic: { score: 55 } });
+    expect(storedNow(id)).toBe(51);
+    expect(membership(db, id).lastAutoAlertPrice).toBeNull();
+    await confirm(id);
+    expect(storedNow(id)).toBe(55);
+    expect(membership(db, id).lastAutoAlertPrice).toBe(30);
+  });
 });
