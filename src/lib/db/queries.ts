@@ -855,12 +855,16 @@ export function latestSnapshotIdSql(
 /**
  * Id of the new-all-time-low baseline for `gameIdExpr`.
  *
- * Prefer the latest-price row dated before `currentDateExpr`, even when its
- * historical low is NULL. This keeps an unannounced same-day low eligible
- * after a store change. Only games with no earlier-date row fall back to the
- * latest same-date row with a known historical low and observed_at strictly
- * earlier than `currentObservedAtExpr`. NULL or equal/later observation times
- * never qualify for that fallback. No qualifying row yields no id.
+ * Prefer the latest-price row dated before `currentDateExpr` among rows with
+ * a known (non-NULL) historical low. A known earlier-date low always wins over
+ * a same-day row, which keeps an unannounced same-day low eligible after a
+ * store change. A NULL historical low (ITAD reported the low in another
+ * currency, or a backfill row) is no baseline, so it is skipped rather than
+ * allowed to hide a known low. Only when no earlier-date row has a known low
+ * does the pick fall back to the latest same-date row with a known historical
+ * low and observed_at strictly earlier than `currentObservedAtExpr`. NULL or
+ * equal/later observation times never qualify for that fallback. No
+ * qualifying row yields no id.
  */
 export function previousSnapshotIdSql(
   gameIdExpr: SQLWrapper,
@@ -868,7 +872,13 @@ export function previousSnapshotIdSql(
   currentObservedAtExpr: SQLWrapper,
 ): SQL {
   return sql`COALESCE(
-    ${latestSnapshotIdSql(gameIdExpr, sql`date(${currentDateExpr}, '-1 day')`)},
+    (SELECT ps_pick.id FROM price_snapshots ps_pick
+    WHERE ps_pick.game_id = ${gameIdExpr}
+      AND ps_pick.snapshot_date <= date(${currentDateExpr}, '-1 day')
+      AND ps_pick.historical_low_price IS NOT NULL
+    ORDER BY ${LATEST_PRICE_ORDER}
+    LIMIT 1
+    ),
     (SELECT ps_pick.id FROM price_snapshots ps_pick
     WHERE ps_pick.game_id = ${gameIdExpr}
       AND ps_pick.snapshot_date = ${currentDateExpr}
