@@ -1136,8 +1136,11 @@ describe('capturePricePaidSuggestions (price-paid suggestion capture)', () => {
   it('when observed_at ties, picks the cheaper price on the newest date', () => {
     const gameId = seedGame(testDb, { steamAppId: 440, title: 'TF2' });
     seedUserGame(testDb, gameId, { isOwned: true });
-    seedPriceSnapshot(testDb, gameId, { store: 'steam', priceCurrent: 12.0, snapshotDate: '2026-05-02' });
-    seedPriceSnapshot(testDb, gameId, { store: 'gog', priceCurrent: 9.5, snapshotDate: '2026-05-02' });
+    // The cheaper row is seeded first, so the id DESC fallback alone would pick
+    // the dearer one: only the price_current ASC tiebreak picks 9.5.
+    const observedAt = '2026-05-02T10:00:00.000Z';
+    seedPriceSnapshot(testDb, gameId, { store: 'gog', priceCurrent: 9.5, snapshotDate: '2026-05-02', observedAt });
+    seedPriceSnapshot(testDb, gameId, { store: 'steam', priceCurrent: 12.0, snapshotDate: '2026-05-02', observedAt });
     // An older, cheaper snapshot must be ignored — only the latest date counts.
     seedPriceSnapshot(testDb, gameId, { store: 'humble', priceCurrent: 4.0, snapshotDate: '2026-04-01' });
 
