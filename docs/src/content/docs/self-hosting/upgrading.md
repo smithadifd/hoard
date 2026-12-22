@@ -50,7 +50,7 @@ The script uses the hyphenated `docker-compose` command, so the deploy host need
 
 The health check has no login, so all it sees is the redirect to the login page: a version whose front page hangs can still pass it. The page check closes that gap. It runs every database query behind the front page and the library once, on your real data, through a read-only connection and in a process of its own beside the app. It prints how long each query took, and nothing from your library or account.
 
-All queries together get 5 seconds; a query that is still running then is stopped. To change the limit, set `DEPLOY_PAGE_CHECK_LIMIT_MS` in `.deploy.env`, in milliseconds, from 1 to 60000.
+All queries together get 5 seconds; a query that is still running then is stopped. Starting the check has a limit of its own of the same length, so the whole check can take up to twice the limit. To change the limit, set `DEPLOY_PAGE_CHECK_LIMIT_MS` in `.deploy.env`, in milliseconds, from 1 to 60000.
 
 If a query fails or the limit is passed, the deploy ends with an error that names the query. **Nothing is rolled back: the new version is still running.** Look at the container logs, then fix the problem or follow [Rollback](#rollback). Before the first account exists there is nothing to read, so the check says it was skipped and the deploy goes on.
 

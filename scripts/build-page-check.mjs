@@ -20,6 +20,10 @@ export async function buildPageCheckWorker(outfile) {
     platform: 'node',
     target: 'node22',
     format: 'cjs',
+    // CommonJS has no import.meta.url, and node-cron reads it while loading. The
+    // banner repeats "use strict" because a directive only counts before any other statement.
+    define: { 'import.meta.url': '__bundleUrl' },
+    banner: { js: '"use strict"; const __bundleUrl = require("node:url").pathToFileURL(__filename).href;' },
     // Resolves the @/ alias.
     tsconfig: join(ROOT, 'tsconfig.json'),
     // Has a native binary; the standalone app already ships it.
