@@ -3950,14 +3950,15 @@ describe('same-day baseline when price history begins today', () => {
   type Kind = (typeof kinds)[number];
 
   function readRows(kind: Kind) {
-    return kind === 'explicit' ? getActivePriceAlerts('default') : getAutoAlertCandidates('default', 50);
+    const now = new Date('2026-12-21T19:00:00.000Z');
+    return kind === 'explicit' ? getActivePriceAlerts('default', now) : getAutoAlertCandidates('default', 50, now);
   }
 
   function evaluateRun(kind: Kind, minSnapshots = 1) {
     const now = new Date('2026-12-21T19:00:00.000Z');
     return kind === 'explicit'
-      ? evaluateExplicitAlerts(getActivePriceAlerts('default'), minSnapshots, now, 24, false)
-      : evaluateAutoAlertCandidates(getAutoAlertCandidates('default', 50), minSnapshots, now, 24, false, 'default');
+      ? evaluateExplicitAlerts(getActivePriceAlerts('default', now), minSnapshots, now, 24, false)
+      : evaluateAutoAlertCandidates(getAutoAlertCandidates('default', 50, now), minSnapshots, now, 24, false, 'default');
   }
 
   function seedWatchedGame(kind: Kind, steamAppId: number, title: string) {
@@ -4020,7 +4021,7 @@ describe('same-day baseline when price history begins today', () => {
       } else {
         expect(first.notifications.map((n) => n.alertPayload?.currentPrice)).toEqual([4]);
         // Failed delivery: do not call onSent, so the low remains unannounced.
-        expect(getAutoAlertCandidates('default', 50)[0].lastAutoAlertAt).toBeNull();
+        expect(getAutoAlertCandidates('default', 50, new Date('2026-12-21T19:00:00.000Z'))[0].lastAutoAlertAt).toBeNull();
       }
       seedPriceSnapshot(testDb, gameId, {
         store: 'steam', snapshotDate: '2026-12-21', priceCurrent: 4, priceRegular: 20,
