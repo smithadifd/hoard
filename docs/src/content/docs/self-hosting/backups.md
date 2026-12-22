@@ -24,7 +24,7 @@ Backup files are named `hoard_YYYYMMDD_HHMMSS.db`. In container mode, the script
 
 After creating the host file, the script runs `PRAGMA integrity_check` against the backup when the host has the `sqlite3` CLI. If the check returns anything other than `ok`, the script exits with an error. A failed integrity check is a real problem — investigate before relying on that file.
 
-Retention defaults to 30 days. The script deletes files matching `hoard_*.db` older than that threshold from the backup directory. Override per-run with the `BACKUP_RETENTION_DAYS` environment variable:
+Retention defaults to 30 days. The script deletes files matching `hoard_*.db` older than that threshold from the backup directory, together with their `-wal` and `-shm` sidecar files. A `hoard_*.db-wal` or `hoard_*.db-shm` file whose database is already gone is deleted once it is itself older than the threshold. Override per-run with the `BACKUP_RETENTION_DAYS` environment variable:
 
 ```bash
 BACKUP_RETENTION_DAYS=14 ./scripts/backup.sh
@@ -53,10 +53,11 @@ The in-app task also runs `PRAGMA integrity_check` after each backup and sends a
 
 ## Restore from backup
 
-Run `./scripts/restore.sh` with no arguments to list available backups in `./data/backups/`:
+Run `./scripts/restore.sh` with no arguments to list available backups. It lists `./data/backups/` by default; set `BACKUP_DIR` to list another folder, such as the host `BACKUP_PATH` folder in production:
 
 ```bash
 ./scripts/restore.sh
+BACKUP_DIR=./backups ./scripts/restore.sh
 ```
 
 Restore from a specific file:
@@ -65,17 +66,42 @@ Restore from a specific file:
 ./scripts/restore.sh data/backups/hoard_20260206_040000.db
 ```
 
-Before replacing the live database, the script runs `PRAGMA integrity_check` on the backup file and aborts if it fails. It then creates a safety backup of the current database at `<db-path>.pre-restore.<timestamp>` using `cp`. This is your rollback point if the restore goes wrong — don't delete it until you've confirmed the restored DB is healthy.
+Before writing anything, the script runs `PRAGMA integrity_check` on the backup file when the host has the `sqlite3` CLI, and aborts if it fails. It then prompts `Continue with restore? (y/N)`; pass `--yes` to skip the prompt.
 
-The script prompts `Continue with restore? (y/N)` interactively. It is not safe to run unattended in a pipe without modification.
+A backup can have committed rows that are still in a sibling `-wal` file (for example a file-copy backup taken without `sqlite3`). The script refuses, changing nothing, when a non-empty `<backup>-wal` sits next to the backup, because installing the database without it would drop those rows. Fold it in first with `sqlite3 <backup> "PRAGMA wal_checkpoint(TRUNCATE);"`, then rerun the restore.
 
-After copying the backup file into place, the script removes any existing `-wal` and `-shm` sidecar files to force a clean state.
+The script uses an existing regular host database first; otherwise it checks for the app container. A failed Docker connection is not evidence that the container is absent.
 
-**Restart the container after restore.** The app holds a singleton database connection via `getDb()`. Swapping the file on disk while the process is running has no effect — the old connection is still live. Restart the Next.js container before doing anything else:
+### Host mode
+
+When `DATABASE_URL` (default `./data/hoard.db`) is a regular file on the host, the script restores into that file without invoking Docker. It first creates a self-contained safety snapshot at `<db-path>.pre-restore.<timestamp>-<pid>` using the host `sqlite3` CLI's `VACUUM INTO`, including committed rows still in the current database's WAL. If `sqlite3` is absent or the snapshot fails, it refuses before replacing the database or removing its sidecars. After the snapshot completes, it copies the backup over the database and removes the old `-wal` and `-shm` files. Stop Hoard before restoring in this mode, and start it again afterwards: the app holds a singleton database connection via `getDb()`, so swapping the file under a running process has no effect.
+
+When `DATABASE_URL` is missing (for example after it was lost or deleted), the script restores to that host path only if Docker is absent from `PATH` or `docker inspect` explicitly reports `No such object` or `No such container`. Once host mode is selected, its parent folder must already exist; a missing parent is refused by name before the confirmation prompt. Container mode does not require that host folder. No safety snapshot is needed because there is no current database. A daemon connection failure, socket permission error, or any other inspect error stops the restore instead of creating a misleading host database. Directory targets and other non-regular targets are refused by name before Docker is inspected.
+
+### Container mode (production)
+
+In production the database lives in the `hoard_data` Docker volume at `/app/data/hoard.db`, not in a host file. When `DATABASE_URL` is not a host file and the container named by `HOARD_CONTAINER` (default `hoard_app`) exists, the script restores into that volume.
+
+**Stop the container first.** The script refuses, and changes nothing, while the container is running:
 
 ```bash
-docker-compose -f docker-compose.prod.yml restart app
+docker stop hoard_app
+# or: docker compose -f docker-compose.prod.yml stop app
+
+BACKUP_DIR=./backups ./scripts/restore.sh ./backups/hoard_20260206_040000.db
+
+docker start hoard_app
 ```
+
+A stopped container cannot run `docker exec`, so the script works with `docker cp` and short-lived helper containers started from the app container's own image with `--volumes-from` (the image is never pulled). In order, it:
+
+1. Takes a safety copy of the current database and writes it to `BACKUP_DIR` as `pre-restore_hoard_<timestamp>.db`. The copy is a single self-contained file: rows the app had committed only to `hoard.db-wal` are folded in, so it has no `-wal` or `-shm` file of its own. The live files are only read. The copy's size and SHA-256 are checked after it reaches the host. This is your rollback point; restore it with `restore.sh` like any backup, and don't delete it until you've confirmed the restored database is healthy. Its name doesn't match `hoard_*.db`, so neither retention step deletes it and the backup count doesn't include it; delete it yourself once you no longer need it.
+2. Copies the backup into the volume next to the database and checks that the copy matches the backup's size and SHA-256 checksum. On a mismatch it removes the copy and stops with the database unchanged.
+3. Checks again that the container is still stopped, then moves the verified copy over `hoard.db` and removes the old `-wal` and `-shm` files.
+
+The restored file is owned by the same user as the data folder, so the app can open it after `docker start`. Container mode needs `sha256sum` or `shasum` on the host.
+
+For production, ensure Docker is on `PATH` and the operator can access its daemon before restoring. If Docker is absent, a missing database path with an existing parent selects host recovery instead; it cannot reach the production volume. With Docker available, only an explicit no-such-container response permits that fallback; daemon and permission errors never do.
 
 ## Retention
 
