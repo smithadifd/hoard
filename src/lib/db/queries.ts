@@ -40,6 +40,18 @@ import {
   type UpNextCandidate,
 } from '@/lib/backlog/upNext';
 import { scoreCandidate, genreAffinityForTags, type RankingSignals } from '@/lib/backlog/ranking';
+import {
+  selectShelf,
+  toSnapshotPairs,
+  SHELF_BUCKETS,
+  SHELF_SKIP_DAYS,
+  type Shelf,
+  type ShelfBucket,
+  type ShelfCandidate,
+  type ShelfEvent,
+  type ShelfInputs,
+  type ShelfReason,
+} from '@/lib/backlog/shelf';
 import { STEAM_PLAYTIME_GIVE_UP_MISSES, STEAM_PLAYTIME_MIN_SAMPLE, type PlaytimeSource } from '@/lib/playtimeSource';
 import { isSteamPlaytimeDue, isHltbYoungRetryDue, prioritizeMetadataRefresh } from '@/lib/freshness';
 import {
@@ -4173,6 +4185,8 @@ export interface RecommendationStat {
   daysSinceLastDismissal: number | null;
 }
 
+const UP_NEXT_BUCKETS: UpNextBucket[] = ['continue', 'finish-soon', 'start-fresh', 'drop'];
+
 /**
  * Per-game dismissal signal for the cooldown term: how many times the user has
  * dismissed each game's recommendation and how long ago the last one was.
@@ -4186,7 +4200,11 @@ export function getRecommendationStats(userId: string): Map<number, Recommendati
       lastDismissed: sql<string | null>`MAX(${recommendationEvents.dismissedAt})`,
     })
     .from(recommendationEvents)
-    .where(and(eq(recommendationEvents.userId, userId), sql`${recommendationEvents.dismissedAt} IS NOT NULL`))
+    .where(and(
+      eq(recommendationEvents.userId, userId),
+      inArray(recommendationEvents.bucket, UP_NEXT_BUCKETS),
+      sql`${recommendationEvents.dismissedAt} IS NOT NULL`,
+    ))
     .groupBy(recommendationEvents.gameId)
     .all();
 
@@ -4308,6 +4326,7 @@ export function recordRecommendationShown(input: RecordRecommendationInput): num
       and(
         eq(recommendationEvents.userId, input.userId),
         eq(recommendationEvents.gameId, input.gameId),
+        inArray(recommendationEvents.bucket, UP_NEXT_BUCKETS),
         isNull(recommendationEvents.acceptedAt),
         isNull(recommendationEvents.dismissedAt),
         sql`${recommendationEvents.shownAt} >= ${today}`,
@@ -4355,6 +4374,7 @@ function markLatestOpenEvent(
       and(
         eq(recommendationEvents.userId, userId),
         eq(recommendationEvents.gameId, gameId),
+        inArray(recommendationEvents.bucket, UP_NEXT_BUCKETS),
         isNull(recommendationEvents.acceptedAt),
         isNull(recommendationEvents.dismissedAt),
       ),
@@ -4378,6 +4398,188 @@ export function recordRecommendationAccepted(userId: string, gameId: number): bo
 /** The user dismissed a surfaced pick — feeds the ranker's dismissal cooldown. */
 export function recordRecommendationDismissed(userId: string, gameId: number): boolean {
   return markLatestOpenEvent(userId, gameId, 'dismissedAt');
+}
+
+// ============================================
+// Backlog shelf — owned games to play next (selection rule in src/lib/backlog/shelf.ts)
+// ============================================
+
+/** Today's UTC day, YYYY-MM-DD — the shelf's day boundary. */
+function shelfUtcToday(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+/** The UTC day `days` before `today` (YYYY-MM-DD). */
+function shelfDaysBefore(today: string, days: number): string {
+  const d = new Date(`${today}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - days);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Everything the shelf rule reads for one user: owned-game facts, per-game
+ * genre affinity, consecutive playtime-snapshot pairs, and the shelf's own
+ * recommendation events (enough history for the skip window). Read-only.
+ */
+export function getShelfInputs(userId: string, today: string = shelfUtcToday()): ShelfInputs {
+  const db = getDb();
+  const rows = db
+    .select({
+      gameId: games.id,
+      steamAppId: games.steamAppId,
+      title: games.title,
+      headerImageUrl: games.headerImageUrl,
+      isOwned: userGames.isOwned,
+      isIgnored: userGames.isIgnored,
+      completionStatus: userGames.completionStatus,
+      backlogState: userGames.backlogState,
+      playtimeMinutes: userGames.playtimeMinutes,
+      personalInterest: userGames.personalInterest,
+      interestRatedAt: userGames.interestRatedAt,
+      enjoymentRating: userGames.enjoymentRating,
+      reviewScore: games.reviewScore,
+      isCoop: games.isCoop,
+      hltbMain: games.hltbMain,
+      steamPlaytimeMedian: games.steamPlaytimeMedian,
+      isReleased: games.isReleased,
+      playtimeSource: userGames.playtimeSource,
+    })
+    .from(games)
+    .innerJoin(userGames, and(eq(games.id, userGames.gameId), eq(userGames.userId, userId)))
+    .where(eq(userGames.isOwned, true))
+    .all();
+  const candidates: ShelfCandidate[] = rows;
+
+  const affinityByGenre = computeGenreAffinity(userId);
+  const genresByGame = getGenresForGames(candidates.map((c) => c.gameId));
+  const genreAffinity = new Map<number, number>();
+  for (const c of candidates) {
+    genreAffinity.set(c.gameId, genreAffinityForTags(genresByGame.get(c.gameId) ?? [], affinityByGenre));
+  }
+
+  const snapshotRows = db
+    .select({
+      gameId: playtimeSnapshots.gameId,
+      snapshotDate: playtimeSnapshots.snapshotDate,
+      playtimeMinutes: playtimeSnapshots.playtimeMinutes,
+    })
+    .from(playtimeSnapshots)
+    .where(eq(playtimeSnapshots.userId, userId))
+    .orderBy(asc(playtimeSnapshots.gameId), asc(playtimeSnapshots.snapshotDate))
+    .all();
+
+  const events: ShelfEvent[] = db
+    .select({
+      gameId: recommendationEvents.gameId,
+      bucket: recommendationEvents.bucket,
+      shownAt: recommendationEvents.shownAt,
+      acceptedAt: recommendationEvents.acceptedAt,
+      dismissedAt: recommendationEvents.dismissedAt,
+    })
+    .from(recommendationEvents)
+    .where(
+      and(
+        eq(recommendationEvents.userId, userId),
+        inArray(recommendationEvents.bucket, [...SHELF_BUCKETS]),
+        sql`${recommendationEvents.shownAt} >= ${shelfDaysBefore(today, SHELF_SKIP_DAYS + 1)}`,
+      ),
+    )
+    .all();
+
+  return { candidates, genreAffinity, snapshotPairs: toSnapshotPairs(snapshotRows), events };
+}
+
+/** The shelf for one user on one UTC day. Read-only. */
+export function getShelf(userId: string, opts: { coop: boolean; today: string }): Shelf {
+  return selectShelf({ ...getShelfInputs(userId, opts.today), today: opts.today, coop: opts.coop });
+}
+
+/**
+ * Record that shelf cards were shown: at most one shelf event per game per UTC
+ * day, whatever happened to an earlier one that day. Returns how many rows were
+ * written.
+ */
+export function recordShelfShown(
+  userId: string,
+  items: { gameId: number; bucket: ShelfBucket; reason: ShelfReason }[],
+): number {
+  const db = getDb();
+  const now = new Date().toISOString();
+  const today = now.slice(0, 10);
+  let written = 0;
+  for (const item of items) {
+    const existing = db
+      .select({ id: recommendationEvents.id })
+      .from(recommendationEvents)
+      .where(
+        and(
+          eq(recommendationEvents.userId, userId),
+          eq(recommendationEvents.gameId, item.gameId),
+          inArray(recommendationEvents.bucket, [...SHELF_BUCKETS]),
+          sql`${recommendationEvents.shownAt} >= ${today}`,
+        ),
+      )
+      .get();
+    if (existing) continue;
+    db.insert(recommendationEvents)
+      .values({ userId, gameId: item.gameId, bucket: item.bucket, reason: item.reason, shownAt: now })
+      .run();
+    written++;
+  }
+  return written;
+}
+
+/** The user opened a shelf card: marks that game's latest open shelf event accepted. */
+export function recordShelfAccepted(userId: string, gameId: number): boolean {
+  const db = getDb();
+  const latest = db
+    .select({ id: recommendationEvents.id })
+    .from(recommendationEvents)
+    .where(
+      and(
+        eq(recommendationEvents.userId, userId),
+        eq(recommendationEvents.gameId, gameId),
+        inArray(recommendationEvents.bucket, [...SHELF_BUCKETS]),
+        isNull(recommendationEvents.acceptedAt),
+        isNull(recommendationEvents.dismissedAt),
+      ),
+    )
+    .orderBy(desc(recommendationEvents.shownAt))
+    .limit(1)
+    .get();
+  if (!latest) return false;
+  db.update(recommendationEvents)
+    .set({ acceptedAt: new Date().toISOString() })
+    .where(eq(recommendationEvents.id, latest.id))
+    .run();
+  return true;
+}
+
+/**
+ * Rotate shelf cards away: marks today's open shelf events for these games
+ * dismissed, so the rule skips them for its skip window. Returns how many
+ * events changed.
+ */
+export function rotateShelf(userId: string, gameIds: number[]): number {
+  if (gameIds.length === 0) return 0;
+  const db = getDb();
+  const now = new Date().toISOString();
+  const today = now.slice(0, 10);
+  const result = db
+    .update(recommendationEvents)
+    .set({ dismissedAt: now })
+    .where(
+      and(
+        eq(recommendationEvents.userId, userId),
+        inArray(recommendationEvents.gameId, gameIds),
+        inArray(recommendationEvents.bucket, [...SHELF_BUCKETS]),
+        isNull(recommendationEvents.acceptedAt),
+        isNull(recommendationEvents.dismissedAt),
+        sql`${recommendationEvents.shownAt} >= ${today}`,
+      ),
+    )
+    .run();
+  return result.changes;
 }
 
 export function getDealsCount(): number {
