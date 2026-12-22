@@ -31,9 +31,12 @@ vi.mock('next/navigation', () => ({
   redirect: () => { throw new Error('redirect'); },
 }));
 vi.mock('@/components/games/SteamPlaytimeAutoFetch', () => ({ SteamPlaytimeAutoFetch: () => null }));
-vi.mock('@/components/games/EnsurePriceHistory', () => ({ EnsurePriceHistory: () => null }));
 vi.mock('@/components/games/ITADOverviewCard', () => ({ ITADOverviewCard: () => null }));
+vi.mock('@/components/prices/PriceHistoryProvider', () => ({
+  PriceHistoryProvider: ({ children }: { children: unknown }) => children,
+}));
 vi.mock('@/components/prices/PriceHistoryChart', () => ({ PriceHistoryChart: () => null }));
+vi.mock('@/components/prices/PriceHistoryEmpty', () => ({ NoPriceHistoryCard: () => null }));
 vi.mock('@/components/games/GameUserControls', () => ({ GameUserControls: () => null }));
 vi.mock('@/components/games/GameImage', () => ({ GameImage: () => null }));
 

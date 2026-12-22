@@ -128,4 +128,60 @@ describe('POST /api/games/:id/prices/ensure-history', () => {
     expect(mockMiss).toHaveBeenCalledWith(1);
     expect(mockMarkDone).not.toHaveBeenCalled();
   });
+
+  describe('says whether the game is linked and how many misses it has, from the one row read', () => {
+    type State = NonNullable<ReturnType<typeof getGameBackfillState>>;
+    const state = (over: Partial<State>): State => ({
+      id: 1, steamAppId: 440, itadGameId: 'tf2',
+      priceHistoryBackfilledAt: null, priceHistoryMissCount: 0,
+      releaseDate: null, earliestSnapshotDate: null, ...over,
+    });
+    const result = { gameId: 1, events: 2, inserted: 2, skipped: 0, syncLogId: 1 };
+    const recent = () => new Date(Date.now() - 86_400_000);
+
+    async function reply(row: State) {
+      mockState.mockReturnValue(row);
+      const body = await (await post('1')).json();
+      expect(mockState).toHaveBeenCalledTimes(1);
+      return body.data;
+    }
+
+    it.each<[string, Partial<State>, { itadLinked: boolean; missCount: number }]>([
+      ['already-backfilled', { priceHistoryMissCount: 2 }, { itadLinked: true, missCount: 2 }],
+      ['already-backfilled', { itadGameId: null }, { itadLinked: false, missCount: 0 }],
+      ['cooling-down', { releaseDate: 'Apr 15, 2021', priceHistoryMissCount: 1 }, { itadLinked: true, missCount: 1 }],
+      ['gave-up', { releaseDate: 'Apr 15, 2021', itadGameId: null, priceHistoryMissCount: 3 }, { itadLinked: false, missCount: 3 }],
+    ])('%s (%#)', async (status, over, expected) => {
+      expect(await reply(state({ priceHistoryBackfilledAt: recent(), ...over }))).toEqual({ status, ...expected });
+    });
+
+    it('no-itad-link counts the miss this call added', async () => {
+      mockLookup.mockResolvedValue(null);
+      expect(await reply(state({ itadGameId: null, priceHistoryMissCount: 1 })))
+        .toEqual({ status: 'no-itad-link', itadLinked: false, missCount: 2 });
+    });
+
+    it('backfilled is linked, by the link this call found, with no misses left', async () => {
+      mockLookup.mockResolvedValue({ found: true, game: { id: 'tf2' } });
+      mockBackfill.mockResolvedValue(result);
+      expect(await reply(state({ itadGameId: null, priceHistoryMissCount: 2 })))
+        .toEqual({ status: 'backfilled', inserted: 2, events: 2, itadLinked: true, missCount: 0 });
+    });
+
+    it('in-progress reports the row as it is', async () => {
+      let finish!: (value: typeof result) => void;
+      mockBackfill.mockReturnValue(new Promise((done) => { finish = done; }));
+      mockState.mockReturnValue(state({}));
+      const first = post('1');
+      await vi.waitFor(() => expect(mockBackfill).toHaveBeenCalledTimes(1));
+
+      mockState.mockClear();
+      expect(await reply(state({ priceHistoryMissCount: 1 })))
+        .toEqual({ status: 'in-progress', itadLinked: true, missCount: 1 });
+      expect(mockBackfill).toHaveBeenCalledTimes(1);
+
+      finish(result);
+      expect((await first).status).toBe(200);
+    });
+  });
 });
