@@ -344,10 +344,10 @@ describe('a switch is not price news', () => {
     await confirm(id);
     expect(storedNow(id)).toBe(60);
     await checkAlerts();
-    // Read by the check, so the silence is the hold and not a missing candidate.
-    expect(digestGames()).toEqual([id]);
     expect(individualAlerts(id)).toEqual([]);
     expect(discord.sendPriceAlert).not.toHaveBeenCalled();
+    // Read by the check, so the silence is the hold and not a missing candidate.
+    expect(digestGames()).toEqual([id]);
   });
 
   it('A3: a strictly lower price still is', async () => {
