@@ -9,9 +9,9 @@
  * emitNotification itself never throws.
  *
  * Quiet hours pause *Discord* only; the in-app bell always records (it's silent
- * by nature), so nothing is lost during the window. The returned
- * DispatchResult lets callers (e.g. the price-alert throttle) know whether
- * *any* channel delivered.
+ * by nature), so nothing is lost during the window. The returned DispatchResult
+ * says whether each channel delivered, and whether a miss was an attempted
+ * failure or a suppression (preference off, quiet hours, or no in-app payload).
  *
  * Server-side only.
  */
@@ -35,9 +35,17 @@ export interface NotificationEvent {
   discord: () => Promise<boolean>;
 }
 
+export type ChannelDeliveryStatus = 'delivered' | 'failed' | 'suppressed';
+
 export interface DispatchResult {
   inAppDelivered: boolean;
   discordDelivered: boolean;
+  /**
+   * `suppressed` — not attempted (preference off, quiet hours, or no payload).
+   * `failed` — attempted and did not deliver. `delivered` — attempted and accepted.
+   */
+  inAppStatus: ChannelDeliveryStatus;
+  discordStatus: ChannelDeliveryStatus;
 }
 
 /**
@@ -48,7 +56,12 @@ export interface DispatchResult {
 const QUIET_HOURS_CATEGORIES = new Set<NotificationCategory>(['deal-individual', 'deal-digest']);
 
 export async function emitNotification(event: NotificationEvent): Promise<DispatchResult> {
-  const result: DispatchResult = { inAppDelivered: false, discordDelivered: false };
+  const result: DispatchResult = {
+    inAppDelivered: false,
+    discordDelivered: false,
+    inAppStatus: 'suppressed',
+    discordStatus: 'suppressed',
+  };
 
   let prefs: NotificationPreferences;
   try {
@@ -68,8 +81,10 @@ export async function emitNotification(event: NotificationEvent): Promise<Dispat
       const userId = event.userId ?? getFirstUserId();
       const id = createNotification(userId, categoryToInAppType(event.category), event.inApp);
       result.inAppDelivered = id !== null;
+      result.inAppStatus = id !== null ? 'delivered' : 'failed';
     } catch (err) {
       // getFirstUserId() throws before setup; createNotification itself never throws.
+      result.inAppStatus = 'failed';
       console.error('[Notifications] In-app dispatch skipped:', err);
     }
   }
@@ -77,8 +92,11 @@ export async function emitNotification(event: NotificationEvent): Promise<Dispat
   // Discord channel — suppressed during quiet hours.
   if (routing.discord && !quiet) {
     try {
-      result.discordDelivered = await event.discord();
+      const sent = await event.discord();
+      result.discordDelivered = sent;
+      result.discordStatus = sent ? 'delivered' : 'failed';
     } catch (err) {
+      result.discordStatus = 'failed';
       console.error('[Notifications] Discord dispatch failed:', err);
     }
   }

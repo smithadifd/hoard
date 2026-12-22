@@ -3279,6 +3279,13 @@ export function getPriceHistoryRetryCandidates(
   }));
 }
 
+/**
+ * Record today's live price for one store. The price check runs twice a day
+ * and both writes share the UTC date, so a conflict upserts the live fields
+ * instead of dropping the later check. snapshot_date, game_id, store and
+ * created_at are left alone. History backfill goes through
+ * bulkInsertPriceSnapshots, which still ignores conflicts.
+ */
 export function insertPriceSnapshot(data: {
   gameId: number;
   store: string;
@@ -3293,6 +3300,12 @@ export function insertPriceSnapshot(data: {
 }): void {
   const db = getDb();
   const now = new Date().toISOString().split('T')[0]; // YYYY-MM-DD
+  const currency = data.currency ?? 'USD';
+  // Null, not omitted: a later same-day write must clear a field the caller
+  // left out, matching what a fresh insert would store.
+  const url = data.url ?? null;
+  const historicalLowPrice = data.historicalLowPrice ?? null;
+  const dealScore = data.dealScore ?? null;
 
   db.insert(priceSnapshots)
     .values({
@@ -3301,15 +3314,25 @@ export function insertPriceSnapshot(data: {
       priceCurrent: data.priceCurrent,
       priceRegular: data.priceRegular,
       discountPercent: data.discountPercent,
-      currency: data.currency ?? 'USD',
-      url: data.url,
+      currency,
+      url,
       isHistoricalLow: data.isHistoricalLow,
-      historicalLowPrice: data.historicalLowPrice,
-      dealScore: data.dealScore,
+      historicalLowPrice,
+      dealScore,
       snapshotDate: now,
     })
-    .onConflictDoNothing({
+    .onConflictDoUpdate({
       target: [priceSnapshots.gameId, priceSnapshots.store, priceSnapshots.snapshotDate],
+      set: {
+        priceCurrent: data.priceCurrent,
+        priceRegular: data.priceRegular,
+        discountPercent: data.discountPercent,
+        currency,
+        url,
+        isHistoricalLow: data.isHistoricalLow,
+        historicalLowPrice,
+        dealScore,
+      },
     })
     .run();
 }
@@ -3543,8 +3566,9 @@ function daysAgoDate(days: number): string {
  * Record a playtime data point for a game. Called during library-sync BEFORE
  * upsertUserGame overwrites the stored total, so the accumulating series is the
  * history the old code destroyed. Deduped on (gameId, userId, snapshotDate): a
- * second sync the same day is a no-op (first-write-wins), mirroring
- * insertPriceSnapshot's onConflictDoNothing.
+ * second sync the same day is a no-op (first-write-wins) via onConflictDoNothing.
+ * Price snapshots do not share this rule: insertPriceSnapshot upserts the day's
+ * live price fields.
  */
 export function insertPlaytimeSnapshot(data: {
   gameId: number;
@@ -5430,7 +5454,8 @@ export interface AutoAlertCandidate {
 
 /**
  * Get wishlisted, released games at ATL with deal score >= minScore
- * that don't have an explicit price alert and haven't opted out.
+ * that don't have an active price alert and haven't opted out.
+ * An inactive row (unwatch deactivates, it does not delete) does not exclude.
  */
 export function getAutoAlertCandidates(userId: string, minDealScore: number): AutoAlertCandidate[] {
   const db = getDb();
@@ -5501,7 +5526,7 @@ export function getAutoAlertCandidates(userId: string, minDealScore: number): Au
       AND (ps.deal_score >= ${minDealScore} OR ps.price_current = 0)
       AND NOT EXISTS (
         SELECT 1 FROM price_alerts pa
-        WHERE pa.game_id = g.id AND pa.user_id = ${userId}
+        WHERE pa.game_id = g.id AND pa.user_id = ${userId} AND pa.is_active = 1
       )
   `) as RawRow[];
 
