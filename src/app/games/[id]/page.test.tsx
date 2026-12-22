@@ -164,7 +164,7 @@ describe('purchase basis on the detail view', () => {
   it('E3: an automatic row with no median and no story still offers the toggle', async () => {
     await renderPage({ playtimeSource: 'auto' });
     expect(screen.getByRole('button', { name: /Automatic/ }).getAttribute('aria-pressed')).toBe('true');
-    expect((screen.getByRole('button', { name: /Story/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: /Story/ }) as HTMLButtonElement).disabled).toBe(false);
     expect((screen.getByRole('button', { name: /Reviews/ }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/no estimate, so value is scored neutral/)).toBeTruthy();
   });

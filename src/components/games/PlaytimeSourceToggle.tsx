@@ -17,7 +17,7 @@ interface PlaytimeSourceToggleProps {
    * hours, Story falling back to the reviewers' median), and the hint says so.
    */
   basis: PurchaseBasis;
-  /** Story hours, if known. The Story option is disabled when absent. */
+  /** Story hours, if known. When absent, Story is disabled only if it is already the stored choice. */
   hltbMain?: number;
   /** Reviewers' median hours, if sampled. The Reviews option is disabled when absent. */
   steamPlaytimeMedian?: number;
@@ -59,13 +59,16 @@ export function PlaytimeSourceToggle({
   const [saving, setSaving] = useState<PlaytimePreference | null>(null);
   const hltbAvailable = hltbMain != null;
   const steamAvailable = steamPlaytimeMedian != null;
+  // Without story hours, Story falls back to the reviewers' median. It stays
+  // available from the other choices so a switched game can always go back.
+  const storyBlocked = !hltbAvailable && preference === 'hltb';
 
   const select = async (next: PlaytimePreference) => {
     // Re-selecting the stored value still records it as a deliberate choice
     // when it was never chosen (an automatic default or a legacy row).
     if ((next === preference && chosenAt) || saving) return;
     if (next === 'steam_reviews' && !steamAvailable) return;
-    if (next === 'hltb' && !hltbAvailable) return;
+    if (next === 'hltb' && storyBlocked) return;
     setSaving(next);
     try {
       await fetch(`/api/games/${gameId}`, {
@@ -100,7 +103,7 @@ export function PlaytimeSourceToggle({
         </button>
         <button
           onClick={() => select('hltb')}
-          disabled={saving !== null || !hltbAvailable}
+          disabled={saving !== null || storyBlocked}
           aria-pressed={preference === 'hltb'}
           className={`${baseBtn} border-l border-input ${tone('hltb')}`}
           title={hltbAvailable ? 'Use main-story hours (HowLongToBeat, cached or entered)' : 'No story hours for this game'}

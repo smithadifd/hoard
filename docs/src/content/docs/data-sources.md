@@ -150,6 +150,6 @@ See [Discord alerts](/features/alerts/) for alert types, throttle behavior, and 
 
 **No ITAD key** — price sync throws on startup. No price data means no deal scores, no ATL tracking, and no price alerts. The backlog and library pages still work, but without deal indicators.
 
-**No story time** — a game on the **Automatic** basis (every game added since the purchase basis was introduced) uses the reviewers' median when one is usable, so it keeps the $/hour axis. An older game on the story basis falls back to the median when it has no story time, as before. With neither, the scoring engine returns 50 (neutral). Deal scores still compute from price-to-ATL and review percentage.
+**No story time** — a game on the **Automatic** basis (every game added since the purchase basis was introduced) uses the reviewers' median when one is usable, so it keeps the $/hour axis. An older game on the story basis falls back to the median when it has no story time, as before; **Settings → Scoring → Preview Automatic** shows what moving older games to Automatic would change. With neither, the scoring engine returns 50 (neutral). Deal scores still compute from price-to-ATL and review percentage.
 
 **No Discord webhook** — notifications are silently skipped. All price tracking, alerts configuration, and sync scheduling continue to work normally.

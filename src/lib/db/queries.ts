@@ -23,7 +23,22 @@ import {
   recommendationEvents,
 } from './schema';
 import type { EnrichedGame, GameFilters } from '@/types';
-import { calculateDealScore, getEffectivePlaytimeHours, resolveEffectivePlaytime, resolvePurchaseBasis } from '@/lib/scoring/engine';
+import {
+  AUTO_ALERT_MIN_DEAL_SCORE,
+  calculateDealScore,
+  getEffectivePlaytimeHours,
+  resolveEffectivePlaytime,
+  resolvePurchaseBasis,
+} from '@/lib/scoring/engine';
+import {
+  buildBasisRow,
+  compareBasisRows,
+  isBasisCandidate,
+  liveBasisScore,
+  rankBasisRow,
+  type BasisMembership,
+  type BasisPreview,
+} from '@/lib/scoring/basisPreview';
 import {
   applyCompletionTransition,
   canTransition,
@@ -176,9 +191,16 @@ let scoringConfigCache: {
 
 const SCORING_CACHE_TTL_MS = 60_000; // 1 minute
 
-export function getScoringConfig(): { weights: ScoringWeights; thresholds: ScoringThresholds } {
+/**
+ * The saved scoring weights and thresholds, cached for a minute. `fresh` skips
+ * the cached copy and replaces it, for a caller whose answer must match what is
+ * saved right now.
+ */
+export function getScoringConfig(
+  options: { fresh?: boolean } = {},
+): { weights: ScoringWeights; thresholds: ScoringThresholds } {
   const now = Date.now();
-  if (scoringConfigCache && (now - scoringConfigCache.loadedAt) < SCORING_CACHE_TTL_MS) {
+  if (!options.fresh && scoringConfigCache && (now - scoringConfigCache.loadedAt) < SCORING_CACHE_TTL_MS) {
     return scoringConfigCache;
   }
 
@@ -1875,8 +1897,11 @@ function applySnapshotToGame(
  * All snapshots sharing the latest `snapshot_date` are refreshed (each from its
  * own price) so the value is correct regardless of which same-day row a given
  * query picks for the badge vs. the sort.
+ *
+ * `userId` reads that user's membership. Without it, any membership of the game
+ * is used, which is the same row on a one-account install.
  */
-export function recomputeLatestSnapshotDealScore(gameId: number): boolean {
+export function recomputeLatestSnapshotDealScore(gameId: number, userId?: string): boolean {
   const db = getDb();
 
   // Most callers (every new membership among them) hit games with no price
@@ -1909,7 +1934,7 @@ export function recomputeLatestSnapshotDealScore(gameId: number): boolean {
       playtimeSource: userGames.playtimeSource,
     })
     .from(userGames)
-    .where(eq(userGames.gameId, gameId))
+    .where(and(eq(userGames.gameId, gameId), userId === undefined ? undefined : eq(userGames.userId, userId)))
     .get();
   const personalInterest = interestRow?.personalInterest ?? 3;
   // No membership row → null → the automatic basis, the same one a lookup's
@@ -3262,7 +3287,8 @@ export function updateGameSteamPlaytime(
  * score so the sort key tracks the badge — exactly as
  * {@link updateManualHltbData} does for a manual HLTB edit. The stamp is what
  * tells a deliberate choice from a legacy default; no insert, conflict update
- * or sync ever writes it.
+ * or sync ever writes it. The only other writer is
+ * {@link switchToAutomaticBasis}.
  */
 export function setPlaytimeSource(gameId: number, source: PlaytimePreference, userId: string): boolean {
   const db = getDb();
@@ -3275,8 +3301,181 @@ export function setPlaytimeSource(gameId: number, source: PlaytimePreference, us
   // No user_games row yet (e.g. a looked-up game) → nothing to set.
   if (result.changes === 0) return false;
 
-  recomputeLatestSnapshotDealScore(gameId);
+  recomputeLatestSnapshotDealScore(gameId, userId);
   return true;
+}
+
+// ============================================
+// Moving older games to the Automatic basis
+// ============================================
+
+/**
+ * One user's memberships with the inputs their score reads. The preview, the
+ * count and the confirm all read through here, so they see the same rows.
+ */
+function loadBasisMemberships(userId: string, gameIds?: number[]): BasisMembership[] {
+  return getDb()
+    .select({
+      gameId: games.id,
+      title: games.title,
+      isOwned: userGames.isOwned,
+      isWishlisted: userGames.isWishlisted,
+      wishlistRemovedAt: userGames.wishlistRemovedAt,
+      isWatchlisted: userGames.isWatchlisted,
+      isIgnored: userGames.isIgnored,
+      playtimeSource: userGames.playtimeSource,
+      playtimeSourceChosenAt: userGames.playtimeSourceChosenAt,
+      personalInterest: userGames.personalInterest,
+      reviewScore: games.reviewScore,
+      hltbMain: games.hltbMain,
+      hltbManual: games.hltbManual,
+      steamPlaytimeMedian: games.steamPlaytimeMedian,
+      steamPlaytimeSampleSize: games.steamPlaytimeSampleSize,
+      isReleased: games.isReleased,
+    })
+    .from(userGames)
+    .innerJoin(games, eq(games.id, userGames.gameId))
+    .where(
+      and(
+        eq(userGames.userId, userId),
+        gameIds === undefined ? undefined : inArray(userGames.gameId, gameIds),
+      ),
+    )
+    .all()
+    .map(({ wishlistRemovedAt, ...row }) => ({
+      ...row,
+      isOwned: row.isOwned ?? false,
+      isWishlisted: (row.isWishlisted ?? false) && wishlistRemovedAt === null,
+      isWatchlisted: row.isWatchlisted ?? false,
+      isIgnored: row.isIgnored ?? false,
+    }));
+}
+
+/** How many of this user's older games could move to Automatic. Read-only. */
+export function countAutomaticBasisCandidates(userId: string): number {
+  return loadBasisMemberships(userId).filter(isBasisCandidate).length;
+}
+
+/**
+ * What Automatic would change for each of this user's older games. Read-only:
+ * nothing here writes, and it reads the saved scoring settings, not the cached
+ * copy. One read of memberships and one of latest prices, whatever the count.
+ */
+export function getAutomaticBasisPreview(userId: string): BasisPreview {
+  const config = getScoringConfig({ fresh: true });
+  const now = new Date();
+  const memberships = loadBasisMemberships(userId);
+  const candidates = memberships.filter(isBasisCandidate);
+  const wishlist = memberships.filter((m) => m.isWishlisted);
+  const prices = getLatestPriceSnapshots([...new Set([...candidates, ...wishlist].map((m) => m.gameId))]);
+
+  const rankedScores = wishlist
+    .map((m) => liveBasisScore(m, prices.get(m.gameId) ?? null, config))
+    .filter((score) => score !== null)
+    .sort((a, b) => b - a);
+
+  return {
+    rows: candidates
+      .map((m) => rankBasisRow(buildBasisRow(m, prices.get(m.gameId) ?? null, config, now), rankedScores))
+      .sort(compareBasisRows),
+    rankedCount: rankedScores.length,
+  };
+}
+
+export type BasisSwitchResult =
+  | { ok: true; applied: number[]; alreadyApplied: number[] }
+  | { ok: false; rejected: number[] };
+
+/**
+ * Move the confirmed games of one user to Automatic, all or nothing.
+ *
+ * Each entry names a game and the token of the preview row the user saw. Inside
+ * one write transaction, every entry is recomputed from live data first: a
+ * missing or foreign game, one that is no longer a candidate, or a different
+ * token rejects the whole request with nothing written. A game this same
+ * confirm already moved is reported, not written again, so a repeat is safe.
+ *
+ * The stored deal score follows in the same transaction, and a failure there
+ * rolls everything back. Nothing is sent. When only the switch lifts a wishlist
+ * game at its low to the auto-alert score, its price is recorded as already
+ * known, so the next alert check does not announce an old price as a new low.
+ * lastAutoAlertAt stays as it was, because no alert was sent.
+ */
+export function switchToAutomaticBasis(
+  entries: Array<{ gameId: number; token: string }>,
+  userId: string,
+): BasisSwitchResult {
+  const db = getDb();
+  return db.transaction(
+    (): BasisSwitchResult => {
+      // Inside the transaction, so the recompute below scores on this same copy.
+      const config = getScoringConfig({ fresh: true });
+      const now = new Date();
+      const gameIds = entries.map((e) => e.gameId);
+      const memberships = new Map(loadBasisMemberships(userId, gameIds).map((m) => [m.gameId, m]));
+      const pricesBefore = getLatestPriceSnapshots(gameIds);
+
+      const toApply: BasisMembership[] = [];
+      const alreadyApplied: number[] = [];
+      const rejected: number[] = [];
+      for (const { gameId, token } of entries) {
+        const row = memberships.get(gameId);
+        const price = pricesBefore.get(gameId) ?? null;
+        if (!row) {
+          rejected.push(gameId);
+        } else if (row.playtimeSource === 'auto' && row.playtimeSourceChosenAt !== null) {
+          const asPreviewed = buildBasisRow(row, price, config, now, 'hltb');
+          if (asPreviewed.token === token) alreadyApplied.push(gameId);
+          else rejected.push(gameId);
+        } else if (isBasisCandidate(row) && buildBasisRow(row, price, config, now).token === token) {
+          toApply.push(row);
+        } else {
+          rejected.push(gameId);
+        }
+      }
+      if (rejected.length > 0) return { ok: false, rejected };
+
+      const chosenAt = now.toISOString();
+      for (const { gameId } of toApply) {
+        const result = db
+          .update(userGames)
+          .set({ playtimeSource: 'auto', playtimeSourceChosenAt: chosenAt })
+          .where(
+            and(
+              eq(userGames.userId, userId),
+              eq(userGames.gameId, gameId),
+              eq(userGames.playtimeSource, 'hltb'),
+              isNull(userGames.playtimeSourceChosenAt),
+            ),
+          )
+          .run();
+        if (result.changes !== 1) throw new Error(`Switching game ${gameId} changed ${result.changes} rows, expected 1`);
+        recomputeLatestSnapshotDealScore(gameId, userId);
+      }
+
+      const pricesAfter = getLatestPriceSnapshots(toApply.map((m) => m.gameId));
+      for (const { gameId, isWishlisted } of toApply) {
+        const before = pricesBefore.get(gameId);
+        const scoreAfter = pricesAfter.get(gameId)?.dealScore ?? null;
+        if (!before || !isWishlisted || before.priceCurrent <= 0 || !before.isHistoricalLow) continue;
+        const wasBelow = before.dealScore === null || before.dealScore < AUTO_ALERT_MIN_DEAL_SCORE;
+        if (!wasBelow || scoreAfter === null || scoreAfter < AUTO_ALERT_MIN_DEAL_SCORE) continue;
+        db.update(userGames)
+          .set({ lastAutoAlertPrice: before.priceCurrent })
+          .where(
+            and(
+              eq(userGames.userId, userId),
+              eq(userGames.gameId, gameId),
+              or(isNull(userGames.lastAutoAlertPrice), sql`${userGames.lastAutoAlertPrice} > ${before.priceCurrent}`),
+            ),
+          )
+          .run();
+      }
+
+      return { ok: true, applied: toApply.map((m) => m.gameId), alreadyApplied };
+    },
+    { behavior: 'immediate' },
+  );
 }
 
 // After this many consecutive failed backfill attempts, stop retrying so we
