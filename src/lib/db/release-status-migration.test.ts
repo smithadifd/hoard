@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -78,6 +78,40 @@ function releaseColumn(db: Database.Database): unknown {
 
 async function runner() {
   return import(/* @vite-ignore */ pathToFileURL(START).href);
+}
+
+// A competing starter in its own process: it takes the write lock, applies the
+// release-status repair and journals it, then commits only after a delay.
+const COMPETING_STARTER = `
+const Database = require('better-sqlite3');
+const [file, tag, delay] = process.argv.slice(1);
+const db = new Database(file);
+db.exec('BEGIN IMMEDIATE');
+db.exec('ALTER TABLE games ADD COLUMN is_released INTEGER');
+db.prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, 1)').run(tag);
+process.stdout.write('locked\\n');
+setTimeout(() => { db.exec('COMMIT'); db.close(); }, Number(delay));
+`;
+
+/** Resolves once the competitor holds the write lock; `exited` settles with its exit code. */
+function holdWriteLock(file: string, delayMs: number): Promise<{ exited: Promise<number | null> }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['-e', COMPETING_STARTER, file, TAG, String(delayMs)], {
+      cwd: ROOT,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    const exited = new Promise<number | null>((settle) => child.on('close', settle));
+    child.stdout.on('data', (chunk: Buffer) => {
+      output += chunk.toString();
+      if (output.includes('locked')) resolve({ exited });
+    });
+    child.stderr.on('data', (chunk: Buffer) => {
+      output += chunk.toString();
+    });
+    child.on('error', reject);
+    void exited.then((code) => reject(new Error(`competing starter exited ${code} before locking: ${output}`)));
+  });
 }
 
 afterEach(() => {
@@ -214,4 +248,27 @@ describe('journaled release status repair', () => {
     expect(releaseColumn(db)).toBeUndefined();
     expect(stampCount(db)).toBe(1);
   });
+
+  it('waits for a competing starter that holds the write lock, then sees its commit instead of racing it', async () => {
+    const file = fixture();
+    const db = previousDatabase(file);
+    db.exec("INSERT INTO games (steam_app_id, title) VALUES (1, 'Kept')");
+    db.pragma('journal_mode = WAL');
+    const { runMigrations } = await runner();
+    let competitor: { exited: Promise<number | null> } | undefined;
+    // BEGIN IMMEDIATE waits for the competitor's commit before the repair reads
+    // anything, so it finds the column and the journal row and does nothing. A
+    // deferred transaction would read the pre-commit snapshot, see no column,
+    // and fail with SQLITE_BUSY when it tries to add one.
+    await runMigrations({
+      dbPath: file,
+      afterAppliedTagsRead: async () => {
+        competitor = await holdWriteLock(file, 1000);
+      },
+    });
+    expect(await competitor!.exited).toBe(0);
+    expect(stampCount(db)).toBe(1);
+    expect(releaseColumn(db)).toMatchObject({ type: 'INTEGER', notnull: 0, dflt_value: null, hidden: 0 });
+    expect(db.prepare('SELECT title, is_released FROM games').all()).toEqual([{ title: 'Kept', is_released: null }]);
+  }, 20_000);
 });
