@@ -24,9 +24,13 @@ import { relinkItadId } from './itad-relink';
 
 export interface BackfillResult {
   gameId: number;
+  /** Everything the last request returned: `inserted + skipped + unusable`. */
   events: number;
   inserted: number;
+  /** Already stored for that store and day. */
   skipped: number;
+  /** Dropped by `mapHistoryToSnapshots`: no price, shop or date, or not in USD. */
+  unusable: number;
   syncLogId: number;
 }
 
@@ -71,7 +75,14 @@ export async function backfillPriceHistory(
 
     completeSyncLog(syncLogId, 'success', inserted, undefined, events.length, 0, getAndResetItadApiCalls());
 
-    return { gameId, events: events.length, inserted, skipped, syncLogId };
+    return {
+      gameId,
+      events: events.length,
+      inserted,
+      skipped,
+      unusable: events.length - rows.length,
+      syncLogId,
+    };
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown error';
     completeSyncLog(syncLogId, 'error', 0, message, undefined, undefined, getAndResetItadApiCalls());

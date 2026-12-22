@@ -75,6 +75,21 @@ describe('a stored ITAD id that returns nothing', () => {
     expect(storedLink(gameId)).toBe(CURRENT);
   });
 
+  it('gives all four counts of the second request once the id was replaced', async () => {
+    lookupBySteamAppId.mockResolvedValue(found(CURRENT));
+    const inPounds = event('2024-05-01', 12, 40);
+    inPounds.deal.price.currency = 'GBP';
+    const sameDayAgain = event('2024-04-01', 14, 30);
+    getPriceHistory.mockImplementation(async (id: string) =>
+      id === CURRENT ? [...HISTORY, sameDayAgain, inPounds] : [],
+    );
+
+    const result = await backfillPriceHistory(gameId);
+
+    expect(result).toMatchObject({ events: 4, inserted: 2, skipped: 1, unusable: 1 });
+    expect(storedPrices(gameId)).toBe(2);
+  });
+
   it.each([
     ['ITAD gives the same id', found(STORED)],
     ['ITAD does not know the game', null],

@@ -175,8 +175,37 @@ describe('backfillPriceHistory', () => {
       events: 1,
       inserted: 1,
       skipped: 0,
+      unusable: 0,
       syncLogId: 99,
     });
+  });
+
+  it('counts every event it could not use, so the counts add up to the events', async () => {
+    mockGetGameItadInfo.mockReturnValue({
+      id: 5,
+      steamAppId: 4242,
+      itadGameId: 'itad-uuid-123',
+      title: 'Made-up Game',
+    });
+    const usable = makeEvent('2023-04-15T14:00:00Z', 'Steam', 9.99, 24.99, 60);
+    const pounds = { amount: 8, amountInt: 800, currency: 'GBP' };
+    const events = [
+      usable,
+      makeEvent('2023-05-15T14:00:00Z', 'Steam', 9.99, 24.99, 60),
+      { ...usable, deal: { ...usable.deal, price: undefined } },
+      { ...usable, shop: undefined },
+      { ...usable, timestamp: undefined },
+      { ...usable, deal: { ...usable.deal, price: pounds } },
+    ] as unknown as ITADHistoryEntry[];
+    mockGetITADClient.mockReturnValue({
+      getPriceHistory: vi.fn().mockResolvedValue(events),
+    } as unknown as ReturnType<typeof getITADClient>);
+    mockBulkInsert.mockReturnValue({ inserted: 1, skipped: 1 });
+
+    const result = await backfillPriceHistory(5);
+
+    expect(mockBulkInsert.mock.calls[0][0]).toHaveLength(2);
+    expect(result).toMatchObject({ events: 6, inserted: 1, skipped: 1, unusable: 4 });
   });
 
   it('throws and logs an error when ITAD API key is missing', async () => {
