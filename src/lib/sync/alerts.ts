@@ -590,9 +590,10 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
   try {
     const config = getEffectiveConfig();
     const effectiveUserId = userId ?? getFirstUserId();
-    const activeAlerts = getActivePriceAlerts(effectiveUserId);
-    const discord = getDiscordClient();
     const now = new Date();
+    // Readers leave out any game whose latest price is stale at `now`.
+    const activeAlerts = getActivePriceAlerts(effectiveUserId, now);
+    const discord = getDiscordClient();
 
     // The still-at-ATL digest is a once-daily reminder, decoupled from the 12h price-check
     // cadence. On non-digest runs we still queue individual (new-ATL/threshold/free) alerts,
@@ -642,7 +643,7 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
     const autoAtlEnabled = getSetting('auto_atl_deal_alerts') !== 'false';
     if (autoAtlEnabled) {
       const minScore = 55;
-      const candidates = getAutoAlertCandidates(effectiveUserId, minScore);
+      const candidates = getAutoAlertCandidates(effectiveUserId, minScore, now);
       console.log(`[AlertCheck] ${candidates.length} auto ATL deal candidates`);
 
       const autoResult = evaluateAutoAlertCandidates(

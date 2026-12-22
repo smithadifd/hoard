@@ -4,6 +4,7 @@ import type { EnrichedGame } from '@/types';
 import { getEffectivePlaytimeSource } from '@/lib/scoring/engine';
 import { DealIndicator } from '@/components/prices/DealIndicator';
 import { ValueReceivedIndicator } from '@/components/prices/ValueReceivedIndicator';
+import { StalePriceLabel } from '@/components/prices/StalePriceLabel';
 import { gameDetailHref, type GameDetailOrigin } from '@/lib/utils/backNav';
 import { GameImage } from './GameImage';
 
@@ -186,6 +187,7 @@ export function GameCard({ game, from }: GameCardProps) {
                   ${game.currentPrice.toFixed(2)}
                 </span>
               )}
+              <StalePriceLabel stale={game.priceIsStale} ageHours={game.priceAgeHours} />
             </div>
 
             {/* $/hour */}
