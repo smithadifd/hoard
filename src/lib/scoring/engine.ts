@@ -29,6 +29,13 @@ import { formatRecurrenceLine } from './recurrenceText';
 
 export type { PlaytimeSource, PlaytimePreference };
 
+/**
+ * The stored deal score at which a wishlisted game at its low becomes an auto
+ * alert candidate. Shared by the alert check and by the switch to Automatic,
+ * which holds a price back when only the switch lifted a score to this level.
+ */
+export const AUTO_ALERT_MIN_DEAL_SCORE = 55;
+
 interface ScoringInput {
   currentPrice: number;
   regularPrice: number;

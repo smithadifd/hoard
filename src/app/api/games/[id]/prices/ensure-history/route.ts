@@ -34,6 +34,9 @@ const inFlight = new Set<number>();
  * than the retry cooldown), and stamps the backfill marker on success. Safe to fire
  * on every page open — a game whose history reaches launch (or whose stamp is still
  * cooling down / gave up) returns a cheap no-op with no provider call.
+ *
+ * Every success reply carries `itadLinked` and `missCount` as they stand after this
+ * call, so the page can say why a game has no history.
  */
 export async function POST(
   request: Request,
@@ -63,11 +66,19 @@ export async function POST(
       PRICE_HISTORY_GIVE_UP_MISSES,
     );
     if (disposition !== 'due') {
-      return apiSuccess({ status: disposition });
+      return apiSuccess({
+        status: disposition,
+        itadLinked: Boolean(game.itadGameId),
+        missCount: game.priceHistoryMissCount,
+      });
     }
 
     if (inFlight.has(gameId)) {
-      return apiSuccess({ status: 'in-progress' });
+      return apiSuccess({
+        status: 'in-progress',
+        itadLinked: Boolean(game.itadGameId),
+        missCount: game.priceHistoryMissCount,
+      });
     }
     inFlight.add(gameId);
 
@@ -83,13 +94,23 @@ export async function POST(
           // No ITAD match — count the miss and let it retry on a later open (ITAD may
           // link the game in future). Do NOT stamp backfilledAt: that's success-only.
           incrementPriceHistoryMissCount(gameId);
-          return apiSuccess({ status: 'no-itad-link' });
+          return apiSuccess({
+            status: 'no-itad-link',
+            itadLinked: false,
+            missCount: game.priceHistoryMissCount + 1,
+          });
         }
       }
 
       const result = await backfillPriceHistory(gameId, { since: FULL_HISTORY_SINCE });
       markPriceHistoryBackfilled(gameId);
-      return apiSuccess({ status: 'backfilled', inserted: result.inserted, events: result.events });
+      return apiSuccess({
+        status: 'backfilled',
+        inserted: result.inserted,
+        events: result.events,
+        itadLinked: true,
+        missCount: 0, // the stamp above resets it
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       console.error('[POST /api/games/:id/prices/ensure-history]', message);
