@@ -13,6 +13,8 @@ import {
 } from 'recharts';
 import { Download, TrendingDown } from 'lucide-react';
 import { useApiMutation } from '@/hooks/useApiMutation';
+import { PriceHistoryEmpty } from './PriceHistoryEmpty';
+import { usePriceHistory } from './PriceHistoryProvider';
 
 interface PriceSnapshot {
   snapshotDate: string;
@@ -26,6 +28,15 @@ interface PriceSnapshot {
 interface PriceHistoryChartProps {
   gameId: number;
 }
+
+/** The last finished price read, and which reload it answered. */
+interface PriceRead {
+  reloadKey: number;
+  rows: PriceSnapshot[];
+  failed: boolean;
+}
+
+const NO_ROWS: PriceSnapshot[] = [];
 
 const RANGES = [
   { label: '30d', days: 30 },
@@ -253,26 +264,23 @@ function BackfillControl({
 }
 
 export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
-  const [data, setData] = useState<PriceSnapshot[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const { reloadKey, reloadChart } = usePriceHistory();
+  const [read, setRead] = useState<PriceRead | null>(null);
+  const data = read?.rows ?? NO_ROWS;
   // `userSelectedRange === null` means "follow auto-default" (widest range that fits the data).
   const [userSelectedRange, setUserSelectedRange] = useState<number | null>(null);
-  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     fetch(`/api/games/${gameId}/prices?limit=5000`)
-      .then(res => res.json())
-      .then(json => {
-        if (cancelled) return;
-        setData((json.data ?? []).reverse());
+      .then(async res => {
+        if (!res.ok) throw new Error(`Price read failed: ${res.status}`);
+        const json = (await res.json()) as { data: PriceSnapshot[] };
+        const rows = [...json.data].reverse();
+        if (!cancelled) setRead({ reloadKey, rows, failed: false });
       })
       .catch(() => {
-        if (!cancelled) setError('Failed to load price history');
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setRead({ reloadKey, rows: [], failed: true });
       });
     return () => { cancelled = true; };
   }, [gameId, reloadKey]);
@@ -317,12 +325,17 @@ export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
     setUserSelectedRange(days);
   }, []);
 
-  const handleBackfillComplete = useCallback(() => {
-    setReloadKey(k => k + 1);
-  }, []);
+  if (!read) return <ChartSkeleton />;
+  if (read.failed) return <p className="text-sm text-muted-foreground">Failed to load price history</p>;
 
-  if (loading) return <ChartSkeleton />;
-  if (error) return <p className="text-sm text-muted-foreground">{error}</p>;
+  if (data.length === 0) {
+    return (
+      <div className="flex flex-col items-center justify-center gap-3 py-8 text-center text-muted-foreground">
+        <TrendingDown className="h-8 w-8 opacity-50" />
+        <PriceHistoryEmpty host="chart" reloading={read.reloadKey !== reloadKey} />
+      </div>
+    );
+  }
 
   if (!hasData && data.length < 2) {
     return (
@@ -334,7 +347,7 @@ export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
             Pull in ITAD&apos;s historical prices to see trends right away:
           </p>
         </div>
-        <BackfillControl gameId={gameId} onComplete={handleBackfillComplete} />
+        <BackfillControl gameId={gameId} onComplete={reloadChart} />
       </div>
     );
   }
@@ -378,7 +391,7 @@ export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
         </div>
         <BackfillControl
           gameId={gameId}
-          onComplete={handleBackfillComplete}
+          onComplete={reloadChart}
           hasExistingData
         />
       </div>
