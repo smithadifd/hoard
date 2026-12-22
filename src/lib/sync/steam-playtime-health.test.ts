@@ -27,7 +27,7 @@ vi.mock('../steam/client', () => ({
 vi.mock('@/lib/auth-helpers', () => ({ requireUserIdFromRequest: vi.fn() }));
 
 import { requireUserIdFromRequest } from '../auth-helpers';
-import { countGames, getSetting, setSetting, updateGameSteamPlaytime, recordSteamPlaytimeFailure, createSyncLog, completeSyncLog } from '../db/queries';
+import { countGames, getGamesForSteamPlaytimeSync, getSetting, setSetting, updateGameSteamPlaytime, recordSteamPlaytimeFailure, createSyncLog, completeSyncLog } from '../db/queries';
 import * as queries from '../db/queries';
 import { registerTask, runTaskNow } from '../scheduler';
 import { skipWhileDraining } from '../scheduler/skip-while-draining';
@@ -105,6 +105,30 @@ describe('Steam reviewer-hour coverage', () => {
     game(2, { hltbMain: 10 }, { isOwned: true, playtimeMinutes: 30 });
     expect(countGames({ view: 'library', playtimeStatus: 'backlog' }, 'alice')).toBe(1);
     expect(getSteamPlaytimeHealth('alice').collections[2].eligible).toBe(1);
+  });
+
+  it('counts queued catch-up games as due and warns on an overdue run without bypassing readable-sample backoff', () => {
+    const parked = { steamPlaytimeMissCount: 3 };
+    const wish = game(1, parked);
+    const owned = game(2, parked, { isWishlisted: false, isOwned: true });
+    const sparse = game(3, parked);
+    game(4, { ...parked, isReleased: false }, { isOwned: true });
+    game(5, parked, { wishlistRemovedAt: NOW.toISOString() });
+    game(6, parked, { userId: 'bob' });
+    db.update(schema.games).set({ steamPlaytimeUpdatedAt: new Date(NOW.getTime() - 5 * DAY).toISOString() }).run();
+    vi.setSystemTime(new Date(NOW.getTime() - 5 * DAY));
+    updateGameSteamPlaytime(sparse, null);
+    vi.setSystemTime(NOW);
+    setSetting(PLAYTIME_SCHEDULE_KEY, JSON.stringify({
+      expectedAt: new Date(NOW.getTime() - DAY).toISOString(), missedAt: null,
+    }));
+
+    expect(getGamesForSteamPlaytimeSync(NOW).filter((g) => g.id === wish || g.id === owned).map((g) => g.reason))
+      .toEqual(['catch_up', 'catch_up']);
+    const health = getSteamPlaytimeHealth('alice', NOW);
+    expect(health.collections[0]).toMatchObject({ eligible: 2, pending: 2, due: 1 });
+    expect(health.collections[1]).toMatchObject({ eligible: 1, pending: 1, due: 1 });
+    expect(health).toMatchObject({ state: 'stale', warning: { affected: 1 } });
   });
 
   it('keeps unknown history unknown, small titles quiet, and idle queues quiet', async () => {

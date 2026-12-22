@@ -178,6 +178,26 @@ describe('catch-up for misses counted before unreadable responses stopped counti
     expect(batch.map((g) => g.title)).toContain('New');
   });
 
+  it('reserves catch-up capacity for owned games only while regular owned work leaves reserved slots unfilled', () => {
+    for (let i = 0; i < 10; i++) parkedBeforeTheFix(`Wish catch-up ${i}`);
+    const owned = parkedBeforeTheFix('Owned catch-up', 3, { isOwned: true });
+
+    const batch = getGamesForSteamPlaytimeSync(NOW);
+    expect(batch.map((g) => g.id)).toContain(owned);
+    expect(batch.filter((g) => g.reason === 'catch_up')).toHaveLength(STEAM_PLAYTIME_CATCH_UP_PER_RUN);
+    expect(batch.filter((g) => g.title.startsWith('Wish catch-up')).map((g) => g.title))
+      .toEqual(Array.from({ length: 9 }, (_, i) => `Wish catch-up ${i}`));
+
+    for (let i = 0; i < STEAM_PLAYTIME_OWNED_SLOTS - 1; i++) game(`Owned regular ${i}`, {}, { isOwned: true });
+    expect(getGamesForSteamPlaytimeSync(NOW).map((g) => g.id)).toContain(owned);
+
+    game('Owned regular last', {}, { isOwned: true });
+    const filled = getGamesForSteamPlaytimeSync(NOW);
+    expect(filled.filter((g) => g.title.startsWith('Wish catch-up'))).toHaveLength(10);
+    expect(filled.filter((g) => g.title.startsWith('Owned regular'))).toHaveLength(STEAM_PLAYTIME_OWNED_SLOTS);
+    expect(filled.map((g) => g.id)).not.toContain(owned);
+  });
+
   it('applies to owned games too, and to cached medians held back by old misses', () => {
     parkedBeforeTheFix('Owned parked', 3, { isOwned: true });
     const cached = parkedBeforeTheFix('Cached', 3);
@@ -261,5 +281,32 @@ describe('failures keep good data, and a later run rescores', () => {
     setSetting(`steam_playtime_observation:${legacy}`, JSON.stringify({ attemptedAt: readAt, sampledAt: null, outcome: 'small', failurePending: false }));
     recordSteamPlaytimeFailure(legacy);
     expect(readPlaytimeObservation(getSetting(`steam_playtime_observation:${legacy}`))?.readAt).toBe(readAt);
+  });
+
+  it('derives legacy readAt from readable outcomes, but never from a failed attempt', () => {
+    const attemptedAt = new Date(NOW.getTime() - 5 * DAY).toISOString();
+    const ids = new Map<string, number>();
+    for (const outcome of ['sample', 'small', 'failure'] as const) {
+      const id = parkedBeforeTheFix(`Legacy ${outcome}`);
+      ids.set(outcome, id);
+      setSetting(`steam_playtime_observation:${id}`, JSON.stringify({
+        attemptedAt, sampledAt: outcome === 'sample' ? attemptedAt : null,
+        outcome, failurePending: outcome === 'failure',
+      }));
+
+      recordSteamPlaytimeFailure(id);
+      expect(readPlaytimeObservation(getSetting(`steam_playtime_observation:${id}`))?.readAt)
+        .toBe(outcome === 'failure' ? null : attemptedAt);
+
+      // A second outage must retain the original readable date, not replace it
+      // with the more recent failed attempt.
+      vi.setSystemTime(new Date(NOW.getTime() + DAY));
+      recordSteamPlaytimeFailure(id);
+      expect(readPlaytimeObservation(getSetting(`steam_playtime_observation:${id}`))?.readAt)
+        .toBe(outcome === 'failure' ? null : attemptedAt);
+      vi.setSystemTime(NOW);
+    }
+
+    expect(getGamesForSteamPlaytimeSync(NOW).map((g) => g.id)).toEqual([ids.get('failure')]);
   });
 });

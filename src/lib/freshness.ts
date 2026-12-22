@@ -218,13 +218,13 @@ export function planSteamPlaytimeBatch<T extends SteamPlaytimeCandidate>(
 
   let catchUps = 0;
   const taken = new Set<number>();
-  const take = (queue: Array<T & { reason: SteamPlaytimeDueReason }>, limit: number) => {
+  const take = (queue: Array<T & { reason: SteamPlaytimeDueReason }>, limit: number, catchUpBudget = catchUpLimit) => {
     const picked: Array<T & { reason: SteamPlaytimeDueReason }> = [];
     for (const item of queue) {
       if (picked.length >= limit) break;
       if (taken.has(item.id)) continue;
       if (item.reason === 'catch_up') {
-        if (catchUps >= catchUpLimit) continue;
+        if (catchUps >= catchUpBudget) continue;
         catchUps++;
       }
       taken.add(item.id);
@@ -236,7 +236,8 @@ export function planSteamPlaytimeBatch<T extends SteamPlaytimeCandidate>(
   const ownedRegular = owned.filter((item) => item.reason !== 'catch_up').length;
   const ownedCatchUp = owned.length - ownedRegular;
   const reserve = Math.min(ownedSlots, ownedRegular + Math.min(ownedCatchUp, catchUpLimit));
-  const wishlistPicked = take(wishlist, batchSize - reserve);
+  const ownedCatchUpReserve = Math.min(ownedCatchUp, catchUpLimit, Math.max(0, reserve - ownedRegular));
+  const wishlistPicked = take(wishlist, batchSize - reserve, catchUpLimit - ownedCatchUpReserve);
   const ownedPicked = take(owned, batchSize - wishlistPicked.length);
   const wishlistRest = take(wishlist, batchSize - wishlistPicked.length - ownedPicked.length);
   return interleave([...wishlistPicked, ...wishlistRest], ownedPicked);
