@@ -21,6 +21,7 @@ import {
   getRecentAtlEvents,
   latestSnapshotIdSql,
   noEarlierRowAtOrUnderSql,
+  previousSnapshotIdSql,
 } from './queries';
 
 beforeEach(() => {
@@ -347,6 +348,32 @@ describe('the per-game reads return the same rows as the per-price-row form', ()
     expect(early.has(upcoming)).toBe(false);
 
     expect(getPriceRecurrenceInputs([], DAY).size).toBe(0);
+  });
+});
+
+describe('the shared latest-price order', () => {
+  /*
+   * The reads of the latest row cannot show this rule at work: they walk the
+   * (game_id, snapshot_date) index backwards, which already visits the highest id
+   * first. The same-day baseline fixes the date, so SQLite walks the index forwards
+   * and visits the lowest id first; only the last sort key makes the highest id win.
+   */
+  it('the highest id wins when date, observation and price all tie', () => {
+    // Both store orders, so an index on the store cannot give the right row by luck.
+    for (const [i, stores] of [['steam', 'humble', 'gog'], ['gog', 'humble', 'steam']].entries()) {
+      const gameId = seedGame(testDb, { steamAppId: 1 + i, title: stores.join() });
+      const ids = stores.map((store) =>
+        seedPriceSnapshot(testDb, gameId, {
+          store,
+          priceCurrent: 5,
+          historicalLowPrice: 5,
+          snapshotDate: '2026-12-20',
+          observedAt: '2026-12-20T08:00:00.000Z',
+        }),
+      );
+      const pick = previousSnapshotIdSql(sql`${gameId}`, sql`${'2026-12-20'}`, sql`${'2026-12-20T18:00:00.000Z'}`);
+      expect(testDb.all(sql`SELECT ${pick} AS id`)).toEqual([{ id: Math.max(...ids) }]);
+    }
   });
 });
 
