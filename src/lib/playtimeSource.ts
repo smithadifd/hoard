@@ -15,7 +15,8 @@ export type PlaytimeSource = 'hltb' | 'steam_reviews';
  *   membership, or by an explicit "Automatic" selection.
  * - `hltb`: story hours first. Either the legacy default every row had before
  *   `auto` existed, or a deliberate story choice; the two cannot be told apart
- *   for old rows, so both keep exactly their old result.
+ *   for old rows, so both keep exactly their old result until the user moves
+ *   them, per game or through the Settings preview (switchToAutomaticBasis).
  * - `steam_reviews`: the reviewer median first, as an explicit choice.
  */
 export type PlaytimePreference = 'auto' | 'hltb' | 'steam_reviews';

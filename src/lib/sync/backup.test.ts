@@ -47,6 +47,33 @@ describe('cleanupOldBackups', () => {
     expect(remaining).toEqual(['hoard_recent.db.wal', 'notes.txt']);
   });
 
+  it('deletes the sidecars of a deleted backup and keeps the sidecars of a kept one', () => {
+    writeBackup('hoard_old.db', 30); // older than 7 days → delete
+    writeBackup('hoard_old.db-wal', 0); // its sidecars go with it, whatever their age
+    writeBackup('hoard_old.db-shm', 0);
+    writeBackup('hoard_kept.db', 1); // within window → keep
+    writeBackup('hoard_kept.db-wal', 30); // sidecars of a kept backup stay, even old ones
+    writeBackup('hoard_kept.db-shm', 30);
+
+    const cleaned = cleanupOldBackups(dir, 7);
+
+    expect(cleaned).toBe(1);
+    expect(readdirSync(dir).sort()).toEqual(['hoard_kept.db', 'hoard_kept.db-shm', 'hoard_kept.db-wal']);
+  });
+
+  it('deletes old orphan sidecars and keeps young ones, without counting them', () => {
+    writeBackup('hoard_gone.db-wal', 30); // database gone, older than cutoff → delete
+    writeBackup('hoard_gone.db-shm', 30);
+    writeBackup('hoard_fresh.db-wal', 1); // database gone, within window → keep
+    writeBackup('hoard_fresh.db-shm', 1);
+    writeBackup('other.db-wal', 30); // not in the hoard_ backup set → keep
+
+    const cleaned = cleanupOldBackups(dir, 7);
+
+    expect(cleaned).toBe(0);
+    expect(readdirSync(dir).sort()).toEqual(['hoard_fresh.db-shm', 'hoard_fresh.db-wal', 'other.db-wal']);
+  });
+
   it('is a no-op when retentionDays <= 0 (retention disabled)', () => {
     writeBackup('hoard_ancient.db', 365);
     expect(cleanupOldBackups(dir, 0)).toBe(0);

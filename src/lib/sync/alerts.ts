@@ -15,7 +15,7 @@
 
 import { getEffectiveConfig } from '../config';
 import { getDiscordClient } from '../discord/client';
-import { purchaseBasisLabel, resolvePurchaseBasis } from '../scoring/engine';
+import { AUTO_ALERT_MIN_DEAL_SCORE, purchaseBasisLabel, resolvePurchaseBasis } from '../scoring/engine';
 import { assessHistoryReach, isHistoryShort } from './history-reach';
 import { milestones } from '../onboarding/milestones';
 import { emitNotification, type DispatchResult } from '../notifications/dispatch';
@@ -674,8 +674,7 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
     let autoThrottled = 0;
     const autoAtlEnabled = getSetting('auto_atl_deal_alerts') !== 'false';
     if (autoAtlEnabled) {
-      const minScore = 55;
-      const candidates = withRecurrence(getAutoAlertCandidates(effectiveUserId, minScore, now));
+      const candidates = withRecurrence(getAutoAlertCandidates(effectiveUserId, AUTO_ALERT_MIN_DEAL_SCORE, now));
       console.log(`[AlertCheck] ${candidates.length} auto ATL deal candidates`);
 
       const autoResult = evaluateAutoAlertCandidates(

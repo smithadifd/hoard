@@ -32,6 +32,10 @@ The Synology NAS runs Docker Compose v1 — the script already uses the hyphenat
 
 If you need to override the remote, path, or compose file, create a `.deploy.env` file in the project root. The script sources it if present.
 
+### Older games keep their estimates
+
+Upgrading never switches a game's playtime basis. Games added before the Automatic basis existed stay on story hours first, with the same scores. To see what Automatic would change and switch the ones you choose, open **Settings → Scoring → Preview Automatic**. See [Moving older games to Automatic](/architecture/scoring-engine/#moving-older-games-to-automatic).
+
 ## Schema migration
 
 Drizzle's schema is defined in `src/lib/db/schema.ts`. Committed migrations in `drizzle/` are applied automatically on container startup and tracked in `__drizzle_migrations`.

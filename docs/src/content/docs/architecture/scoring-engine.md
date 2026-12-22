@@ -78,6 +78,16 @@ Every game added to a library or wishlist from now on starts on Automatic. Games
 
 The label always names the source: "~50h reviewers' median playtime (from 120 reviews)", "20h main story (HowLongToBeat, cached)" or "(entered by you)", or "No playtime estimate". It is prefixed "Automatic" for the automatic default and "Your choice" for an explicit selection.
 
+#### Moving older games to Automatic
+
+**Settings → Scoring → Preview Automatic** lists the games that still use the old default and shows what Automatic would change for each: source, hours, estimated price per hour, score and wishlist position. Opening it, selecting and cancelling change nothing. Only the games you select and confirm are switched, up to 500 at a time.
+
+- **Which games are listed.** Games on Story with no recorded choice that are owned, on your wishlist or watched, and not ignored. Hoard did not record choices at first, so an old default and an old deliberate story choice look the same here. Leave out any game where story hours were your choice. A game whose basis you have picked since is never listed.
+- **If something changed since you looked.** Each confirm is checked against live data. If the hours, sources, scores or price shown for any selected game differ, nothing in that request is switched and the list reloads for you to review again.
+- **What follows a switch.** The stored score is refreshed at once and the game is labelled "Automatic, your choice". Story hours, older price history and Value Received stay as they were. Deal Outcomes' predicted $/hr follows the new basis.
+- **A game with no usable median** can be switched too. It keeps using story hours, if it has any, until a median arrives. A median from too few reviews is not used, so a game relying on one loses its estimate; the preview says so.
+- **Going back.** Pick Story in the game page's **$/hour basis** control. It works even for a game with no story hours, which then falls back to the reviewers' median. There is no bulk undo.
+
 Reviewer time never stands in for story progress. Up Next's "finish soon" bucket, its remaining-hours reason, the shelf's short-game count and the length filters read story hours only.
 
 Unknown or zero hours leave the value score at 50. That gap is not filled with a guess. Separately, a priced game you have not bought shows how long you would need to play for the **current offer** to meet your configured $/hr target for its review tier:

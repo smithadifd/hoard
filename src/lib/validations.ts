@@ -144,6 +144,25 @@ export const bulkConfirmPricePaidSchema = z.object({
     .max(200),
 });
 
+/** Most games one switch to Automatic may name. Bounds the synchronous transaction. */
+export const BASIS_SWITCH_MAX_ENTRIES = 500;
+
+// Switch confirmed older games to the Automatic purchase basis. All or nothing,
+// so a client must not split a larger selection into several requests. Strict:
+// an unknown key (a userId, say) is an error, not something to ignore.
+export const basisSwitchSchema = z.strictObject({
+  entries: z
+    .array(
+      z.strictObject({
+        gameId: z.number().int().min(1),
+        token: z.string().regex(/^[0-9a-f]{64}$/, 'Must be a preview token'),
+      }),
+    )
+    .min(1)
+    .max(BASIS_SWITCH_MAX_ENTRIES)
+    .refine((entries) => new Set(entries.map((e) => e.gameId)).size === entries.length, 'Each game may appear once'),
+});
+
 // ============================================
 // Alerts
 // ============================================

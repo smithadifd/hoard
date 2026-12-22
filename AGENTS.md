@@ -240,8 +240,10 @@ Deploys stay from `main` by `scripts/deploy.sh`, unchanged: a release or tag dep
   payloads) comes from `resolvePurchaseBasis` in `src/lib/scoring/engine.ts`; never read `hltbMain`
   or `steamPlaytimeMedian` directly for it. A new `user_games` insert sets
   `playtimeSource: NEW_MEMBERSHIP_PLAYTIME_PREFERENCE` in its VALUES and never in its conflict
-  `set` (`src/lib/db/purchase-basis.test.ts` enforces this). Story-progress meanings (finish soon,
-  remaining hours, short-game counts) read `storyHours` only.
+  `set` (`src/lib/db/purchase-basis.test.ts` enforces this). Older `hltb` rows move to Automatic in
+  bulk only through `switchToAutomaticBasis`, for games the user confirmed; never from a migration,
+  sync or boot step. Story-progress meanings (finish soon, remaining hours, short-game counts) read
+  `storyHours` only.
 
 ## Environment
 
