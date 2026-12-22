@@ -1365,7 +1365,9 @@ function buildGameFilterConditions(filters: GameFilters, userId: string): SQL[] 
     )`);
   }
 
-  if (filters.playtimeStatus === 'backlog' || filters.playtimeStatus === 'play-again') {
+  // Done (is_ignored) games leave the play lists: always under backlog/play-again, and
+  // under any playtime filter when the caller asks (the backlog page sets hideDone).
+  if (filters.hideDone === true || filters.playtimeStatus === 'backlog' || filters.playtimeStatus === 'play-again') {
     conditions.push(sql`(${userGames.isIgnored} IS NULL OR ${userGames.isIgnored} = 0)`);
   }
 
@@ -5181,6 +5183,8 @@ export function getGamesForTriage(view: 'library' | 'wishlist' | 'missing-hltb' 
 
   // 'value' = owned + actually played + not yet rated — the opt-in backfill pool
   // for "was it worth it?". Settled (rated) games are intentionally excluded.
+  // Done (is_ignored) games stay in the value view so a finished game can still be
+  // rated; every other view leaves them out.
   const viewFilter = view === 'library'
     ? sql`AND ug.is_owned = 1`
     : view === 'wishlist'
@@ -5218,7 +5222,7 @@ export function getGamesForTriage(view: 'library' | 'wishlist' | 'missing-hltb' 
     FROM user_games ug
     INNER JOIN games g ON ug.game_id = g.id
     WHERE ug.user_id = ${userId}
-      AND (ug.is_ignored IS NULL OR ug.is_ignored = 0)
+      ${view === 'value' ? sql`` : sql`AND (ug.is_ignored IS NULL OR ug.is_ignored = 0)`}
       ${viewFilter}
     ORDER BY
       CASE WHEN ${view === 'value' ? sql`ug.enjoyment_rated_at` : sql`ug.interest_rated_at`} IS NULL THEN 0 ELSE 1 END,

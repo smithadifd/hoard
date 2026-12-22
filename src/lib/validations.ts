@@ -72,6 +72,7 @@ export const gameFiltersSchema = z.object({
   earlyAccess: booleanString.optional(),
   minInterest: z.coerce.number().int().min(1).max(5).optional(),
   rated: booleanString.optional(),
+  hideDone: booleanString.optional(),
   valueReceivedTier: z.enum(['unrealized', 'approaching', 'realized', 'exceeded']).optional(),
   genres: z
     .string()
