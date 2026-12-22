@@ -12,7 +12,7 @@ vi.mock('@/lib/db/index', async () => ({
 vi.mock('@/lib/auth-helpers', () => ({ requireUserIdFromRequest: async () => 'default' }));
 vi.mock('@/lib/onboarding/milestones', () => ({ milestones: {} }));
 const { steam, hltb } = vi.hoisted(() => ({
-  steam: { getAppDetails: vi.fn(), getReviewSummary: vi.fn(), getReviewPlaytimes: vi.fn() },
+  steam: { getAppDetails: vi.fn(), getReviewSummary: vi.fn(), readReviewPlaytimes: vi.fn() },
   hltb: vi.fn(),
 }));
 vi.mock('@/lib/steam/client', () => ({ getSteamClient: () => steam }));
@@ -40,7 +40,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   steam.getAppDetails.mockResolvedValue(null);
   steam.getReviewSummary.mockResolvedValue(null);
-  steam.getReviewPlaytimes.mockResolvedValue(Array.from({ length: 40 }, () => 300));
+  steam.readReviewPlaytimes.mockResolvedValue({ status: 'complete', playtimes: Array.from({ length: 40 }, () => 300) });
   hltb.mockResolvedValue({ id: '99', similarity: 1, gameplayMain: 100, gameplayMainExtra: 200, gameplayCompletionist: 300 });
   vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Unexpected outbound request'); }));
 });

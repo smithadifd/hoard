@@ -13,8 +13,15 @@ vi.mock('node-cron', () => ({ default: {
   }),
 } }));
 vi.mock('../discord/client', () => ({ getDiscordClient: () => ({ sendOperationalAlert: vi.fn().mockResolvedValue(false) }) }));
+// The fixtures speak in sampled playtimes (or null for an unreadable response);
+// the client reports them as a complete read or an unavailable one.
 vi.mock('../steam/client', () => ({
-  getSteamClient: () => ({ getReviewPlaytimes: fetchPlaytimes }),
+  getSteamClient: () => ({
+    readReviewPlaytimes: async () => {
+      const playtimes = await fetchPlaytimes();
+      return playtimes === null ? { status: 'unavailable' } : { status: 'complete', playtimes };
+    },
+  }),
   getAndResetSteamApiCalls: () => 0,
 }));
 vi.mock('@/lib/auth-helpers', () => ({ requireUserIdFromRequest: vi.fn() }));
