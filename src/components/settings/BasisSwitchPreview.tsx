@@ -276,9 +276,12 @@ export function BasisSwitchPreview({ initialPreview }: { initialPreview: BasisPr
   useEffect(() => {
     if (reviewing) panelHeadingRef.current?.focus();
   }, [reviewing]);
+  // The empty screen is a separate tree, so a refresh that empties the list
+  // mounts the notice again and would drop its focus.
+  const isEmpty = !preview?.rows.length;
   useEffect(() => {
     if (notice) noticeRef.current?.focus();
-  }, [notice]);
+  }, [notice, isEmpty]);
   useEffect(() => {
     // Not on the first render: a page that opens with an error keeps focus at the top.
     if (loadFailed && hadPreviewRef.current) loadErrorRef.current?.focus();

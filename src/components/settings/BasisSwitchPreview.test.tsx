@@ -282,4 +282,18 @@ describe('confirming', () => {
     expect(text).toContain('Some games are no longer listed. They may already have been switched.');
     expect(document.body.textContent).not.toContain('Nothing was switched');
   });
+
+  it('a stale alert keeps focus when the fresh list is empty', async () => {
+    open(rows(1));
+    // The refresh answers later, after the alert is on screen with focus.
+    let reply: (response: Response) => void = () => {};
+    fetchMock
+      .mockResolvedValueOnce(json({ data: { rejected: [1] }, error: STALE }, 409))
+      .mockReturnValueOnce(new Promise<Response>((resolve) => { reply = resolve; }));
+    await selectAndSwitch(1);
+    expect(document.activeElement).toBe(screen.getByRole('alert'));
+    await settle(() => reply(freshPreview([])));
+    expect(screen.getByText(/^No older games to update/)).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole('alert'));
+  });
 });
