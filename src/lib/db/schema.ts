@@ -95,7 +95,9 @@ export const userGames = sqliteTable('user_games', {
   wishlistedAt: text('wishlisted_at'),
   autoAlertDisabled: integer('auto_alert_disabled', { mode: 'boolean' }).default(false), // Opt out of auto ATL deal alerts
   lastAutoAlertAt: text('last_auto_alert_at'), // Throttle tracking for auto ATL deal alerts
-  lastAutoAlertPrice: real('last_auto_alert_price'), // Price announced with the last individual auto alert
+  // Price of the last individual auto alert: announced, or already known when the
+  // basis was switched (switchToAutomaticBasis holds it so a raised score is not news).
+  lastAutoAlertPrice: real('last_auto_alert_price'),
   // Playtime from Steam
   playtimeMinutes: integer('playtime_minutes').default(0),
   playtimeRecentMinutes: integer('playtime_recent_minutes').default(0), // last 2 weeks
@@ -108,7 +110,8 @@ export const userGames = sqliteTable('user_games', {
   // explicitly in its VALUES.
   playtimeSource: text('playtime_source').notNull().default('hltb'),
   // When the user last explicitly chose the basis (ISO). NULL = never chosen:
-  // an automatic default or a legacy row. Only setPlaytimeSource writes it.
+  // an automatic default or a legacy row. Only setPlaytimeSource (one game) and
+  // switchToAutomaticBasis (confirmed older games) write it.
   playtimeSourceChosenAt: text('playtime_source_chosen_at'),
   // Personal scoring
   personalInterest: integer('personal_interest').default(3), // 1-5 scale — pre-purchase enthusiasm ("the bet")

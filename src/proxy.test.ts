@@ -130,6 +130,19 @@ describe('DEMO_BLOCKED reflection — every mutation route export is blocked in 
       expect(res.status).toBe(403);
     });
   }
+
+  // Named, so the protection does not depend on discovery alone.
+  it('V3: refuses switching older games to Automatic, signed in', async () => {
+    vi.stubEnv('DEMO_MODE', 'true');
+    const res = proxy(makeRequest('POST', '/api/games/purchase-basis'));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: 'This action is disabled in demo mode.' });
+  });
+
+  it('V4: leaves the read-only preview of that switch open', () => {
+    vi.stubEnv('DEMO_MODE', 'true');
+    expect(proxy(makeRequest('GET', '/api/games/purchase-basis')).status).toBe(200);
+  });
 });
 
 describe('demo mode — /api/auth is deny-by-default', () => {
