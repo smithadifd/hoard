@@ -219,6 +219,17 @@ describe('selectShelf — stability and rotation', () => {
     expect(wantedIds(shelf(nine, { events }))).toEqual([4, 5, 6]);
   });
 
+  it('keeps a shown fallback when a third Wanted game arrives, filling only freed slots', () => {
+    const original = [wanted(1, 4), wanted(2, 4), game(3, { reviewScore: 90 })];
+    expect(wantedIds(shelf(original))).toEqual([1, 2, 3]);
+    const candidates = [...original, wanted(4, 5)];
+    const events = [shown(1, 0), shown(2, 0), shown(3, 0)];
+    expect(wantedIds(shelf(candidates, { events }))).toEqual([1, 2, 3]);
+    expect(wantedIds(shelf(candidates, { events: events.slice(1) }))).toEqual([4, 2, 3]);
+    expect(wantedIds(shelf(candidates))).toEqual([4, 1, 2]);
+    expect(wantedIds(shelf(candidates.map((c) => c.gameId === 3 ? { ...c, backlogState: 'dropped' } : c), { events }))).toEqual([4, 1, 2]);
+  });
+
   it('gives the same cards for the same inputs and day', () => {
     const first = shelf(nine, { events: [shown(1, 3)] });
     const second = shelf(nine, { events: [shown(1, 3)] });
@@ -303,6 +314,16 @@ describe('selectShelf — pick up again', () => {
       events: [{ ...shown(2, 0), bucket: 'shelf-resume' }],
     });
     expect(kept.cards.map((c) => c.gameId)).toEqual([2]);
+  });
+
+  it.each([0, 6, 7])('honours a pick-up rotation %i days ago with or without an alternative', (daysAgo) => {
+    const candidates = [game(1, { playtimeMinutes: 500 }), game(2, { playtimeMinutes: 500 })];
+    const opts = {
+      pairs: [gain(1, 1), gain(2, 2)],
+      events: [{ ...rotated(1, daysAgo), bucket: 'shelf-resume' }],
+    };
+    expect(shelf(candidates, opts).cards.map((c) => c.gameId)).toEqual(daysAgo < 7 ? [2] : [1]);
+    expect(shelf(candidates.slice(0, 1), opts).cards.map((c) => c.gameId)).toEqual(daysAgo < 7 ? [] : [1]);
   });
 });
 

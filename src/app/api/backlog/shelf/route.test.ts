@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { and, eq } from 'drizzle-orm';
-import { createTestDb, seedGame, seedUserGame } from '@/lib/db/test-helpers';
+import { createTestDb, seedGame, seedUserGame, seedPlaytimeSnapshot } from '@/lib/db/test-helpers';
 import type { TestDb } from '@/lib/db/test-helpers';
 import { recommendationEvents, userGames } from '@/lib/db/schema';
 
@@ -151,13 +151,36 @@ describe('POST /api/backlog/shelf', () => {
     expect((await shelf()).cards.map((c) => c.gameId)).toEqual(ids.slice(3, 6));
   });
 
-  it('records accepted on the shown shelf event', async () => {
+  it.each([false, true])('rotates the pick-up card with alternative=%s', async (alternative) => {
+    const today = new Date().toISOString().slice(0, 10);
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    const ids: number[] = [];
+    for (let i = 0; i < (alternative ? 2 : 1); i++) {
+      const id = seedGame(db, { steamAppId: 800 + i, title: `Resume ${i}` });
+      seedUserGame(db, id, { isOwned: true, playtimeMinutes: 500 });
+      seedPlaytimeSnapshot(db, id, { snapshotDate: yesterday, playtimeMinutes: 400 });
+      seedPlaytimeSnapshot(db, id, { snapshotDate: today, playtimeMinutes: 500 });
+      ids.push(id);
+    }
+    const first = await shelf();
+    expect(first.cards.map((c) => [c.gameId, c.slot])).toEqual([[ids[0], 'pick-up-again']]);
+    await showAll(first.cards);
+    expect((await post({ action: 'rotate', gameIds: [ids[0]] })).data.rotated).toBe(1);
+    expect((await shelf()).cards.map((c) => c.gameId)).toEqual(ids.slice(1));
+  });
+
+  it('records accepted on the shelf event despite a newer open Up Next event', async () => {
     const [id] = seedWanted(1);
     await showAll((await shelf()).cards);
+    const shelfEvent = db.select().from(recommendationEvents).get()!;
+    const upNext = db.insert(recommendationEvents).values({
+      userId: 'default', gameId: id, bucket: 'start-fresh', reason: 'Up Next',
+      shownAt: new Date(Date.parse(shelfEvent.shownAt) + 1000).toISOString(),
+    }).returning().get();
     expect((await post({ action: 'accepted', gameId: id })).data.updated).toBe(true);
-    const event = db.select().from(recommendationEvents).where(eq(recommendationEvents.gameId, id)).get();
-    expect(event?.bucket).toBe('shelf-wanted');
-    expect(event?.acceptedAt).not.toBeNull();
+    const rows = db.select().from(recommendationEvents).all();
+    expect(rows.find((e) => e.id === shelfEvent.id)?.acceptedAt).toBeTruthy();
+    expect(rows.find((e) => e.id === upNext.id)).toEqual(upNext);
   });
 
   it('hide and unhide round-trip backlog_state and the card', async () => {

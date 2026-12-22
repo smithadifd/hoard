@@ -302,9 +302,36 @@ export function selectShelf(opts: SelectShelfOptions): Shelf {
         a.candidate.gameId - b.candidate.gameId,
     );
 
+  // Shelf history.
+  const openTodayWanted = new Set<number>();
+  const openTodayResume = new Set<number>();
+  const skipped = new Set<number>();
+  const rotatedAway = new Set<number>();
+  for (const e of events) {
+    if (!isShelfBucket(e.bucket)) continue;
+    const shownAgo = daysAgo(e.shownAt, todayNumber);
+    const open = e.acceptedAt === null && e.dismissedAt === null;
+    if (shownAgo === 0 && open) {
+      (e.bucket === 'shelf-wanted' ? openTodayWanted : openTodayResume).add(e.gameId);
+    }
+    if (shownAgo !== null && shownAgo >= 1 && shownAgo < SHELF_SKIP_DAYS) {
+      skipped.add(e.gameId);
+    }
+    if (e.dismissedAt !== null) {
+      const rotatedAgo = daysAgo(e.dismissedAt, todayNumber);
+      if (rotatedAgo !== null && rotatedAgo >= 0 && rotatedAgo < SHELF_SKIP_DAYS) {
+        skipped.add(e.gameId);
+        rotatedAway.add(e.gameId);
+      }
+    }
+  }
+
   const ranked: Ranked[] = [...wantedTier];
-  if (wantedTier.length < SHELF_WANTED_SLOTS) {
-    const fallbackPool = eligible.filter((c) => !isWanted(c) && !hasLowInterest(c));
+  if (wantedTier.length < SHELF_WANTED_SLOTS || openTodayWanted.size > 0) {
+    const fallbackPool = eligible.filter((c) =>
+      !isWanted(c) && !hasLowInterest(c) &&
+      (wantedTier.length < SHELF_WANTED_SLOTS || openTodayWanted.has(c.gameId)),
+    );
 
     const highlyReviewed = fallbackPool
       .filter((c) => (c.personalInterest ?? 3) === 3 && (c.reviewScore ?? 0) >= SHELF_HIGHLY_REVIEWED_MIN)
@@ -329,26 +356,6 @@ export function selectShelf(opts: SelectShelfOptions): Shelf {
       );
 
     ranked.push(...highlyReviewed, ...genreYouPlay);
-  }
-
-  // Shelf history.
-  const openTodayWanted = new Set<number>();
-  const openTodayResume = new Set<number>();
-  const skipped = new Set<number>();
-  for (const e of events) {
-    if (!isShelfBucket(e.bucket)) continue;
-    const shownAgo = daysAgo(e.shownAt, todayNumber);
-    const open = e.acceptedAt === null && e.dismissedAt === null;
-    if (shownAgo === 0 && open) {
-      (e.bucket === 'shelf-wanted' ? openTodayWanted : openTodayResume).add(e.gameId);
-    }
-    if (shownAgo !== null && shownAgo >= 1 && shownAgo < SHELF_SKIP_DAYS) {
-      skipped.add(e.gameId);
-    }
-    if (e.dismissedAt !== null) {
-      const rotatedAgo = daysAgo(e.dismissedAt, todayNumber);
-      if (rotatedAgo !== null && rotatedAgo >= 0 && rotatedAgo < SHELF_SKIP_DAYS) skipped.add(e.gameId);
-    }
   }
 
   // Wanted row: keep today's open cards, then fill in rank order.
@@ -378,7 +385,8 @@ export function selectShelf(opts: SelectShelfOptions): Shelf {
   }
   const gainOf = (p: ShelfSnapshotPair): number => p.laterMinutes - p.earlierMinutes;
   const resumePool = candidates
-    .filter((c) => isEligibleExceptPlaytime(c, coop) && !chosen.has(c.gameId) && latestGain.has(c.gameId))
+    .filter((c) => isEligibleExceptPlaytime(c, coop) && !chosen.has(c.gameId) &&
+      !rotatedAway.has(c.gameId) && latestGain.has(c.gameId))
     .sort((a, b) => {
       const ga = latestGain.get(a.gameId) as ShelfSnapshotPair;
       const gb = latestGain.get(b.gameId) as ShelfSnapshotPair;

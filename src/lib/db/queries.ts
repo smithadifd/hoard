@@ -4104,6 +4104,8 @@ export interface RecommendationStat {
   daysSinceLastDismissal: number | null;
 }
 
+const UP_NEXT_BUCKETS: UpNextBucket[] = ['continue', 'finish-soon', 'start-fresh', 'drop'];
+
 /**
  * Per-game dismissal signal for the cooldown term: how many times the user has
  * dismissed each game's recommendation and how long ago the last one was.
@@ -4117,7 +4119,11 @@ export function getRecommendationStats(userId: string): Map<number, Recommendati
       lastDismissed: sql<string | null>`MAX(${recommendationEvents.dismissedAt})`,
     })
     .from(recommendationEvents)
-    .where(and(eq(recommendationEvents.userId, userId), sql`${recommendationEvents.dismissedAt} IS NOT NULL`))
+    .where(and(
+      eq(recommendationEvents.userId, userId),
+      inArray(recommendationEvents.bucket, UP_NEXT_BUCKETS),
+      sql`${recommendationEvents.dismissedAt} IS NOT NULL`,
+    ))
     .groupBy(recommendationEvents.gameId)
     .all();
 
@@ -4239,6 +4245,7 @@ export function recordRecommendationShown(input: RecordRecommendationInput): num
       and(
         eq(recommendationEvents.userId, input.userId),
         eq(recommendationEvents.gameId, input.gameId),
+        inArray(recommendationEvents.bucket, UP_NEXT_BUCKETS),
         isNull(recommendationEvents.acceptedAt),
         isNull(recommendationEvents.dismissedAt),
         sql`${recommendationEvents.shownAt} >= ${today}`,
@@ -4286,6 +4293,7 @@ function markLatestOpenEvent(
       and(
         eq(recommendationEvents.userId, userId),
         eq(recommendationEvents.gameId, gameId),
+        inArray(recommendationEvents.bucket, UP_NEXT_BUCKETS),
         isNull(recommendationEvents.acceptedAt),
         isNull(recommendationEvents.dismissedAt),
       ),
