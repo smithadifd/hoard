@@ -1,4 +1,6 @@
-/** One game inside a "still at all-time low" digest notification. */
+import type { LowDigestGroup } from '@/lib/scoring/recurrenceText';
+
+/** One game inside a deal digest notification (the daily digest or a new-low burst). */
 export interface DealDigestGame {
   gameId: number;
   title: string;
@@ -6,6 +8,22 @@ export interface DealDigestGame {
   discountPercent: number;
   store: string;
   storeUrl?: string | null;
+  /** Daily digest group: new lows, repeats, then history too short to judge. Absent on older digests. */
+  group?: LowDigestGroup;
+  /** The line after the price ("New low · was $X.XX", ...). Absent on older digests. */
+  detail?: string;
+}
+
+/** A digest opened from the bell: the notification's own title and its games. */
+export interface DealDigest {
+  title: string;
+  games: DealDigestGame[];
+}
+
+const GROUPS: ReadonlySet<string> = new Set<LowDigestGroup>(['new', 'repeat', 'too-short']);
+
+function isGroup(value: unknown): value is LowDigestGroup {
+  return typeof value === 'string' && GROUPS.has(value);
 }
 
 /**
@@ -27,6 +45,8 @@ export function parseDigestGames(metadata: Record<string, unknown> | null): Deal
       discountPercent: typeof g.discountPercent === 'number' ? g.discountPercent : 0,
       store: typeof g.store === 'string' ? g.store : '',
       storeUrl: typeof g.storeUrl === 'string' ? g.storeUrl : null,
+      ...(isGroup(g.group) ? { group: g.group } : {}),
+      ...(typeof g.detail === 'string' ? { detail: g.detail } : {}),
     });
   }
   return games;

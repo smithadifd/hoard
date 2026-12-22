@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { PriceRecurrence, PriceRecurrenceKind } from '@/lib/scoring/priceRecurrence';
 import { calculateDealScore } from '@/lib/scoring/engine';
 
 const { getGame, scoringConfig } = vi.hoisted(() => {
@@ -186,4 +187,47 @@ it.each([
   expect(screen.getByRole('heading', { name: 'Pricing' })).toBeTruthy();
   if (label) expect(screen.getByText(label)).toBeTruthy();
   else expect(screen.queryByText(/price from|price date unknown/)).toBeNull();
+});
+
+describe('the pricing block says new low, repeat or not judgeable', () => {
+  const priced = {
+    id: 1,
+    steamAppId: 1,
+    title: 'Priced game',
+    source: 'sync',
+    genres: [],
+    tags: [],
+    isWishlisted: true,
+    playtimeMinutes: 0,
+    currentPrice: 9.99,
+    regularPrice: 19.99,
+    discountPercent: 50,
+    historicalLow: 9.99,
+    isAtHistoricalLow: true,
+  };
+  const rec = (kind: PriceRecurrenceKind, extra: Partial<PriceRecurrence> = {}): PriceRecurrence => ({
+    kind, priorEpisodes: 0, lastSeen: null, previousLow: null, trackingSince: '2025-03-14', ...extra,
+  });
+
+  async function pricingLine(priceRecurrence: PriceRecurrence | undefined): Promise<string | null> {
+    getGame.mockReturnValue({ ...priced, priceRecurrence });
+    const { container } = render(
+      await GameDetailPage({ params: Promise.resolve({ id: '1' }), searchParams: Promise.resolve({}) }),
+    );
+    expect(container.textContent).not.toContain('Currently at ATL');
+    return container.querySelector('[data-recurrence-kind]')?.textContent ?? null;
+  }
+
+  it.each([
+    ['new', rec('new', { previousLow: 14.99 }), 'New low · was $14.99'],
+    ['repeat', rec('repeat', { priorEpisodes: 1, lastSeen: '2025-11-20', previousLow: 9.99 }),
+      'Back at its low · 2nd time near this price, last in Nov 2025'],
+    ['first-recorded', rec('first-recorded'), 'First recorded price'],
+    ['regular-reduced', rec('regular-reduced'), 'Regular price reduced'],
+    ['unknown', rec('unknown'), 'Lowest seen · tracking since Mar 2025'],
+    ['none', rec('none'), null],
+    ['absent', undefined, null],
+  ] as const)('%s', async (_kind, recurrence, expected) => {
+    expect(await pricingLine(recurrence)).toBe(expected);
+  });
 });

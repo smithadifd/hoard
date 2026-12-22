@@ -125,7 +125,7 @@ The numeric score maps to five rating labels:
 
 These labels drive the color-coded badges on game cards and the deal detail panel.
 
-A short human-readable summary string is also generated from the raw scores — for example, "All-time low price, stellar reviews, great value ($1.23/hr)". It's built from the same threshold comparisons, so it stays consistent with the badge.
+A short human-readable summary string is also generated from the raw scores — for example, "Back at its low, stellar reviews, great value ($1.23/hr)". It's built from the same threshold comparisons, so it stays consistent with the badge. At the historical low, the price phrase is the short form of the game's price-recurrence line (below): "New low", "Back at its low", "First recorded price", "Regular price reduced" or "Lowest seen". When a game has no classification, or its kind is `none`, the summary says nothing about a low.
 
 ## Customizing weights and thresholds
 
@@ -171,6 +171,26 @@ A backfill stamp alone does not waive continuity: it also records give-ups and e
 Every result also carries `trackingSince`, the earliest usable price day. Any doubt about the history gives `unknown` or `first-recorded`, never `new`.
 
 The Deals page's *New ATLs* view uses the same test for "no earlier price at or under this one" (`noEarlierRowAtOrUnderSql`), with the same usable rows, so the view and the `new` verdict agree.
+
+### Where the verdict shows
+
+Every surface that claims a low reads this one classification and words it the same way (`src/lib/scoring/recurrenceText.ts`):
+
+| Kind | Line |
+|------|------|
+| `new` | New low · was $X.XX (the previous lowest price) |
+| `repeat` | Back at its low · Nth time near this price, last in Mon YYYY (N is `priorEpisodes + 1`) |
+| `first-recorded` | First recorded price |
+| `regular-reduced` | Regular price reduced |
+| `unknown` | Lowest seen · tracking since Mon YYYY |
+| `none` | No line |
+
+`unknown` and `first-recorded` never read "New low". The `repeat` and `unknown` wordings assert that the price is at its low, so they show only where the game's snapshot is flagged at its historical low; the other kinds describe the current price on their own and always show.
+
+- **Game cards** carry the line under the price, in place of the old "New ATL" and "Hit ATL" badges.
+- **The game detail page** carries it under the price in the Pricing block, in place of "Currently at ATL!".
+- **The deal summary** (above) uses the short form.
+- **Alerts**: the immediate new-low alert fires only for `new` and carries "New low · was $X.XX". The once-daily digest is headed "Today's low prices (N games)" and lists new lows first, then repeats, then games whose history is too short to judge. See [Discord alerts](/features/alerts/).
 
 ## Implementation note
 
