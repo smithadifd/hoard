@@ -66,6 +66,27 @@ describe('POST /api/games/price-paid/bulk-confirm', () => {
     expect(res.status).toBe(400);
   });
 
+  it('passes a purchase date, or null for unknown, through', async () => {
+    mockBulkConfirm.mockReturnValue({ applied: [1, 2], skipped: [] });
+    await POST(createRequest({ entries: [{ gameId: 1, purchasedAt: '2015-03-02' }, { gameId: 2, purchasedAt: null }] }));
+    expect(mockBulkConfirm).toHaveBeenCalledWith(
+      [{ gameId: 1, purchasedAt: '2015-03-02' }, { gameId: 2, purchasedAt: null }],
+      'test-user-id',
+    );
+  });
+
+  it.each([
+    ['a full timestamp', '2015-03-02T00:00:00.000Z'],
+    ['slashes', '2015/03/02'],
+    ['an empty string', ''],
+    ['an impossible date', '2015-02-30'],
+    ['a number', 20150302],
+  ])('returns 400 for a malformed purchase date (%s)', async (_label, purchasedAt) => {
+    const res = await POST(createRequest({ entries: [{ gameId: 1, purchasedAt }] }));
+    expect(res.status).toBe(400);
+    expect(mockBulkConfirm).not.toHaveBeenCalled();
+  });
+
   it('returns 400 for invalid JSON', async () => {
     const req = new NextRequest(new URL('/api/games/price-paid/bulk-confirm', 'http://localhost:3000'), {
       method: 'POST',

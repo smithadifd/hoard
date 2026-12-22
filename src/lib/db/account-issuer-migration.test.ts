@@ -264,6 +264,16 @@ function markEarlierMigrations(db: BetterSqlite3.Database): void {
     db.exec(readFileSync(join(ROOT, 'drizzle', '0020_release_status.sql'), 'utf8'));
   }
   insert.run('0020_release_status', 1);
+  // Likewise the unrelated purchase-date migration, from shipped SQL, wherever the
+  // fixture already has a user_games table without its columns.
+  if (
+    db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'user_games'").get() &&
+    !db.prepare("SELECT 1 FROM pragma_table_xinfo('user_games') WHERE name = 'purchased_at'").get()
+  ) {
+    const purchaseDateSql = readFileSync(join(ROOT, 'drizzle', '0021_purchase_date.sql'), 'utf8');
+    for (const statement of purchaseDateSql.split('--> statement-breakpoint')) db.exec(statement);
+  }
+  insert.run('0021_purchase_date', 1);
 }
 
 function tagCount(db: BetterSqlite3.Database): number {
