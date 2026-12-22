@@ -1,20 +1,24 @@
 import { eq } from 'drizzle-orm';
 import { getDb } from '@/lib/db/index';
 import { games } from '@/lib/db/schema';
-import { getSteamClient } from '@/lib/steam/client';
-import { updateGameSteamPlaytime, recordSteamPlaytimeFailure } from '@/lib/db/queries';
-import { isSteamPlaytimeDue } from '@/lib/freshness';
-import { STEAM_PLAYTIME_MIN_SAMPLE } from '@/lib/playtimeSource';
-import { computePlaytimeStats } from '@/lib/utils/playtime';
+import { getSetting } from '@/lib/db/queries';
+import { steamPlaytimeDueReason } from '@/lib/freshness';
+import { sampleSteamPlaytime } from '@/lib/sync/steam-playtime';
+import {
+  PLAYTIME_OBSERVATION_PREFIX,
+  hasRecordedSteamRead,
+  readPlaytimeObservation,
+} from '@/lib/sync/steam-playtime-state';
 import { apiSuccess, apiError, apiNotFound, apiValidationError, withAuth } from '@/lib/utils/api';
 import { gameIdSchema } from '@/lib/validations';
 
 /**
  * POST /api/games/:id/steam-playtime-fetch
  * On-demand Steam-review playtime sample for a single game. Samples only when
- * {@link isSteamPlaytimeDue} says so (the same schedule as the nightly sync);
- * otherwise returns what's stored. `refreshed` tells the page whether a new
- * median landed and a re-render is worth it.
+ * {@link steamPlaytimeDueReason} says so (the same rule as the nightly batch),
+ * and not while the batch is sampling the same game; otherwise returns what's
+ * stored. `refreshed` tells the page whether a new median landed and a
+ * re-render is worth it.
  */
 export async function POST(
   request: Request,
@@ -57,40 +61,22 @@ export async function POST(
       };
 
       // Not due (fresh median, unreleased, or inside a retry backoff): no Steam call.
-      if (!isSteamPlaytimeDue(game, new Date())) {
+      const observation = readPlaytimeObservation(getSetting(`${PLAYTIME_OBSERVATION_PREFIX}${game.id}`));
+      if (steamPlaytimeDueReason(game, hasRecordedSteamRead(observation), new Date()) === null) {
         return apiSuccess(stored);
       }
 
-      // Sample the reviews and compute the median.
-      let playtimes: number[] | null;
-      try {
-        playtimes = await getSteamClient().getReviewPlaytimes(game.steamAppId);
-      } catch (error) {
-        recordSteamPlaytimeFailure(game.id);
-        throw error;
-      }
-
-      // null means Steam could not be read, which says nothing about the game:
-      // record no miss, so an outage does not push the next sample out.
-      if (playtimes === null) {
-        recordSteamPlaytimeFailure(game.id);
-        return apiSuccess(stored);
-      }
-
-      const stats = computePlaytimeStats(playtimes);
-
-      if (stats && stats.sampleSize >= STEAM_PLAYTIME_MIN_SAMPLE) {
-        updateGameSteamPlaytime(game.id, stats);
+      // An unreadable or throttled response records a failure, never a miss,
+      // so an outage does not push the next sample out. A too-small sample
+      // records a miss and keeps any median already stored.
+      const result = await sampleSteamPlaytime(game);
+      if (result !== 'busy' && result.outcome === 'sample' && result.stats) {
         return apiSuccess({
-          steamPlaytimeMedian: stats.medianHours,
-          steamPlaytimeSampleSize: stats.sampleSize,
+          steamPlaytimeMedian: result.stats.medianHours,
+          steamPlaytimeSampleSize: result.stats.sampleSize,
           refreshed: true,
         });
       }
-
-      // No usable sample: record a miss (pushes the next attempt out) and keep
-      // any median already stored.
-      updateGameSteamPlaytime(game.id, null);
       return apiSuccess(stored);
     } catch (error) {
       console.error('[POST /api/games/:id/steam-playtime-fetch]', error);

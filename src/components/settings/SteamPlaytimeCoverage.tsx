@@ -26,7 +26,7 @@ export function SteamPlaytimeCoverage({ health }: { health: SteamPlaytimeHealth 
           </div>
         ))}
       </dl>
-      <p className="text-muted-foreground">Automatic sampling: wishlist only. Pending has no usable cached sample; small samples and failures may overlap.</p>
+      <p className="text-muted-foreground">Automatic sampling: wishlist first, then owned games. Pending has no usable cached sample; small samples and failures may overlap.</p>
       {health.warning && <p role="status" className="text-amber-500">{health.warning.message} {health.warning.nextStep}</p>}
     </div>
   );

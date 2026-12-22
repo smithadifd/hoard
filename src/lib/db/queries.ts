@@ -54,9 +54,16 @@ import {
   type ShelfReason,
 } from '@/lib/backlog/shelf';
 import { STEAM_PLAYTIME_GIVE_UP_MISSES, STEAM_PLAYTIME_MIN_SAMPLE, type PlaytimeSource } from '@/lib/playtimeSource';
-import { isSteamPlaytimeDue, isHltbYoungRetryDue, prioritizeMetadataRefresh } from '@/lib/freshness';
+import {
+  isHltbYoungRetryDue,
+  prioritizeMetadataRefresh,
+  planSteamPlaytimeBatch,
+  STEAM_PLAYTIME_BATCH_SIZE,
+  type SteamPlaytimeDueReason,
+} from '@/lib/freshness';
 import {
   PLAYTIME_OBSERVATION_PREFIX,
+  hasRecordedSteamRead,
   readPlaytimeObservation,
   type PlaytimeObservation,
 } from '@/lib/sync/steam-playtime-state';
@@ -65,6 +72,7 @@ import {
 export { STEAM_PLAYTIME_GIVE_UP_MISSES };
 import { calculateValueReceived, type ValueReceivedTier } from '@/lib/scoring/valueReceived';
 import type { DealOutcomeInput } from '@/lib/scoring/dealOutcomes';
+import type { PurchaseOutcomeInputs } from '@/lib/scoring/purchaseOutcomes';
 import { buildDphTargetSql } from '@/lib/scoring/reviewTierLadder';
 import {
   computePriceRecurrence,
@@ -3160,52 +3168,76 @@ function recordSteamPlaytimeObservation(gameId: number, outcome: PlaytimeObserva
   // A legacy timestamp after a miss is an attempt, not a known sample date.
   const legacySampleAt = game.median !== null && (game.sampleSize ?? 0) >= STEAM_PLAYTIME_MIN_SAMPLE && !game.misses
     ? game.updatedAt : null;
+  // Observations written before `readAt` existed still prove a read when their
+  // last outcome was a sample or a small sample.
+  const previousReadAt = previous?.readAt ?? (previous && previous.outcome !== 'failure' ? previous.attemptedAt : null);
   setSetting(key, JSON.stringify({
     attemptedAt: now,
     sampledAt: outcome === 'sample' ? now : previous?.sampledAt ?? legacySampleAt,
     outcome,
     failurePending: outcome === 'sample' ? false : outcome === 'failure' || (previous?.failurePending ?? false),
+    readAt: outcome === 'failure' ? previousReadAt : now,
   } satisfies PlaytimeObservation));
 }
 
 /**
- * Games due a Steam-review playtime sample: currently wishlisted (and not locally
- * removed), released (or release status unknown), and due per
- * {@link isSteamPlaytimeDue}: no median yet on a miss-retry schedule that never
- * gives up for good, or a stored median that has aged out (weekly for games in
- * their first 90 days, quarterly after). Scoped to the wishlist (not the whole
- * library) to keep Steam volume bounded; the wishlist is where playtime
- * divergence informs a buy/wait/drop decision. Ordered so games with no median
- * come first, then by reviewCount desc (most-reviewed samples are most reliable).
+ * The next Steam-review playtime batch, planned by {@link planSteamPlaytimeBatch}.
+ *
+ * Candidates are games on any user's wishlist (not locally removed) or in any
+ * user's library, one row per game however many users or collections hold it:
+ * the same membership the Wishlist and Library coverage counts use. Confirmed
+ * unreleased games are excluded; an unknown release status is kept. A game is
+ * due per {@link steamPlaytimeDueReason}: the normal schedule, or a one-time
+ * catch-up for misses recorded before unreadable responses stopped counting.
  */
-export function getGamesForSteamPlaytimeSync(now: Date = new Date()): Array<{ id: number; title: string; steamAppId: number }> {
+export function getGamesForSteamPlaytimeSync(
+  now: Date = new Date(),
+  batchSize: number = STEAM_PLAYTIME_BATCH_SIZE,
+): Array<{ id: number; title: string; steamAppId: number; reason: SteamPlaytimeDueReason }> {
   const db = getDb();
   const rows = db
-    .selectDistinct({
+    .select({
       id: games.id,
       title: games.title,
       steamAppId: games.steamAppId,
       isReleased: games.isReleased,
       releaseDate: games.releaseDate,
+      reviewCount: games.reviewCount,
       steamPlaytimeMedian: games.steamPlaytimeMedian,
       steamPlaytimeUpdatedAt: games.steamPlaytimeUpdatedAt,
       steamPlaytimeMissCount: games.steamPlaytimeMissCount,
+      wishlisted: sql<number>`MAX(CASE WHEN ${userGames.isWishlisted} = 1 AND ${userGames.wishlistRemovedAt} IS NULL THEN 1 ELSE 0 END)`,
+      owned: sql<number>`MAX(CASE WHEN ${userGames.isOwned} = 1 THEN 1 ELSE 0 END)`,
+      observation: settings.value,
     })
     .from(games)
     .innerJoin(userGames, eq(games.id, userGames.gameId))
+    .leftJoin(settings, eq(settings.key, sql`${PLAYTIME_OBSERVATION_PREFIX} || ${games.id}`))
     .where(
       and(
-        eq(userGames.isWishlisted, true),
-        isNull(userGames.wishlistRemovedAt),
         sql`(${games.isReleased} IS NULL OR ${games.isReleased} = 1)`,
+        or(
+          and(eq(userGames.isWishlisted, true), isNull(userGames.wishlistRemovedAt)),
+          eq(userGames.isOwned, true),
+        ),
       )
     )
-    .orderBy(sql`${games.steamPlaytimeMedian} IS NULL DESC`, desc(games.reviewCount))
+    .groupBy(games.id)
     .all();
 
-  return rows
-    .filter((r) => isSteamPlaytimeDue(r, now))
-    .map(({ id, title, steamAppId }) => ({ id, title, steamAppId }));
+  const candidates = rows.map((row) => {
+    const observation = readPlaytimeObservation(row.observation);
+    return {
+      ...row,
+      wishlisted: Number(row.wishlisted) === 1,
+      owned: Number(row.owned) === 1,
+      lastAttemptAt: observation?.attemptedAt ?? null,
+      hasRecordedRead: hasRecordedSteamRead(observation),
+    };
+  });
+
+  return planSteamPlaytimeBatch(candidates, now, { batchSize })
+    .map(({ id, title, steamAppId, reason }) => ({ id, title, steamAppId, reason }));
 }
 
 /**
@@ -6338,6 +6370,59 @@ export function getDealOutcomeInputs(userId: string): DealOutcomeInput[] {
       isReleased: r.isReleased === null ? null : r.isReleased === 1,
     };
   });
+}
+
+/**
+ * Inputs for the purchase-outcomes tables (see `computePurchaseOutcomes` in
+ * scoring/purchaseOutcomes.ts): every owned game with a recorded price above
+ * zero, with its confirmed purchase date (or null), lifetime Steam minutes and
+ * enjoyment rating, plus how many owned games have no price for the coverage
+ * line. A zero or unknown price never reaches a table, as in
+ * `getDealOutcomeInputs`; `pricePaidAt` (when a price was typed in) is never
+ * read as a purchase date.
+ */
+export function getPurchaseOutcomeInputs(userId: string): PurchaseOutcomeInputs {
+  const db = getDb();
+
+  const rows = db.all(sql`
+    SELECT ug.game_id as gameId,
+           g.title as title,
+           ug.price_paid as pricePaid,
+           ug.purchased_at as purchasedAt,
+           ug.playtime_minutes as playtimeMinutes,
+           ug.enjoyment_rating as enjoymentRating
+    FROM user_games ug
+    JOIN games g ON g.id = ug.game_id
+    WHERE ug.user_id = ${userId} AND ug.is_owned = 1
+      AND ug.price_paid IS NOT NULL AND ug.price_paid > 0
+    ORDER BY ug.game_id
+  `) as Array<{
+    gameId: number;
+    title: string;
+    pricePaid: number;
+    purchasedAt: string | null;
+    playtimeMinutes: number | null;
+    enjoymentRating: number | null;
+  }>;
+
+  const unpriced = db.get(sql`
+    SELECT COUNT(*) as n
+    FROM user_games ug
+    WHERE ug.user_id = ${userId} AND ug.is_owned = 1
+      AND (ug.price_paid IS NULL OR ug.price_paid <= 0)
+  `) as { n: number } | undefined;
+
+  return {
+    games: rows.map((r) => ({
+      gameId: r.gameId,
+      title: r.title,
+      pricePaid: r.pricePaid,
+      purchasedAt: r.purchasedAt,
+      playtimeMinutes: r.playtimeMinutes ?? 0,
+      enjoymentRating: r.enjoymentRating,
+    })),
+    unpricedOwnedCount: unpriced?.n ?? 0,
+  };
 }
 
 export type ActivityType = 'wishlisted' | 'played' | 'new_atl';

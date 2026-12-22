@@ -9,6 +9,9 @@ const observationSchema = z.object({
   sampledAt: z.string().nullable(),
   outcome: z.enum(['sample', 'small', 'failure']),
   failurePending: z.boolean(),
+  // When Steam last returned a readable review response (a sample or a valid
+  // small one). Absent on observations written before it was tracked.
+  readAt: z.string().nullable().optional(),
 });
 const scheduleSchema = z.object({
   expectedAt: z.string(),
@@ -25,6 +28,17 @@ function parseJson(value: string | null): unknown {
 export function readPlaytimeObservation(value: string | null): PlaytimeObservation | null {
   const result = observationSchema.safeParse(parseJson(value));
   return result.success ? result.data : null;
+}
+
+/**
+ * Whether Steam has returned a readable review response for this game since
+ * attempts were first recorded. Misses on a game with no such read were counted
+ * by code that also treated an unreadable response as "too few reviews", so
+ * they may be outage misses rather than real ones.
+ */
+export function hasRecordedSteamRead(observation: PlaytimeObservation | null): boolean {
+  if (!observation) return false;
+  return Boolean(observation.readAt) || observation.outcome !== 'failure';
 }
 
 export function readPlaytimeSchedule(value: string | null): PlaytimeSchedule | null {
