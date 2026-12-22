@@ -7,6 +7,7 @@ import { calculateDealScore, resolveEffectivePlaytime } from '@/lib/scoring/engi
 import { GameImage } from '@/components/games/GameImage';
 import { GameUserControls } from '@/components/games/GameUserControls';
 import { PriceBadge } from '@/components/prices/PriceBadge';
+import { StalePriceLabel } from '@/components/prices/StalePriceLabel';
 import { DealIndicator } from '@/components/prices/DealIndicator';
 import { ScoreBreakdown } from '@/components/prices/ScoreBreakdown';
 import { ValueReceivedBreakdown } from '@/components/prices/ValueReceivedBreakdown';
@@ -233,6 +234,7 @@ export default async function GameDetailPage({
                       discountPercent={game.discountPercent}
                       historicalLow={game.historicalLow}
                     />
+                    <StalePriceLabel stale={game.priceIsStale} ageHours={game.priceAgeHours} className="text-xs" />
                     {game.dealRating && (
                       <DealIndicator
                         rating={game.dealRating}

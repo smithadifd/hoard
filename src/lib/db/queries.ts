@@ -8,6 +8,7 @@
 import { eq, and, or, like, sql, desc, asc, inArray, isNull, lt } from 'drizzle-orm';
 import type { SQL, SQLWrapper } from 'drizzle-orm';
 import { getDb } from './index';
+import { STALE_PRICE_HOURS, priceAgeHours, isStalePrice } from './price-age';
 import {
   games,
   userGames,
@@ -905,6 +906,24 @@ export function notifiedLowPriceSql(
 }
 
 /**
+ * SQL form of the stale-price rule in price-age.ts: true when a snapshot is no
+ * more than STALE_PRICE_HOURS old at `now`. Age runs from observed_at when set,
+ * else from the end of snapshot_date (YYYY-MM-DD, UTC). An age SQLite cannot
+ * compute (unparseable stamp or date) yields NULL, which a WHERE clause treats
+ * as false, so an unknown age fails closed. queries.stale-price.test.ts checks
+ * this agrees with isStalePrice.
+ */
+export function freshPriceSql(observedAtExpr: SQLWrapper, snapshotDateExpr: SQLWrapper, now: Date): SQL {
+  const cutoff = new Date(now.getTime() - STALE_PRICE_HOURS * 60 * 60 * 1000).toISOString();
+  return sql`(julianday(
+    CASE
+      WHEN ${observedAtExpr} IS NOT NULL AND ${observedAtExpr} <> '' THEN ${observedAtExpr}
+      WHEN ${snapshotDateExpr} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' THEN date(${snapshotDateExpr}, '+1 day')
+    END
+  ) >= julianday(${cutoff}))`;
+}
+
+/**
  * Capture a price-paid *suggestion* for newly-purchased games (Phase 3).
  *
  * Called at wishlist→owned detection (see syncLibrary) for the games that just
@@ -1683,6 +1702,11 @@ function applySnapshotToGame(
   game.bestStore = snapshot.store;
   game.storeUrl = snapshot.url ?? undefined;
   game.priceLastUpdated = snapshot.snapshotDate;
+  // Stale-price rule (price-age.ts): an old price is shown with its age.
+  const now = new Date();
+  const age = { snapshotDate: snapshot.snapshotDate, observedAt: snapshot.observedAt };
+  game.priceAgeHours = priceAgeHours(age, now) ?? undefined;
+  game.priceIsStale = isStalePrice(age, now);
 
   if (snapshot.priceCurrent > 0) {
     const { weights, thresholds } = getScoringConfig();
@@ -2647,6 +2671,8 @@ export interface PriceSnapshotRow {
   historicalLowPrice: number | null;
   dealScore: number | null;
   snapshotDate: string;
+  // Live observation time; set by getLatestPriceSnapshots for the stale-price rule.
+  observedAt?: string | null;
 }
 
 export function getGamesForPriceSync(userId: string): Array<{
@@ -3562,6 +3588,7 @@ export function getLatestPriceSnapshots(gameIds: number[]): Map<number, PriceSna
       historicalLowPrice: row.historicalLowPrice,
       dealScore: row.dealScore,
       snapshotDate: row.snapshotDate,
+      observedAt: row.observedAt,
     });
   }
   return result;
@@ -5384,6 +5411,9 @@ export interface AlertWithGame extends PriceAlertRow {
   regularPrice: number | null;
   discountPercent: number | null;
   historicalLowPrice: number | null;
+  // Stale-price rule (price-age.ts). False and null when there is no price.
+  priceIsStale: boolean;
+  priceAgeHours: number | null;
 }
 
 export function upsertPriceAlert(
@@ -5456,7 +5486,12 @@ export function getPriceAlertForGame(gameId: number, userId: string): PriceAlert
   };
 }
 
-export function getActivePriceAlerts(userId: string): ActiveAlertRow[] {
+/**
+ * Active explicit alerts with their latest price. A game whose latest price is
+ * stale at `now` (price-age.ts) is left out, so no alert or digest treats an
+ * old price as a current deal.
+ */
+export function getActivePriceAlerts(userId: string, now: Date = new Date()): ActiveAlertRow[] {
   const db = getDb();
 
   // Raw SQL for the complex join with latest snapshot subquery
@@ -5525,6 +5560,7 @@ export function getActivePriceAlerts(userId: string): ActiveAlertRow[] {
     WHERE pa.is_active = 1
       AND pa.user_id = ${userId}
       AND ug.is_watchlisted = 1
+      AND ${freshPriceSql(sql`ps.observed_at`, sql`ps.snapshot_date`, now)}
   `) as RawAlertRow[];
 
   return rows.map((r) => ({
@@ -5557,7 +5593,7 @@ export function getActivePriceAlerts(userId: string): ActiveAlertRow[] {
   }));
 }
 
-export function getAllPriceAlertsWithGames(userId: string): AlertWithGame[] {
+export function getAllPriceAlertsWithGames(userId: string, now: Date = new Date()): AlertWithGame[] {
   const db = getDb();
 
   interface RawRow {
@@ -5576,6 +5612,8 @@ export function getAllPriceAlertsWithGames(userId: string): AlertWithGame[] {
     regularPrice: number | null;
     discountPercent: number | null;
     historicalLowPrice: number | null;
+    snapshotDate: string | null;
+    observedAt: string | null;
   }
 
   const rows = db.all(sql`
@@ -5594,7 +5632,9 @@ export function getAllPriceAlertsWithGames(userId: string): AlertWithGame[] {
       ps.price_current as currentPrice,
       ps.price_regular as regularPrice,
       ps.discount_percent as discountPercent,
-      ps.historical_low_price as historicalLowPrice
+      ps.historical_low_price as historicalLowPrice,
+      ps.snapshot_date as snapshotDate,
+      ps.observed_at as observedAt
     FROM price_alerts pa
     INNER JOIN games g ON pa.game_id = g.id
     LEFT JOIN price_snapshots ps ON ps.id = ${latestSnapshotIdSql(sql`g.id`)}
@@ -5602,23 +5642,29 @@ export function getAllPriceAlertsWithGames(userId: string): AlertWithGame[] {
     ORDER BY pa.is_active DESC, g.title ASC
   `) as RawRow[];
 
-  return rows.map((r) => ({
-    id: r.id,
-    gameId: r.gameId,
-    targetPrice: r.targetPrice,
-    notifyOnAllTimeLow: Boolean(r.notifyOnAllTimeLow),
-    notifyOnThreshold: Boolean(r.notifyOnThreshold),
-    isActive: Boolean(r.isActive),
-    lastNotifiedAt: r.lastNotifiedAt,
-    createdAt: r.createdAt,
-    title: r.title,
-    headerImageUrl: r.headerImageUrl,
-    steamAppId: r.steamAppId,
-    currentPrice: r.currentPrice,
-    regularPrice: r.regularPrice,
-    discountPercent: r.discountPercent,
-    historicalLowPrice: r.historicalLowPrice,
-  }));
+  return rows.map((r) => {
+    const priced = r.currentPrice !== null;
+    const age = { snapshotDate: r.snapshotDate, observedAt: r.observedAt };
+    return {
+      id: r.id,
+      gameId: r.gameId,
+      targetPrice: r.targetPrice,
+      notifyOnAllTimeLow: Boolean(r.notifyOnAllTimeLow),
+      notifyOnThreshold: Boolean(r.notifyOnThreshold),
+      isActive: Boolean(r.isActive),
+      lastNotifiedAt: r.lastNotifiedAt,
+      createdAt: r.createdAt,
+      title: r.title,
+      headerImageUrl: r.headerImageUrl,
+      steamAppId: r.steamAppId,
+      currentPrice: r.currentPrice,
+      regularPrice: r.regularPrice,
+      discountPercent: r.discountPercent,
+      historicalLowPrice: r.historicalLowPrice,
+      priceIsStale: priced && isStalePrice(age, now),
+      priceAgeHours: priced ? priceAgeHours(age, now) : null,
+    };
+  });
 }
 
 export function updateAlertLastNotified(alertId: number, notifiedPrice?: number): void {
@@ -5725,8 +5771,9 @@ export interface AutoAlertCandidate {
  * Get wishlisted, released games at ATL with deal score >= minScore
  * that don't have an active price alert and haven't opted out.
  * An inactive row (unwatch deactivates, it does not delete) does not exclude.
+ * A game whose latest price is stale at `now` (price-age.ts) is left out.
  */
-export function getAutoAlertCandidates(userId: string, minDealScore: number): AutoAlertCandidate[] {
+export function getAutoAlertCandidates(userId: string, minDealScore: number, now: Date = new Date()): AutoAlertCandidate[] {
   const db = getDb();
 
   interface RawRow {
@@ -5786,6 +5833,7 @@ export function getAutoAlertCandidates(userId: string, minDealScore: number): Au
       AND g.is_released = 1
       AND ps.is_historical_low = 1
       AND (ps.deal_score >= ${minDealScore} OR ps.price_current = 0)
+      AND ${freshPriceSql(sql`ps.observed_at`, sql`ps.snapshot_date`, now)}
       AND NOT EXISTS (
         SELECT 1 FROM price_alerts pa
         WHERE pa.game_id = g.id AND pa.user_id = ${userId} AND pa.is_active = 1

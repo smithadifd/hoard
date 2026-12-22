@@ -80,6 +80,10 @@ export interface EnrichedGame {
   isAtHistoricalLow?: boolean;
   bestStore?: string;
   storeUrl?: string;
+  /** Hours since the latest price was last seen; undefined when it cannot be computed. */
+  priceAgeHours?: number;
+  /** Latest price is older than STALE_PRICE_HOURS, or its age is unknown (price-age.ts). */
+  priceIsStale?: boolean;
 
   // Computed
   dollarsPerHour?: number;

@@ -3119,6 +3119,8 @@ describe('getEnrichedGames earlyAccess filter', () => {
 // ============================================
 
 describe('getAutoAlertCandidates', () => {
+  // Fixture snapshots are dated May 2026; read them as current then.
+  const AS_OF = new Date('2026-05-16T00:00:00Z');
   // Seed a fully-qualifying candidate: wishlisted, released, ATL, deal_score 90.
   function seedCandidate(
     opts: {
@@ -3164,7 +3166,7 @@ describe('getAutoAlertCandidates', () => {
     // not at historical low
     seedCandidate({ title: 'Not ATL', steamAppId: 4, isHistoricalLow: false });
 
-    const candidates = getAutoAlertCandidates('default', 50);
+    const candidates = getAutoAlertCandidates('default', 50, AS_OF);
     expect(candidates.map((c) => c.title)).toEqual(['Qualifies']);
   });
 
@@ -3173,7 +3175,7 @@ describe('getAutoAlertCandidates', () => {
     seedCandidate({ title: 'Free Game', steamAppId: 2, dealScore: 10, priceCurrent: 0 });
     seedCandidate({ title: 'Above Threshold', steamAppId: 3, dealScore: 80 });
 
-    const candidates = getAutoAlertCandidates('default', 70);
+    const candidates = getAutoAlertCandidates('default', 70, AS_OF);
     expect(candidates.map((c) => c.title).sort()).toEqual(['Above Threshold', 'Free Game']);
   });
 
@@ -3182,7 +3184,7 @@ describe('getAutoAlertCandidates', () => {
     seedPriceAlert(testDb, withAlert, { userId: 'default' });
     seedCandidate({ title: 'No Alert', steamAppId: 2 });
 
-    const candidates = getAutoAlertCandidates('default', 50);
+    const candidates = getAutoAlertCandidates('default', 50, AS_OF);
     expect(candidates.map((c) => c.title)).toEqual(['No Alert']);
   });
 
@@ -3204,7 +3206,7 @@ describe('getAutoAlertCandidates', () => {
       dealScore: 80,
     });
     // Wishlisted, released, at its low, deal score over the minimum.
-    expect(getAutoAlertCandidates('default', 50).map((c) => c.title)).toEqual(['Unwatched Deal']);
+    expect(getAutoAlertCandidates('default', 50, AS_OF).map((c) => c.title)).toEqual(['Unwatched Deal']);
 
     testDb
       .update(schema.userGames)
@@ -3212,12 +3214,12 @@ describe('getAutoAlertCandidates', () => {
       .where(eq(schema.userGames.gameId, gameId))
       .run();
     seedPriceAlert(testDb, gameId, { userId: 'default', isActive: true });
-    expect(getAutoAlertCandidates('default', 50)).toEqual([]);
+    expect(getAutoAlertCandidates('default', 50, AS_OF)).toEqual([]);
 
     // Real unwatch path: updateUserGame → setPriceAlertActive(gameId, userId, false).
     expect(updateUserGame(gameId, { isWatchlisted: false }, 'default')).toBe(true);
     expect(getPriceAlertForGame(gameId, 'default')?.isActive).toBe(false);
-    expect(getAutoAlertCandidates('default', 50).map((c) => c.title)).toEqual(['Unwatched Deal']);
+    expect(getAutoAlertCandidates('default', 50, AS_OF).map((c) => c.title)).toEqual(['Unwatched Deal']);
   });
 
   it('(d) treats auto_alert_disabled = NULL as enabled', () => {
@@ -3226,7 +3228,7 @@ describe('getAutoAlertCandidates', () => {
     // sanity: an explicitly-disabled game must NOT surface
     seedCandidate({ title: 'Disabled', steamAppId: 2, autoAlertDisabled: true });
 
-    const candidates = getAutoAlertCandidates('default', 50);
+    const candidates = getAutoAlertCandidates('default', 50, AS_OF);
     expect(candidates.map((c) => c.title)).toEqual(['Null Flag']);
   });
 
@@ -3248,7 +3250,7 @@ describe('getAutoAlertCandidates', () => {
       isHistoricalLow: true,
     });
 
-    const candidates = getAutoAlertCandidates('default', 50);
+    const candidates = getAutoAlertCandidates('default', 50, new Date('2026-05-03T00:00:00Z'));
     expect(candidates).toHaveLength(1);
     expect(candidates[0].historicalLowPrice).toBe(9.99);
     expect(candidates[0].prevHistoricalLowPrice).toBe(19.99);
@@ -3274,7 +3276,7 @@ describe('getAutoAlertCandidates', () => {
       observedAt: '2026-05-10T18:00:00.000Z',
     });
 
-    const candidates = getAutoAlertCandidates('default', 50);
+    const candidates = getAutoAlertCandidates('default', 50, new Date('2026-05-11T00:00:00Z'));
     expect(candidates).toHaveLength(1);
     expect(candidates[0].store).toBe('gog');
     expect(candidates[0].currentPrice).toBe(9.99);
@@ -3285,7 +3287,7 @@ describe('getAutoAlertCandidates', () => {
     seedCandidate({ title: 'Mine', steamAppId: 1, userId: 'default' });
     seedCandidate({ title: 'Theirs', steamAppId: 2, userId: 'other-user' });
 
-    const candidates = getAutoAlertCandidates('default', 50);
+    const candidates = getAutoAlertCandidates('default', 50, AS_OF);
     expect(candidates.map((c) => c.title)).toEqual(['Mine']);
   });
 });
@@ -3643,14 +3645,14 @@ describe('one latest price', () => {
     expect(capped).not.toContain('Tie Game');
     expect(capped).not.toContain('Expired Sale');
 
-    const autos = getAutoAlertCandidates('default', 50);
+    const autos = getAutoAlertCandidates('default', 50, new Date('2026-12-21T15:00:00Z'));
     expect(autos).toHaveLength(1);
     // Earlier-date history takes precedence over any same-day observation.
     expect(autos[0]).toMatchObject({ gameId: tieId, store: 'gog', currentPrice: 12, dealScore: 70, prevHistoricalLowPrice: 20 });
 
     const alertId = upsertPriceAlert(tieId, { notifyOnThreshold: false, notifyOnAllTimeLow: true }, 'default');
     testDb.update(schema.priceAlerts).set({ lastNotifiedAt: '2026-12-20T02:00:00.000Z' }).where(eq(schema.priceAlerts.id, alertId)).run();
-    const alerts = getActivePriceAlerts('default');
+    const alerts = getActivePriceAlerts('default', new Date('2026-12-21T15:00:00Z'));
     expect(alerts).toHaveLength(1);
     expect(alerts[0]).toMatchObject({
       gameId: tieId,
@@ -3823,7 +3825,7 @@ describe('one latest price', () => {
 
   function notificationsFor(gameId: number, digestSend: boolean) {
     const evaluated = evaluateExplicitAlerts(
-      getActivePriceAlerts('default'),
+      getActivePriceAlerts('default', new Date('2026-12-20T19:00:00Z')),
       1,
       new Date('2026-12-20T19:00:00Z'),
       24,
@@ -3997,14 +3999,15 @@ describe('same-day baseline when price history begins today', () => {
   type Kind = (typeof kinds)[number];
 
   function readRows(kind: Kind) {
-    return kind === 'explicit' ? getActivePriceAlerts('default') : getAutoAlertCandidates('default', 50);
+    const now = new Date('2026-12-21T19:00:00.000Z');
+    return kind === 'explicit' ? getActivePriceAlerts('default', now) : getAutoAlertCandidates('default', 50, now);
   }
 
   function evaluateRun(kind: Kind, minSnapshots = 1) {
     const now = new Date('2026-12-21T19:00:00.000Z');
     return kind === 'explicit'
-      ? evaluateExplicitAlerts(getActivePriceAlerts('default'), minSnapshots, now, 24, false)
-      : evaluateAutoAlertCandidates(getAutoAlertCandidates('default', 50), minSnapshots, now, 24, false, 'default');
+      ? evaluateExplicitAlerts(getActivePriceAlerts('default', now), minSnapshots, now, 24, false)
+      : evaluateAutoAlertCandidates(getAutoAlertCandidates('default', 50, now), minSnapshots, now, 24, false, 'default');
   }
 
   function seedWatchedGame(kind: Kind, steamAppId: number, title: string) {
@@ -4067,7 +4070,7 @@ describe('same-day baseline when price history begins today', () => {
       } else {
         expect(first.notifications.map((n) => n.alertPayload?.currentPrice)).toEqual([4]);
         // Failed delivery: do not call onSent, so the low remains unannounced.
-        expect(getAutoAlertCandidates('default', 50)[0].lastAutoAlertAt).toBeNull();
+        expect(getAutoAlertCandidates('default', 50, new Date('2026-12-21T19:00:00.000Z'))[0].lastAutoAlertAt).toBeNull();
       }
       seedPriceSnapshot(testDb, gameId, {
         store: 'steam', snapshotDate: '2026-12-21', priceCurrent: 4, priceRegular: 20,
