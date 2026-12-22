@@ -98,6 +98,7 @@ function makeAlert(overrides: Record<string, unknown> = {}) {
     snapshotCount: 10,
     // Default null = "unknown snapshot age", which never suppresses the new-ATL bypass.
     latestSnapshotAt: null as string | null,
+    notifiedLowPrice: null as number | null,
     // Default null = launch unknown, so the short-history check never fires unless a test sets both.
     releaseDate: null as string | null,
     earliestSnapshotDate: null as string | null,
@@ -320,7 +321,7 @@ describe('checkPriceAlerts', () => {
         regularPrice: 19.99,
       })
     );
-    expect(mockUpdateNotified).toHaveBeenCalledWith(1);
+    expect(mockUpdateNotified).toHaveBeenCalledWith(1, 9.99);
     expect(result.stats.succeeded).toBe(1);
   });
 
@@ -564,6 +565,7 @@ describe('checkPriceAlerts', () => {
         snapshotCount: 1,
         // null = unknown snapshot age; alerts.ts:64 treats null and undefined alike.
         latestSnapshotAt: null as string | null,
+        notifiedLowPrice: null,
         releaseDate: null,
         earliestSnapshotDate: null,
       },
@@ -712,6 +714,38 @@ describe('checkPriceAlerts', () => {
     // It does belong in the morning still-at-ATL digest, though.
     expect(mockDiscord.sendAtlDigest).toHaveBeenCalledWith([
       expect.objectContaining({ title: 'Test Game', currentPrice: 33.45 }),
+    ], 'still');
+    expect(result.stats.succeeded).toBe(1);
+  });
+
+  it('does not re-fire when lastNotifiedAt equals the already-notified snapshot', async () => {
+    const at = '2026-12-20T18:00:00.000Z';
+    mockGetAlerts.mockReturnValue([
+      makeAlert({
+        currentPrice: 12,
+        regularPrice: 19.99,
+        discountPercent: 40,
+        targetPrice: null,
+        notifyOnThreshold: false,
+        notifyOnAllTimeLow: true,
+        isHistoricalLow: true,
+        historicalLowPrice: 9.99,
+        prevHistoricalLowPrice: 20,
+        lastNotifiedAt: at,
+        latestSnapshotAt: at,
+        snapshotCount: 4,
+        store: 'gog',
+      }),
+    ]);
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+
+    const result = await checkPriceAlerts();
+
+    expect(mockDiscord.sendPriceAlert).not.toHaveBeenCalled();
+    expect(mockDiscord.sendAtlDigest).toHaveBeenCalledTimes(1);
+    expect(mockDiscord.sendAtlDigest).toHaveBeenCalledWith([
+      expect.objectContaining({ title: 'Test Game', currentPrice: 12 }),
     ], 'still');
     expect(result.stats.succeeded).toBe(1);
   });
@@ -914,6 +948,7 @@ describe('checkPriceAlerts', () => {
         snapshotCount: 200,
         // null = unknown snapshot age; alerts.ts:64 treats null and undefined alike.
         latestSnapshotAt: null as string | null,
+        notifiedLowPrice: null,
         releaseDate: null,
         earliestSnapshotDate: null,
       },
@@ -936,6 +971,7 @@ describe('checkPriceAlerts', () => {
         snapshotCount: 200,
         // null = unknown snapshot age; alerts.ts:64 treats null and undefined alike.
         latestSnapshotAt: null as string | null,
+        notifiedLowPrice: null,
         releaseDate: null,
         earliestSnapshotDate: null,
       },
@@ -1671,6 +1707,7 @@ function makeCandidate(overrides: Record<string, unknown> = {}) {
     prevHistoricalLowPrice: null as number | null,
     snapshotCount: 10,
     latestSnapshotAt: null as string | null,
+    notifiedLowPrice: null as number | null,
     releaseDate: null as string | null,
     earliestSnapshotDate: null as string | null,
     ...overrides,
@@ -1866,7 +1903,7 @@ describe('evaluateAutoAlertCandidates (extraction fidelity)', () => {
     const candidates = [makeCandidate({ gameId: 60, currentPrice: 0 })];
     const real = evaluateAutoAlertCandidates(candidates, minSnapshots, now, alertThrottleHours, true, effectiveUserId);
     real.notifications[0].onSent();
-    expect(_mockUpdateAutoNotified).toHaveBeenCalledWith(60, effectiveUserId);
+    expect(_mockUpdateAutoNotified).toHaveBeenCalledWith(60, effectiveUserId, 0);
   });
 });
 
