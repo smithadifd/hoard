@@ -4092,6 +4092,7 @@ describe('price recurrence', () => {
       name: 'no earlier day',
       rows: [live(rday(98), 'A', 10), live(rday(99), 'A', 10), live(rday(100), 'A', 10)],
       kind: 'first-recorded',
+      releaseDate: 'Apr 9, 2026',
     },
     {
       name: 'unchanged regular price',
