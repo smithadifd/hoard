@@ -148,6 +148,61 @@ describe('buildDaySeries — the best price each day', () => {
 });
 
 describe('computePriceRecurrence — the current episode', () => {
+  it('anchors the reviewer example to latest live $12 despite same-day $8 and an earlier $10 record', () => {
+    for (const cheaper of [fill(100, 'A', 8), live(100, 'A', 8)]) {
+      const current = live(100, 'B', 12);
+      const rows = [fill(0, 'A', 10), fill(1, 'A', 20), cheaper, current];
+      expect(seriesAt(rows, 100, 100)).toBe(800);
+      const analysis = analyzePriceRecurrence(input(rows, { current }));
+      expect(analysis.recurrence).toMatchObject({
+        kind: 'repeat', previousLow: 10, priorEpisodes: 1, lastSeen: day(0),
+      });
+      expect(analysis.episodeStart).toBe(day(100));
+    }
+  });
+
+  it('anchors a cheaper same-day observation on the selected price and joins the preceding run', () => {
+    const current = live(100, 'A', 10);
+    const rows = [fill(0, 'A', 20), fill(98, 'A', 10), current, live(100, 'A', 1)];
+    expect(seriesAt(rows, 100, 100)).toBe(100);
+    const analysis = analyzePriceRecurrence(input(rows, { current }));
+    expect(analysis.episodeStart).toBe(day(98));
+    expect(analysis.recurrence).toMatchObject({
+      kind: 'new', previousLow: 20, priorEpisodes: 0, lastSeen: null,
+    });
+  });
+
+  it('anchors a dearer same-day observation without moving the selected price or episode', () => {
+    const current = live(100, 'A', 10);
+    const rows = [
+      fill(0, 'A', 10), fill(1, 'A', 20), fill(98, 'A', 10), current, live(100, 'B', 15),
+    ];
+    expect(seriesAt(rows, 100, 100)).toBe(1000);
+    const analysis = analyzePriceRecurrence(input(rows, { current }));
+    expect(analysis.episodeStart).toBe(day(98));
+    expect(analysis.recurrence).toMatchObject({
+      kind: 'repeat', previousLow: 10, priorEpisodes: 1, lastSeen: day(0),
+    });
+  });
+
+  it('anchors the only row of its day and history as first-recorded', () => {
+    const current = live(100, 'A', 8);
+    const analysis = analyzePriceRecurrence(input([current], { current, minSnapshots: 1 }));
+    expect(analysis.episodeStart).toBe(day(100));
+    expect(analysis.recurrence).toEqual({
+      kind: 'first-recorded', previousLow: null, priorEpisodes: 0, lastSeen: null, trackingSince: day(100),
+    });
+  });
+
+  it('anchors $8 today without hiding $2 yesterday behind the earlier $10 record', () => {
+    const rows = [fill(0, 'A', 10), live(99, 'A', 2), live(100, 'A', 8)];
+    const analysis = analyzePriceRecurrence(input(rows));
+    expect(analysis.episodeStart).toBe(day(100));
+    expect(analysis.recurrence).toMatchObject({
+      kind: 'repeat', previousLow: 2, priorEpisodes: 1, lastSeen: day(99),
+    });
+  });
+
   it('exactly 2 percent above the current price counts as at the low', () => {
     const rows = [
       fill(0, 'A', 10),

@@ -17,8 +17,9 @@
  *    store's earlier regular price.
  * 4. Otherwise build a day series of the best price, find the current episode
  *    (the trailing run of days within 2 percent of the current price on both
- *    sides, joined across fewer than 14 higher-price days; a lower day breaks
- *    the episode) and compare the current price with the lowest day before it:
+ *    sides, joined across fewer than 14 higher-price days; an earlier lower day
+ *    breaks the episode). Anchor today on the selected current row and compare
+ *    its price with the lowest day before the episode:
  *    `first-recorded` when there is no earlier day, `new` when strictly below
  *    it in exact cents, `repeat` otherwise.
  *
@@ -197,16 +198,22 @@ interface Episode {
   end: string;
 }
 
-/** Group low days, optionally bounding the current episode below as well as above. */
-function findEpisodes(series: DayPrice[], currentCents: number, boundedBelow = false): Episode[] {
+/** Group low days, optionally bounding below and anchoring the selected current row. */
+function findEpisodes(
+  series: DayPrice[],
+  currentCents: number,
+  boundedBelow = false,
+  anchorDate?: string,
+): Episode[] {
   const episodes: Episode[] = [];
   let lastLowDay: number | null = null;
   for (const d of series) {
-    if (boundedBelow && d.cents * 100 < currentCents * (100 - RECURRENCE_BAND_PERCENT)) {
+    const cents = d.date === anchorDate ? currentCents : d.cents;
+    if (boundedBelow && cents * 100 < currentCents * (100 - RECURRENCE_BAND_PERCENT)) {
       lastLowDay = null;
       continue;
     }
-    if (d.cents * 100 > currentCents * (100 + RECURRENCE_BAND_PERCENT)) continue;
+    if (cents * 100 > currentCents * (100 + RECURRENCE_BAND_PERCENT)) continue;
     const dn = dayNumber(d.date);
     const last = episodes[episodes.length - 1];
     if (last && lastLowDay !== null && dn - lastLowDay - 1 < RECURRENCE_JOIN_DAYS) {
@@ -260,7 +267,7 @@ export function analyzePriceRecurrence(input: PriceRecurrenceInput): PriceRecurr
   const series = buildDaySeries(input.rows, current.date);
   if (series.length === 0 || series[series.length - 1].date !== current.date) return verdict('unknown');
 
-  const episodes = findEpisodes(series, currentCents, true);
+  const episodes = findEpisodes(series, currentCents, true, current.date);
   const currentEpisode = episodes[episodes.length - 1];
   if (!currentEpisode || currentEpisode.end !== current.date) return verdict('unknown');
 
