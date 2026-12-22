@@ -808,6 +808,17 @@ export function reconcileOwnership(ownedGameIds: number[], userId: string): numb
 }
 
 /**
+ * The latest-price order over `ps_pick`: newest snapshot_date, then newest
+ * observed_at (NULL backfill last), then lowest price_current, then highest id.
+ * Shared by latestSnapshotIdSql and previousSnapshotIdSql so they cannot drift.
+ */
+const LATEST_PRICE_ORDER = sql`ps_pick.snapshot_date DESC,
+             ps_pick.observed_at IS NULL ASC,
+             ps_pick.observed_at DESC,
+             ps_pick.price_current ASC,
+             ps_pick.id DESC`;
+
+/**
  * Id of the one price_snapshots row that is the latest price for `gameIdExpr`.
  *
  * Order: newest snapshot_date, then newest observed_at (NULL backfill last),
@@ -836,12 +847,36 @@ export function latestSnapshotIdSql(
   return sql`(
     SELECT ps_pick.id FROM price_snapshots ps_pick
     WHERE ${where}
-    ORDER BY ps_pick.snapshot_date DESC,
-             ps_pick.observed_at IS NULL ASC,
-             ps_pick.observed_at DESC,
-             ps_pick.price_current ASC,
-             ps_pick.id DESC
+    ORDER BY ${LATEST_PRICE_ORDER}
     LIMIT 1
+  )`;
+}
+
+/**
+ * Id of the new-all-time-low baseline for `gameIdExpr`.
+ *
+ * Prefer the latest-price row dated before `currentDateExpr`, even when its
+ * historical low is NULL. This keeps an unannounced same-day low eligible
+ * after a store change. Only games with no earlier-date row fall back to the
+ * latest same-date row with a known historical low and observed_at strictly
+ * earlier than `currentObservedAtExpr`. NULL or equal/later observation times
+ * never qualify for that fallback. No qualifying row yields no id.
+ */
+export function previousSnapshotIdSql(
+  gameIdExpr: SQLWrapper,
+  currentDateExpr: SQLWrapper,
+  currentObservedAtExpr: SQLWrapper,
+): SQL {
+  return sql`COALESCE(
+    ${latestSnapshotIdSql(gameIdExpr, sql`date(${currentDateExpr}, '-1 day')`)},
+    (SELECT ps_pick.id FROM price_snapshots ps_pick
+    WHERE ps_pick.game_id = ${gameIdExpr}
+      AND ps_pick.snapshot_date = ${currentDateExpr}
+      AND ps_pick.observed_at < ${currentObservedAtExpr}
+      AND ps_pick.historical_low_price IS NOT NULL
+    ORDER BY ${LATEST_PRICE_ORDER}
+    LIMIT 1
+    )
   )`;
 }
 
@@ -5478,7 +5513,7 @@ export function getActivePriceAlerts(userId: string): ActiveAlertRow[] {
       ps.url as storeUrl,
       (SELECT ps_prev.historical_low_price
        FROM price_snapshots ps_prev
-       WHERE ps_prev.id = ${latestSnapshotIdSql(sql`g.id`, sql`date(ps.snapshot_date, '-1 day')`)}
+       WHERE ps_prev.id = ${previousSnapshotIdSql(sql`g.id`, sql`ps.snapshot_date`, sql`ps.observed_at`)}
       ) as prevHistoricalLowPrice,
       (SELECT COUNT(*) FROM price_snapshots ps_all WHERE ps_all.game_id = g.id) as snapshotCount,
       ps.created_at as latestSnapshotAt,
@@ -5737,7 +5772,7 @@ export function getAutoAlertCandidates(userId: string, minDealScore: number): Au
       ug.last_auto_alert_at as lastAutoAlertAt,
       (SELECT ps_prev.historical_low_price
        FROM price_snapshots ps_prev
-       WHERE ps_prev.id = ${latestSnapshotIdSql(sql`g.id`, sql`date(ps.snapshot_date, '-1 day')`)}
+       WHERE ps_prev.id = ${previousSnapshotIdSql(sql`g.id`, sql`ps.snapshot_date`, sql`ps.observed_at`)}
       ) as prevHistoricalLowPrice,
       (SELECT COUNT(*) FROM price_snapshots ps_all WHERE ps_all.game_id = g.id) as snapshotCount,
       ps.created_at as latestSnapshotAt,
