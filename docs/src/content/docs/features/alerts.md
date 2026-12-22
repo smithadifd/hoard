@@ -66,6 +66,12 @@ The default price sync schedule is every 12 hours (`CRON_PRICE_CHECK`, default `
 
 See [Architecture](/architecture/) for the full scheduler chain.
 
+## Stale prices
+
+A game's latest price is only treated as current while it is fresh. Its age is measured from when the price check last saw it (`observed_at`), or, for a row with no observation time (history backfill and older rows), from the end of its snapshot day in UTC. A latest price older than **36 hours** (`STALE_PRICE_HOURS` in `src/lib/db/price-age.ts`) is stale: the game is left out of explicit alerts, auto alerts and every digest until a fresh price arrives, so an ended sale cannot keep appearing in the still-at-ATL list. A price whose age cannot be worked out is treated the same way.
+
+Game cards, the game detail page and the watchlist still show a stale price, labelled with its age ("price from 5 days ago", or "price date unknown"). A current price carries no label. There is no setting for the threshold.
+
 ## Throttle and deduplication
 
 `ALERT_THROTTLE_HOURS` (default: `24`) sets the minimum gap between **individual** notifications for the same game. Before queuing an individual alert, the checker reads `lastNotifiedAt` from the alert record and computes how many hours have passed. If fewer than `alertThrottleHours` hours have elapsed, the alert is skipped and counted as throttled. A genuinely new ATL bypasses the throttle (it's fresh news). The throttle does **not** gate digest entries — those are limited by the once-daily digest window (the configurable digest hour) instead, so the daily list stays complete.

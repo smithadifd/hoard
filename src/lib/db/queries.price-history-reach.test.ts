@@ -91,10 +91,13 @@ describe('getPriceHistoryRetryCandidates (S4)', () => {
 });
 
 describe('alert rows carry launch + earliest snapshot (S9)', () => {
+  // The repro's latest snapshot is 2026-09-10; read it as current the next day.
+  const FIXTURE_NOW = new Date('2026-09-11T00:00:00Z');
+
   it('getActivePriceAlerts exposes releaseDate and earliestSnapshotDate', () => {
     const gameId = seedRepro();
     seedPriceAlert(testDb, gameId, { notifyOnAllTimeLow: true });
-    const [row] = getActivePriceAlerts('default');
+    const [row] = getActivePriceAlerts('default', FIXTURE_NOW);
     expect(row.gameId).toBe(gameId);
     expect(row.releaseDate).toBe(REPRO.releaseDate);
     expect(row.earliestSnapshotDate).toBe(REPRO.earliestSnapshot);
@@ -102,7 +105,7 @@ describe('alert rows carry launch + earliest snapshot (S9)', () => {
 
   it('getAutoAlertCandidates exposes releaseDate and earliestSnapshotDate', () => {
     const gameId = seedRepro();
-    const [row] = getAutoAlertCandidates('default', 55);
+    const [row] = getAutoAlertCandidates('default', 55, FIXTURE_NOW);
     expect(row.gameId).toBe(gameId);
     expect(row.releaseDate).toBe(REPRO.releaseDate);
     expect(row.earliestSnapshotDate).toBe(REPRO.earliestSnapshot);
