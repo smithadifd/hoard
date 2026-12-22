@@ -73,7 +73,8 @@ describe('openDbReadOnly', () => {
     const naming = (pattern: RegExp) =>
       sources.filter((name) => pattern.test(readFileSync(join(SRC, name), 'utf8'))).sort();
     expect(naming(/\bopenDbReadOnly\b/)).toEqual(['lib/db/index.ts', 'lib/pageCheck.ts']);
-    expect(naming(/(from|import\()\s*['"][^'"]*\/pageCheck['"]/)).toEqual([]);
+    // Any form: `from '…'`, `import '…'`, `import('…')` and `require('…')`.
+    expect(naming(/\b(from|import|require)\s*\(?\s*['"][^'"]*\/pageCheck['"]/)).toEqual([]);
   });
 });
 
