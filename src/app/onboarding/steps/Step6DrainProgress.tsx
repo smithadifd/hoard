@@ -13,6 +13,7 @@ const STAGE_LABELS: Record<DrainStage, string> = {
   metadata: 'Metadata',
   hltb: 'Play-time (HLTB)',
   reviews: 'Reviews',
+  'steam-playtime': 'Reviewer hours (Steam)',
 };
 
 export function Step6DrainProgress({ step, totalSteps, onNext, onBack }: StepProps) {
@@ -64,7 +65,7 @@ export function Step6DrainProgress({ step, totalSteps, onNext, onBack }: StepPro
   const isPaused = progress?.paused === true;
   const isRunning = progress?.running === true;
 
-  const stagesInOrder: DrainStage[] = ['price-history', 'metadata', 'hltb', 'reviews'];
+  const stagesInOrder: DrainStage[] = ['price-history', 'metadata', 'hltb', 'reviews', 'steam-playtime'];
 
   return (
     <StepLayout
@@ -129,7 +130,7 @@ export function Step6DrainProgress({ step, totalSteps, onNext, onBack }: StepPro
           ))
       )}
 
-      {/* When nothing has happened yet, show all four planned stages as pending. */}
+      {/* When nothing has happened yet, show that the drain is starting. */}
       {progress?.mode !== 'cron-only' &&
         progress?.overallProcessed === 0 &&
         !isComplete &&

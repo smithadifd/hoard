@@ -106,11 +106,11 @@ Step 5 of the wizard asks you to pick a drain mode. The drain orchestrator runs 
 
 | Mode | Stages | Library size estimate | When to pick it |
 |---|---|---|---|
-| **Full** | Price history → metadata → HLTB (capped at 300 games) → reviews | ~45 min for 500 games | You want the dashboard fully populated tonight. |
+| **Full** | Price history → metadata → HLTB (capped at 300 games) → reviews → Steam reviewer hours | ~45 min for 500 games | You want the dashboard fully populated tonight. |
 | **Lite** | Price history → metadata | ~12 min for 500 games | You want price charts now and are happy to wait for HLTB and reviews to fill in over the week. |
 | **Cron-only** | _(no drain)_ | Instant | You'll let the scheduled cron tasks chew through the queue on their own. |
 
-If the drain hits an upstream rate-limit it pauses for 24 hours and surfaces a banner; cron picks up the queue on its next firing. You can resume manually from **Settings → Onboarding → Run drain again**.
+If the drain hits an upstream rate-limit it pauses for 24 hours and surfaces a banner; cron picks up the queue on its next firing. The Steam reviewer-hours stage is the exception: it samples in the same batches as the nightly job, and a throttled Steam response ends only that stage, so the drain still finishes and the nightly job samples the games it did not reach. You can resume manually from **Settings → Onboarding → Run drain again**.
 
 ## What runs on cron after onboarding
 
