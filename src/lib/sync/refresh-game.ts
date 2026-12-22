@@ -17,12 +17,10 @@ import { games } from '../db/schema';
 import { getSteamClient } from '../steam/client';
 import {
   updateGameReviewData,
-  updateGameSteamPlaytime,
   recordSteamPlaytimeFailure,
 } from '../db/queries';
 import { saveStoreDetails } from './store-details';
-import { computePlaytimeStats } from '../utils/playtime';
-import { STEAM_PLAYTIME_MIN_SAMPLE } from '../playtimeSource';
+import { applyReviewPlaytimeRead } from './steam-playtime';
 
 export interface GameRefreshResult {
   reviews: 'updated' | 'unavailable' | 'error';
@@ -66,21 +64,12 @@ export async function refreshGameFromSources(gameId: number): Promise<GameRefres
     console.error(`[RefreshGame] Steam details/reviews for "${game.title}":`, error);
   }
 
-  // 2. Reviewer playtime median. Sampled whatever the schedule says.
+  // 2. Reviewer playtime median. Sampled whatever the schedule says, and
+  // classified exactly as the nightly batch does: an unreadable or throttled
+  // response is reported as an error and never counts as a miss.
   try {
-    const playtimes = await steam.getReviewPlaytimes(game.steamAppId);
-    // null means the Steam request failed: report it, and don't count a miss.
-    const stats = playtimes === null ? undefined : computePlaytimeStats(playtimes);
-    if (stats === undefined) {
-      recordSteamPlaytimeFailure(game.id);
-      result.playtime = 'error';
-    } else if (stats && stats.sampleSize >= STEAM_PLAYTIME_MIN_SAMPLE) {
-      updateGameSteamPlaytime(game.id, stats);
-      result.playtime = 'updated';
-    } else {
-      updateGameSteamPlaytime(game.id, null);
-      result.playtime = 'too_few_reviews';
-    }
+    const { outcome } = applyReviewPlaytimeRead(game.id, await steam.readReviewPlaytimes(game.steamAppId));
+    result.playtime = outcome === 'sample' ? 'updated' : outcome === 'small' ? 'too_few_reviews' : 'error';
   } catch (error) {
     console.error(`[RefreshGame] Steam playtime for "${game.title}":`, error);
     recordSteamPlaytimeFailure(game.id);

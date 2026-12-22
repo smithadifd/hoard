@@ -96,6 +96,153 @@ export function isSteamPlaytimeDue(game: SteamPlaytimeState, now: Date): boolean
   return age >= (gaveUp ? STEAM_PLAYTIME_GAVE_UP_RETRY_DAYS : STEAM_PLAYTIME_MISS_RETRY_DAYS);
 }
 
+/** Games sampled per scheduled run. */
+export const STEAM_PLAYTIME_BATCH_SIZE = 50;
+/** Batch slots held for owned games that are not on any wishlist. */
+export const STEAM_PLAYTIME_OWNED_SLOTS = 10;
+/** Most catch-up entries (see {@link steamPlaytimeDueReason}) in one batch. */
+export const STEAM_PLAYTIME_CATCH_UP_PER_RUN = 10;
+
+/**
+ * Why a game is due a reviewer-playtime sample:
+ * - `missing`: no median yet, and due per {@link isSteamPlaytimeDue}.
+ * - `refresh`: a stored median has aged out, or a re-sample is retrying.
+ * - `catch_up`: not due on its backoff, but its misses predate attempt
+ *   tracking and no readable Steam response has been recorded since. Earlier
+ *   code counted an unreadable response as a miss, so an outage could park a
+ *   game on the long give-up backoff. One readable answer (a sample or a real
+ *   small one) ends catch-up for that game, and the normal backoff applies.
+ */
+export type SteamPlaytimeDueReason = 'missing' | 'refresh' | 'catch_up';
+
+export function steamPlaytimeDueReason(
+  game: SteamPlaytimeState,
+  hasRecordedRead: boolean,
+  now: Date,
+): SteamPlaytimeDueReason | null {
+  if (game.isReleased === false) return null;
+  const hasMedian = game.steamPlaytimeMedian !== null && game.steamPlaytimeMedian !== undefined;
+  if (isSteamPlaytimeDue(game, now)) return hasMedian ? 'refresh' : 'missing';
+  if (!hasRecordedRead && (game.steamPlaytimeMissCount ?? 0) > 0) return 'catch_up';
+  return null;
+}
+
+export interface SteamPlaytimeCandidate extends SteamPlaytimeState {
+  id: number;
+  reviewCount: number | null | undefined;
+  /** On at least one user's wishlist (not locally removed). */
+  wishlisted: boolean;
+  /** Owned by at least one user. */
+  owned: boolean;
+  /** Last sampling attempt of any outcome, or null if none is recorded. */
+  lastAttemptAt: string | null;
+  hasRecordedRead: boolean;
+}
+
+export interface SteamPlaytimeBatchOptions {
+  batchSize?: number;
+  ownedSlots?: number;
+  catchUpLimit?: number;
+}
+
+function compareCandidates(a: SteamPlaytimeCandidate, b: SteamPlaytimeCandidate): number {
+  const aHas = a.steamPlaytimeMedian !== null && a.steamPlaytimeMedian !== undefined ? 1 : 0;
+  const bHas = b.steamPlaytimeMedian !== null && b.steamPlaytimeMedian !== undefined ? 1 : 0;
+  if (aHas !== bHas) return aHas - bHas;
+  // Never-attempted first, then the longest-waiting: a game that keeps failing
+  // moves behind the rest of its tier instead of holding the head of the queue.
+  if (a.lastAttemptAt !== b.lastAttemptAt) {
+    if (a.lastAttemptAt === null) return -1;
+    if (b.lastAttemptAt === null) return 1;
+    return a.lastAttemptAt < b.lastAttemptAt ? -1 : 1;
+  }
+  const reviews = (b.reviewCount ?? 0) - (a.reviewCount ?? 0);
+  return reviews !== 0 ? reviews : a.id - b.id;
+}
+
+/**
+ * Spread `minor` evenly through `major`, so an early stop still reaches some of
+ * both. The head of `major` always goes first.
+ */
+function interleave<T>(major: T[], minor: T[]): T[] {
+  const total = major.length + minor.length;
+  const slots = new Set(minor.map((_, k) => {
+    const slot = Math.floor(((k + 0.5) * total) / minor.length);
+    return major.length > 0 ? Math.max(1, slot) : slot;
+  }));
+  const out: T[] = [];
+  let a = 0;
+  let b = 0;
+  for (let i = 0; i < total; i++) {
+    if ((slots.has(i) && b < minor.length) || a >= major.length) out.push(minor[b++]);
+    else out.push(major[a++]);
+  }
+  return out;
+}
+
+/**
+ * The bounded sampling batch, shared by every automatic caller.
+ *
+ * Candidates arrive one row per game (deduplicated across users and
+ * collections). Wishlist games come first: a game on any wishlist is sampled
+ * as a wishlist game even if someone also owns it. Up to
+ * {@link STEAM_PLAYTIME_OWNED_SLOTS} slots go to owned-only games whenever any
+ * are due, so the library advances under constant wishlist pressure; unused
+ * slots on either side go to the other. Catch-up entries are capped per batch.
+ * Within each side, games with no median come first, then the least recently
+ * attempted. Owned games are spread through the batch rather than appended, so
+ * a run cut short by throttling or cancellation still reaches some of them.
+ */
+export function planSteamPlaytimeBatch<T extends SteamPlaytimeCandidate>(
+  candidates: T[],
+  now: Date,
+  options: SteamPlaytimeBatchOptions = {},
+): Array<T & { reason: SteamPlaytimeDueReason }> {
+  const batchSize = options.batchSize ?? STEAM_PLAYTIME_BATCH_SIZE;
+  const ownedSlots = Math.min(options.ownedSlots ?? STEAM_PLAYTIME_OWNED_SLOTS, batchSize);
+  const catchUpLimit = options.catchUpLimit ?? STEAM_PLAYTIME_CATCH_UP_PER_RUN;
+
+  const wishlist: Array<T & { reason: SteamPlaytimeDueReason }> = [];
+  const owned: Array<T & { reason: SteamPlaytimeDueReason }> = [];
+  const seen = new Set<number>();
+  for (const candidate of candidates) {
+    if (seen.has(candidate.id)) continue;
+    seen.add(candidate.id);
+    const reason = steamPlaytimeDueReason(candidate, candidate.hasRecordedRead, now);
+    if (reason === null) continue;
+    if (candidate.wishlisted) wishlist.push({ ...candidate, reason });
+    else if (candidate.owned) owned.push({ ...candidate, reason });
+  }
+  wishlist.sort(compareCandidates);
+  owned.sort(compareCandidates);
+
+  let catchUps = 0;
+  const taken = new Set<number>();
+  const take = (queue: Array<T & { reason: SteamPlaytimeDueReason }>, limit: number, catchUpBudget = catchUpLimit) => {
+    const picked: Array<T & { reason: SteamPlaytimeDueReason }> = [];
+    for (const item of queue) {
+      if (picked.length >= limit) break;
+      if (taken.has(item.id)) continue;
+      if (item.reason === 'catch_up') {
+        if (catchUps >= catchUpBudget) continue;
+        catchUps++;
+      }
+      taken.add(item.id);
+      picked.push(item);
+    }
+    return picked;
+  };
+
+  const ownedRegular = owned.filter((item) => item.reason !== 'catch_up').length;
+  const ownedCatchUp = owned.length - ownedRegular;
+  const reserve = Math.min(ownedSlots, ownedRegular + Math.min(ownedCatchUp, catchUpLimit));
+  const ownedCatchUpReserve = Math.min(ownedCatchUp, catchUpLimit, Math.max(0, reserve - ownedRegular));
+  const wishlistPicked = take(wishlist, batchSize - reserve, catchUpLimit - ownedCatchUpReserve);
+  const ownedPicked = take(owned, batchSize - wishlistPicked.length);
+  const wishlistRest = take(wishlist, batchSize - wishlistPicked.length - ownedPicked.length);
+  return interleave([...wishlistPicked, ...wishlistRest], ownedPicked);
+}
+
 /**
  * Whether a young game with no HLTB match is due a retry outside the normal
  * miss-count backoff. HLTB entries for a new game often appear weeks after
