@@ -193,11 +193,25 @@ describe('"By year bought" table', () => {
     expect(y2024.gameIds).toEqual([1, 2]);
     expect(y2024.games).toEqual({ count: 2, total: 3, percent: 67 });
     expect(y2024.spent).toBe(0.3);
-    expect(y2024.play.hour_plus.count).toBe(1);
-    expect(y2024.play.none.count).toBe(1);
-    expect(rowByKey(out.byYear, 'year:2023').spent).toBe(19.99);
+    expect(y2024.play.hour_plus).toEqual({ count: 1, total: 2, percent: 50 });
+    expect(y2024.play.under_hour).toEqual({ count: 0, total: 2, percent: 0 });
+    expect(y2024.play.none).toEqual({ count: 1, total: 2, percent: 50 });
+    const y2023 = rowByKey(out.byYear, 'year:2023');
+    expect(y2023.play.hour_plus).toEqual({ count: 0, total: 1, percent: 0 });
+    expect(y2023.play.under_hour).toEqual({ count: 1, total: 1, percent: 100 });
+    expect(y2023.play.none).toEqual({ count: 0, total: 1, percent: 0 });
+    expect(y2023.spent).toBe(19.99);
     // The undated game is outside this table.
     expect(out.byYear.covered).toBe(3);
+  });
+
+  it('rounds each price to cents before summing yearly spend', () => {
+    const out = compute([
+      game({ gameId: 1, purchasedAt: '2024-01-01', pricePaid: 0.29 }),
+      game({ gameId: 2, purchasedAt: '2024-02-01', pricePaid: 0.29 }),
+      game({ gameId: 3, purchasedAt: '2024-03-01', pricePaid: 0.29 }),
+    ]);
+    expect(rowByKey(out.byYear, 'year:2024').spent).toBe(0.87);
   });
 
   it('marks the current year (from the injected clock) year-to-date, and only it', () => {
