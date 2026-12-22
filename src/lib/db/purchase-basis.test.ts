@@ -2,10 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
-import { createTestDb, seedGame, seedPriceSnapshot, seedUserGame } from './test-helpers';
+import { createTestDb, seedGame, seedPriceAlert, seedPriceSnapshot, seedUserGame } from './test-helpers';
 import type { TestDb } from './test-helpers';
 import { games, priceSnapshots, userGames } from './schema';
-import { calculateDealScore } from '@/lib/scoring/engine';
+import { AUTO_ALERT_MIN_DEAL_SCORE, calculateDealScore } from '@/lib/scoring/engine';
 
 let db: TestDb;
 vi.mock('@/lib/db/index', async () => ({
@@ -16,6 +16,7 @@ vi.mock('@/lib/auth-helpers', () => ({ requireUserIdFromRequest: async () => 'de
 vi.mock('@/lib/onboarding/milestones', () => ({ milestones: {} }));
 
 import {
+  getActivePriceAlerts,
   getAutoAlertCandidates,
   getDealScoreDistribution,
   getEnrichedGameById,
@@ -377,6 +378,32 @@ describe('lookups and lists carry the preference (rule 1)', () => {
     const listed = getEnrichedGames({ view: 'wishlist' }, 1, 24, USER).games.find((g) => g.id === id)!;
     expect(listed.playtimeSource).toBe('auto');
     expect(listed.playtimeSourceChosenAt).toBeUndefined();
+  });
+});
+
+describe('alert queries return the purchase-basis inputs', () => {
+  /** A released, wishlisted game at its low with a fresh price and a score over the auto-alert gate. */
+  function seedAlertable(membershipOverrides: { isWatchlisted?: boolean } = {}): number {
+    const id = seedTitle();
+    // 'steam_reviews' is not the column default, so the value can only come from this row.
+    seedUserGame(db, id, { isWishlisted: true, playtimeSource: 'steam_reviews', ...membershipOverrides });
+    seedPrice(id, scoreFor(50));
+    return id;
+  }
+
+  const inputs = { playtimeSource: 'steam_reviews', steamPlaytimeMedian: 50, isReleased: true };
+
+  it('getActivePriceAlerts carries them on a watched game', () => {
+    const id = seedAlertable({ isWatchlisted: true });
+    seedPriceAlert(db, id);
+    expect(getActivePriceAlerts(USER)).toEqual([expect.objectContaining({ gameId: id, ...inputs })]);
+  });
+
+  it('getAutoAlertCandidates carries them on a wishlisted game with no alert', () => {
+    const id = seedAlertable();
+    expect(getAutoAlertCandidates(USER, AUTO_ALERT_MIN_DEAL_SCORE)).toEqual([
+      expect.objectContaining({ gameId: id, ...inputs }),
+    ]);
   });
 });
 
