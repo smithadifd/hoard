@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { Clock, Star, DollarSign, TrendingDown, Users } from 'lucide-react';
 import type { EnrichedGame } from '@/types';
-import { resolveEffectivePlaytime } from '@/lib/scoring/engine';
+import { purchaseBasisLabel, resolvePurchaseBasis } from '@/lib/scoring/engine';
 import { DealIndicator } from '@/components/prices/DealIndicator';
 import { ValueReceivedIndicator } from '@/components/prices/ValueReceivedIndicator';
 import { ValueTargetNote } from '@/components/prices/ValueTargetNote';
@@ -23,14 +23,19 @@ interface GameCardProps {
 }
 
 export function GameCard({ game, from }: GameCardProps) {
-  // The playtime basis actually driving $/hour — lets the duration chip name
-  // that source, and lets the value-target note stay distinct from it.
-  const { source: effectivePlaytimeSource, hours: effectivePlaytimeHours } = resolveEffectivePlaytime({
-    playtimeSource: game.playtimeSource,
+  // The purchase basis actually driving $/hour — the same resolution the deal
+  // score used — lets the duration chip name that source, and lets the
+  // value-target note stay distinct from it.
+  const basis = resolvePurchaseBasis({
+    playtimePreference: game.playtimeSource ?? null,
     hltbMain: game.hltbMain ?? null,
+    hltbManual: game.hltbManual ?? null,
     steamPlaytimeMedian: game.steamPlaytimeMedian ?? null,
+    steamPlaytimeSampleSize: game.steamPlaytimeSampleSize ?? null,
     isReleased: game.isReleased ?? null,
   });
+  const { source: effectivePlaytimeSource, hours: effectivePlaytimeHours } = basis;
+  const basisLabel = purchaseBasisLabel(basis, game.playtimeSourceChosenAt);
   return (
     <Link
       href={gameDetailHref(game.id, from)}
@@ -125,23 +130,17 @@ export function GameCard({ game, from }: GameCardProps) {
             <span className="text-[10px] text-muted-foreground/60">No reviews</span>
           )}
 
-          {/* Duration — HLTB main story, or the Steam-review median when HLTB is
-              missing (the same basis $/hour falls back to). */}
-          {effectivePlaytimeSource === 'hltb' && game.hltbMain !== undefined && game.hltbMain > 0 ? (
-            <span
-              className="flex items-center gap-1 font-label"
-              title={game.hltbManual ? 'Manually entered main-story estimate' : 'HowLongToBeat main-story estimate'}
-            >
+          {/* Duration — the purchase basis behind $/hour: story hours (cached or
+              entered) or the reviewers' median playtime, named by its source. */}
+          {effectivePlaytimeSource === 'hltb' && effectivePlaytimeHours !== null && effectivePlaytimeHours > 0 ? (
+            <span className="flex items-center gap-1 font-label" title={basisLabel}>
               <Clock className="h-3 w-3" />
-              {game.hltbMain}h {game.hltbManual ? 'manual' : 'HLTB'}
+              {effectivePlaytimeHours}h {basis.storyOrigin === 'manual' ? 'manual' : 'HLTB'}
             </span>
-          ) : effectivePlaytimeSource === 'steam_reviews' && game.steamPlaytimeMedian !== undefined ? (
-            <span
-              className="flex items-center gap-1 font-label"
-              title={`Median of ${game.steamPlaytimeSampleSize ?? 0} Steam reviewers' playtime`}
-            >
+          ) : effectivePlaytimeSource === 'steam_reviews' && effectivePlaytimeHours !== null ? (
+            <span className="flex items-center gap-1 font-label" title={basisLabel}>
               <Users className="h-3 w-3" />
-              ~{game.steamPlaytimeMedian}h reviews
+              ~{effectivePlaytimeHours}h reviewers&apos; median
             </span>
           ) : game.reviewScore !== undefined ? (
             <span className="text-[10px] text-muted-foreground/60">No duration</span>
@@ -208,7 +207,7 @@ export function GameCard({ game, from }: GameCardProps) {
             hourlyRate={game.valueTargetHourlyRate}
             estimateSource={effectivePlaytimeSource}
             estimateHours={effectivePlaytimeHours}
-            estimateManual={game.hltbManual === true}
+            estimateManual={basis.storyOrigin === 'manual'}
           />
         )}
 

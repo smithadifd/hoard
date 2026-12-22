@@ -85,9 +85,11 @@ async function exportDemoDatabase(sourceDbPath) {
 
         // No real ownership, playtime, purchases, ratings or backlog history.
         // Defaults plus fixed timestamps make all demo relationships synthetic.
+        // Synthetic rows are fresh memberships, so they carry the automatic
+        // purchase basis a new row gets, not the legacy DDL default.
         db.exec(`
-          INSERT INTO user_games (user_id, game_id, is_owned, created_at, updated_at)
-          SELECT 'demo', id, 1, '2000-01-01 00:00:00', '2000-01-01 00:00:00'
+          INSERT INTO user_games (user_id, game_id, is_owned, playtime_source, created_at, updated_at)
+          SELECT 'demo', id, 1, 'auto', '2000-01-01 00:00:00', '2000-01-01 00:00:00'
           FROM games ORDER BY id
         `);
       })();

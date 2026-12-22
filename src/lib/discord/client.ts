@@ -136,6 +136,8 @@ export class DiscordClient {
     store: string;
     storeUrl: string;
     dollarsPerHour?: number;
+    /** Names the hours behind dollarsPerHour (purchaseBasisLabel). */
+    dollarsPerHourBasis?: string;
     reviewDescription?: string;
     dealScore?: number;
     /** New low, repeat or not judgeable (priceRecurrence.ts), for the run's date. */
@@ -197,7 +199,9 @@ export class DiscordClient {
     if (game.dollarsPerHour !== undefined) {
       embed.fields!.push({
         name: '$/Hour',
-        value: `$${game.dollarsPerHour.toFixed(2)}/hr`,
+        value: game.dollarsPerHourBasis
+          ? `$${game.dollarsPerHour.toFixed(2)}/hr (${game.dollarsPerHourBasis})`
+          : `$${game.dollarsPerHour.toFixed(2)}/hr`,
         inline: true,
       });
     }

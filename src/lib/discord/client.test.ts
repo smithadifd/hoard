@@ -243,6 +243,28 @@ describe('DiscordClient', () => {
       expect(dollarField).toBeDefined();
       expect(dollarField.value).toBe('$2.50/hr');
     });
+
+    it('names the hours behind $/hr when the payload carries its basis', async () => {
+      const mockFetch = vi.spyOn(global, 'fetch').mockResolvedValue(
+        new Response(null, { status: 204 })
+      );
+
+      await client.sendPriceAlert({
+        title: 'Game',
+        currentPrice: 10,
+        regularPrice: 20,
+        historicalLow: 10,
+        discountPercent: 50,
+        store: 'Steam',
+        storeUrl: 'https://store.steampowered.com/app/1',
+        dollarsPerHour: 2.50,
+        dollarsPerHourBasis: "Automatic: ~4h reviewers' median playtime (from 40 reviews)",
+      });
+
+      const body = JSON.parse(mockFetch.mock.calls[0][1]!.body as string);
+      const dollarField = body.embeds[0].fields.find((f: { name: string }) => f.name === '$/Hour');
+      expect(dollarField.value).toBe("$2.50/hr (Automatic: ~4h reviewers' median playtime (from 40 reviews))");
+    });
   });
 
   describe('sendAtlDigest', () => {

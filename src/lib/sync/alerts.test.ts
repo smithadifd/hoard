@@ -133,6 +133,11 @@ function makeAlertRow(overrides: Record<string, unknown> = {}) {
     storeUrl: 'https://store.steam/app/440',
     reviewDescription: 'Very Positive',
     hltbMain: 10,
+    hltbManual: null as boolean | null,
+    steamPlaytimeMedian: null as number | null,
+    steamPlaytimeSampleSize: null as number | null,
+    playtimeSource: 'hltb' as string | null,
+    isReleased: true as boolean | null,
     targetPrice: 10.00,
     notifyOnThreshold: true,
     notifyOnAllTimeLow: true,
@@ -581,6 +586,11 @@ describe('checkPriceAlerts', () => {
         steamAppId: 999,
         reviewDescription: 'Very Positive',
         hltbMain: 10,
+        hltbManual: null as boolean | null,
+        steamPlaytimeMedian: null as number | null,
+        steamPlaytimeSampleSize: null as number | null,
+        playtimeSource: 'hltb' as string | null,
+        isReleased: true as boolean | null,
         currentPrice: 4.99,
         regularPrice: 9.99,
         discountPercent: 50,
@@ -964,6 +974,11 @@ describe('checkPriceAlerts', () => {
         steamAppId: 100,
         reviewDescription: 'Very Positive',
         hltbMain: 10,
+        hltbManual: null as boolean | null,
+        steamPlaytimeMedian: null as number | null,
+        steamPlaytimeSampleSize: null as number | null,
+        playtimeSource: 'hltb' as string | null,
+        isReleased: true as boolean | null,
         currentPrice: 21.49,
         regularPrice: 49.99,
         discountPercent: 57,
@@ -988,6 +1003,11 @@ describe('checkPriceAlerts', () => {
         steamAppId: 101,
         reviewDescription: 'Very Positive',
         hltbMain: 10,
+        hltbManual: null as boolean | null,
+        steamPlaytimeMedian: null as number | null,
+        steamPlaytimeSampleSize: null as number | null,
+        playtimeSource: 'hltb' as string | null,
+        isReleased: true as boolean | null,
         currentPrice: 4.99,
         regularPrice: 9.99,
         discountPercent: 50,
@@ -1450,6 +1470,48 @@ describe('checkPriceAlerts', () => {
     );
   });
 
+  it('Y4: an automatic row\'s $/hr uses the reviewers\' median, as its score does, and names it', async () => {
+    const alert = makeAlert({
+      currentPrice: 30.00,
+      targetPrice: 40.00,
+      hltbMain: 20,
+      steamPlaytimeMedian: 50,
+      steamPlaytimeSampleSize: 120,
+      playtimeSource: 'auto',
+    });
+    mockGetAlerts.mockReturnValue([alert]);
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+
+    await checkPriceAlerts();
+
+    expect(mockDiscord.sendPriceAlert).toHaveBeenCalledWith(expect.objectContaining({
+      dollarsPerHour: 0.6,
+      dollarsPerHourBasis: "Automatic: ~50h reviewers' median playtime (from 120 reviews)",
+    }));
+  });
+
+  it('Y5: a legacy row\'s $/hr stays on its story hours', async () => {
+    const alert = makeAlert({
+      currentPrice: 30.00,
+      targetPrice: 40.00,
+      hltbMain: 20,
+      steamPlaytimeMedian: 50,
+      steamPlaytimeSampleSize: 120,
+      playtimeSource: 'hltb',
+    });
+    mockGetAlerts.mockReturnValue([alert]);
+    const mockDiscord = makeMockDiscord();
+    mockGetDiscordClient.mockReturnValue(mockDiscord);
+
+    await checkPriceAlerts();
+
+    expect(mockDiscord.sendPriceAlert).toHaveBeenCalledWith(expect.objectContaining({
+      dollarsPerHour: 1.5,
+      dollarsPerHourBasis: '20h main story (HowLongToBeat, cached)',
+    }));
+  });
+
   it('omits $/hr when hltbMain is null', async () => {
     const alert = makeAlert({
       currentPrice: 10.00,
@@ -1730,6 +1792,11 @@ function makeCandidateRow(overrides: Record<string, unknown> = {}) {
     steamAppId: 500,
     reviewDescription: 'Very Positive',
     hltbMain: 10,
+    hltbManual: null as boolean | null,
+    steamPlaytimeMedian: null as number | null,
+    steamPlaytimeSampleSize: null as number | null,
+    playtimeSource: 'hltb' as string | null,
+    isReleased: true as boolean | null,
     currentPrice: 9.99,
     regularPrice: 19.99,
     discountPercent: 50,

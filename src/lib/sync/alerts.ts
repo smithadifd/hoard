@@ -15,6 +15,7 @@
 
 import { getEffectiveConfig } from '../config';
 import { getDiscordClient } from '../discord/client';
+import { purchaseBasisLabel, resolvePurchaseBasis } from '../scoring/engine';
 import { assessHistoryReach, isHistoryShort } from './history-reach';
 import { milestones } from '../onboarding/milestones';
 import { emitNotification, type DispatchResult } from '../notifications/dispatch';
@@ -255,9 +256,20 @@ function digestEntry(row: WithRecurrence<ActiveAlertRow | AutoAlertCandidate>, s
 
 function buildAlertPayload(alert: WithRecurrence<ActiveAlertRow | AutoAlertCandidate>, dealScore?: number) {
   const steamAppId = alert.steamAppId;
+  // Same purchase basis as the deal score, so the $/hr and its source agree.
+  const basis = resolvePurchaseBasis({
+    playtimePreference: alert.playtimeSource,
+    hltbMain: alert.hltbMain,
+    hltbManual: alert.hltbManual,
+    steamPlaytimeMedian: alert.steamPlaytimeMedian,
+    steamPlaytimeSampleSize: alert.steamPlaytimeSampleSize,
+    isReleased: alert.isReleased,
+  });
   let dollarsPerHour: number | undefined;
-  if (alert.hltbMain && alert.hltbMain > 0) {
-    dollarsPerHour = alert.currentPrice / alert.hltbMain;
+  let dollarsPerHourBasis: string | undefined;
+  if (basis.hours !== null && basis.hours > 0) {
+    dollarsPerHour = alert.currentPrice / basis.hours;
+    dollarsPerHourBasis = purchaseBasisLabel(basis);
   }
 
   return {
@@ -270,6 +282,7 @@ function buildAlertPayload(alert: WithRecurrence<ActiveAlertRow | AutoAlertCandi
     store: alert.store,
     storeUrl: ('storeUrl' in alert ? alert.storeUrl : null) ?? `https://store.steampowered.com/app/${steamAppId}`,
     dollarsPerHour,
+    dollarsPerHourBasis,
     reviewDescription: alert.reviewDescription ?? undefined,
     dealScore,
     recurrence: alert.priceRecurrence ?? null,

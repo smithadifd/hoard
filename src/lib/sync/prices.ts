@@ -8,7 +8,7 @@
 
 import { getEffectiveConfig } from '../config';
 import { getITADClient, getAndResetItadApiCalls } from '../itad/client';
-import { calculateDealScore, getEffectivePlaytimeHours } from '../scoring/engine';
+import { calculateDealScore, resolvePurchaseBasis } from '../scoring/engine';
 import {
   getGamesForPriceSync,
   bulkUpdateGameItadIds,
@@ -140,12 +140,14 @@ export async function syncPrices(onProgress?: ProgressCallback, signal?: AbortSi
           regularPrice,
           historicalLow: historicalLowPrice ?? currentPrice,
           reviewPercent: game.reviewScore,
-          hltbMainHours: getEffectivePlaytimeHours({
-            playtimeSource: game.playtimeSource,
+          hltbMainHours: resolvePurchaseBasis({
+            playtimePreference: game.playtimeSource,
             hltbMain: game.hltbMain,
+            hltbManual: game.hltbManual,
             steamPlaytimeMedian: game.steamPlaytimeMedian,
+            steamPlaytimeSampleSize: game.steamPlaytimeSampleSize,
             isReleased: game.isReleased,
-          }),
+          }).hours,
           personalInterest: game.personalInterest ?? 3,
         }, weights, thresholds);
         dealScoreValue = score.overall;

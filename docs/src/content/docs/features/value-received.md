@@ -28,6 +28,8 @@ The 80% floor for "realized" is deliberate: HowLongToBeat is a crowd-sourced est
 
 The summary states hours played against that same estimate, such as "6.5h played of ~12h estimated — value building", never a percent of the main story. A played game with no estimate shows its hours played only.
 
+When a game has no story time and its baseline is the Steam reviewers' median playtime instead, the same tiers apply but the comparison is named for what it is: the detail card reads **Playtime vs reviewers' median** and the summary reads "24h played of ~30h reviewers' median". Reviewers' playtime is how long other players played, not the length of the game, so it is never called the main story. This baseline is separate from the purchase basis behind the deal score: a game on the Automatic purchase basis is still graded here against its story time when it has one.
+
 ### Money lens (once you record a price)
 
 On a game's detail page, the **What you paid** card lets you enter the purchase price. It's optional, and it's the only honest source — Steam's API doesn't expose what you actually paid, and Hoard won't invent a number for you. Recording a price unlocks the money lens: your *realized* dollars-per-hour, graded against the exact same per-review-tier thresholds the deal score uses.

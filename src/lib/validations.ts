@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PLAYTIME_PREFERENCES } from './playtimeSource';
 
 // ============================================
 // Helpers
@@ -116,8 +117,8 @@ export const gameUpdateSchema = z.object({
   hltbCompletionist: z.number().min(0).max(10000).nullable().optional(),
   // Story-time exclusion flag kept from the retired scheduled lookup (true = excluded)
   hltbExcluded: z.boolean().optional(),
-  // Which playtime basis feeds $/hour scoring for this game
-  playtimeSource: z.enum(['hltb', 'steam_reviews']).optional(),
+  // Explicit purchase-basis selection ('auto' | 'hltb' | 'steam_reviews'); stamped on write
+  playtimeSource: z.enum(PLAYTIME_PREFERENCES).optional(),
 });
 
 export const interestSchema = z.object({

@@ -446,6 +446,8 @@ export function ensureSchema(sqlite: BetterSqlite3.Database) {
     `ALTER TABLE user_games ADD COLUMN purchased_at_suggested TEXT`,
     // Notification prices (migration 0023).
     `ALTER TABLE user_games ADD COLUMN last_auto_alert_price REAL`,
+    // Explicit purchase-basis selection stamp (migration 0024).
+    `ALTER TABLE user_games ADD COLUMN playtime_source_chosen_at TEXT`,
   ];
   for (const stmt of USER_GAMES_BACKFILL_COLUMNS) {
     try {

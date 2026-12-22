@@ -8,6 +8,7 @@ import type { ValueReceivedTier, ValueReceivedLens, BetPayoff } from '@/lib/scor
 import type { ValueTargetState } from '@/lib/scoring/valueTargetCopy';
 import type { CompletionStatus, BacklogState } from '@/lib/backlog/lifecycle';
 import type { PriceRecurrence } from '@/lib/scoring/priceRecurrence';
+import type { PlaytimePreference } from '@/lib/playtimeSource';
 
 export type { CompletionStatus, BacklogState } from '@/lib/backlog/lifecycle';
 
@@ -41,8 +42,13 @@ export interface EnrichedGame {
   steamPlaytimeSampleSize?: number;
   /** Consecutive failed/too-small Steam review samples (detail-view auto-fetch guard). */
   steamPlaytimeMissCount?: number;
-  /** Which playtime basis feeds $/hour scoring for this game. */
-  playtimeSource?: 'hltb' | 'steam_reviews';
+  /**
+   * Stored purchase-basis preference (normalized). A lookup with no membership
+   * row reads as 'auto'. Resolve the actual source with resolvePurchaseBasis.
+   */
+  playtimeSource?: PlaytimePreference;
+  /** ISO time of the user's explicit basis selection; undefined = never chosen. */
+  playtimeSourceChosenAt?: string;
 
   // User relationship
   isOwned: boolean;

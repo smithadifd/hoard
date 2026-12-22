@@ -69,8 +69,34 @@ describe('GameCard pre-purchase value target', () => {
       playtimeSource: 'hltb',
       isReleased: true,
     })} from="wishlist" />);
-    expect(screen.getByText('~10h reviews')).toBeTruthy();
+    expect(screen.getByText("~10h reviewers' median")).toBeTruthy();
     expect(screen.getByText(/Steam reviewer median \(10 hours\)/)).toBeTruthy();
+  });
+
+  it('D3: an automatic row with no usable median shows its entered story hours as the basis', () => {
+    render(<GameCard game={wishlistGame({
+      hltbMain: 12,
+      hltbManual: true,
+      steamPlaytimeMedian: 30,
+      steamPlaytimeSampleSize: 5,
+      playtimeSource: 'auto',
+      isReleased: true,
+    })} from="wishlist" />);
+    const chip = screen.getByText('12h manual');
+    expect(chip.getAttribute('title')).toBe('Automatic: 12h main story (entered by you)');
+  });
+
+  it('D6: an automatic row with a usable median names the reviewers\' median, not story time', () => {
+    render(<GameCard game={wishlistGame({
+      hltbMain: 12,
+      steamPlaytimeMedian: 30,
+      steamPlaytimeSampleSize: 40,
+      playtimeSource: 'auto',
+      isReleased: true,
+    })} from="wishlist" />);
+    const chip = screen.getByText("~30h reviewers' median");
+    expect(chip.getAttribute('title')).toBe("Automatic: ~30h reviewers' median playtime (from 40 reviews)");
+    expect(screen.getByText(/Steam reviewer median \(30 hours\)/)).toBeTruthy();
   });
 
   it('shows the positive-tier target when reviews are unknown and there is no duration', () => {

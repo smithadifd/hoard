@@ -12,7 +12,7 @@ process.env.DATABASE_URL = TMP_DB;
 
 // NOTE: deliberately NOT mocking './index' — we want the real bootstrap.
 import { getDb } from './index';
-import { insertPlaytimeSnapshot, getPlaytimeHistory, setCompletionStatus, updateAlertLastNotified, updateAutoAlertLastNotified, upsertUserGame, updateUserGame } from './queries';
+import { insertPlaytimeSnapshot, getPlaytimeHistory, setCompletionStatus, setPlaytimeSource, updateAlertLastNotified, updateAutoAlertLastNotified, upsertUserGame, updateUserGame } from './queries';
 
 afterAll(() => {
   try {
@@ -108,6 +108,18 @@ describe('ensureSchema bootstrap (dev path, no migrations)', () => {
       .toEqual({ notified_price: 5, last_notified_at: expect.any(String) });
     expect(client.prepare('SELECT last_auto_alert_price, last_auto_alert_at FROM user_games WHERE game_id = ?').get(gameId))
       .toEqual({ last_auto_alert_price: 5, last_auto_alert_at: expect.any(String) });
+  });
+
+  it('adds the basis-choice stamp so an explicit selection works without migrations', () => {
+    const client = getDb().$client;
+    expect(client.prepare(`SELECT type, "notnull", dflt_value FROM pragma_table_xinfo('user_games') WHERE name = ?`).get('playtime_source_chosen_at'))
+      .toEqual({ type: 'TEXT', notnull: 0, dflt_value: null });
+    const info = client.prepare(`INSERT INTO games (steam_app_id, title) VALUES (?, ?)`).run(102, 'Chosen');
+    const gameId = Number(info.lastInsertRowid);
+    upsertUserGame(gameId, { isWishlisted: true }, 'default');
+    expect(setPlaytimeSource(gameId, 'hltb', 'default')).toBe(true);
+    expect(client.prepare('SELECT playtime_source, playtime_source_chosen_at FROM user_games WHERE game_id = ?').get(gameId))
+      .toEqual({ playtime_source: 'hltb', playtime_source_chosen_at: expect.any(String) });
   });
 
   it('adds the purchase-date columns so a dated price confirm works without migrations', () => {

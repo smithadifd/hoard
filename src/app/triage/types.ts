@@ -1,3 +1,5 @@
+import type { PlaytimePreference } from '@/lib/playtimeSource';
+
 export interface TriageGame {
   id: number;
   steamAppId: number;
@@ -13,7 +15,8 @@ export interface TriageGame {
   steamPlaytimeMedian: number | null;
   steamPlaytimeSampleSize: number | null;
   steamPlaytimeMissCount: number | null;
-  playtimeSource: 'hltb' | 'steam_reviews';
+  playtimeSource: PlaytimePreference;
+  playtimeSourceChosenAt: string | null;
   currentPrice: number | null;
   personalInterest: number;
   interestRatedAt: string | null;

@@ -6,7 +6,41 @@ import {
   verdictText,
   computeBetPayoff,
   getValueReceivedBaselineHours,
+  resolveValueReceivedBaseline,
 } from './valueReceived';
+
+describe('reviewer-median baseline wording (V2)', () => {
+  it('names a reviewer-median baseline as such, never as an estimated or story length', () => {
+    const vr = calculateValueReceived({
+      playtimeMinutes: 24 * 60,
+      hltbMainHours: 30,
+      baselineSource: 'steam_reviews',
+      reviewPercent: 85,
+      pricePaid: null,
+    });
+    expect(vr.tier).toBe('realized');
+    expect(vr.summary).toBe("24h played of ~30h reviewers' median — value realized");
+    expect(vr.summary).not.toMatch(/estimated|main story/);
+  });
+
+  it('keeps the story-baseline wording and the tier math unchanged', () => {
+    const vr = calculateValueReceived({ playtimeMinutes: 24 * 60, hltbMainHours: 30, baselineSource: 'hltb', reviewPercent: 85, pricePaid: null });
+    expect(vr.tier).toBe('realized');
+    expect(vr.summary).toBe('24h played of ~30h estimated — value realized');
+  });
+
+  it('V1: the baseline stays story-first for an automatic row, apart from the purchase basis', () => {
+    expect(resolveValueReceivedBaseline({ playtimeSource: 'auto', hltbMain: 20, steamPlaytimeMedian: 60, isReleased: true }))
+      .toEqual({ source: 'hltb', hours: 20 });
+    expect(resolveValueReceivedBaseline({ playtimeSource: 'hltb', hltbMain: null, steamPlaytimeMedian: 30, isReleased: true }))
+      .toEqual({ source: 'steam_reviews', hours: 30 });
+  });
+
+  it('V3: realized $/hr is price paid over the hours you played, whatever the estimate', () => {
+    const vr = calculateValueReceived({ playtimeMinutes: 600, hltbMainHours: 50, baselineSource: 'steam_reviews', reviewPercent: 85, pricePaid: 20 });
+    expect(vr.realizedDollarsPerHour).toBe(2);
+  });
+});
 
 // Base input: 10h played, 10h HLTB main (ratio 1.0 → realized), 85% reviews (VP → $3/hr), no price.
 function makeInput(overrides: Partial<Parameters<typeof calculateValueReceived>[0]> = {}) {

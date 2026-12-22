@@ -100,10 +100,16 @@ export const userGames = sqliteTable('user_games', {
   playtimeMinutes: integer('playtime_minutes').default(0),
   playtimeRecentMinutes: integer('playtime_recent_minutes').default(0), // last 2 weeks
   lastPlayed: text('last_played'), // ISO date
-  // Which playtime basis feeds $/hour scoring for this game: 'hltb' (default) or
-  // 'steam_reviews' (median of sampled reviewer playtime). Each falls back to the
-  // other when its own source has no data — see getEffectivePlaytimeHours.
+  // Which playtime basis feeds $/hour scoring for this game (resolvePurchaseBasis):
+  // 'auto' (a usable Steam reviewer median, then story hours), 'hltb' (story hours
+  // first — the legacy default or a deliberate story choice) or 'steam_reviews'.
+  // The DDL default stays 'hltb' so old rows and old builds read unchanged; every
+  // application insert writes NEW_MEMBERSHIP_PLAYTIME_PREFERENCE ('auto')
+  // explicitly in its VALUES.
   playtimeSource: text('playtime_source').notNull().default('hltb'),
+  // When the user last explicitly chose the basis (ISO). NULL = never chosen:
+  // an automatic default or a legacy row. Only setPlaytimeSource writes it.
+  playtimeSourceChosenAt: text('playtime_source_chosen_at'),
   // Personal scoring
   personalInterest: integer('personal_interest').default(3), // 1-5 scale — pre-purchase enthusiasm ("the bet")
   interestRatedAt: text('interest_rated_at'), // ISO date — NULL means never explicitly rated

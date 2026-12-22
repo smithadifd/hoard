@@ -236,6 +236,12 @@ Deploys stay from `main` by `scripts/deploy.sh`, unchanged: a release or tag dep
   limiting, CSP nonce, and demo blocking all live there.
 - **Clients are server-only.** Never import a `src/lib/{source}/client.ts` from a `'use client'`
   component.
+- **Purchase basis.** Every buy-side hours figure ($/hr, deal score, stored `deal_score`, alert
+  payloads) comes from `resolvePurchaseBasis` in `src/lib/scoring/engine.ts`; never read `hltbMain`
+  or `steamPlaytimeMedian` directly for it. A new `user_games` insert sets
+  `playtimeSource: NEW_MEMBERSHIP_PLAYTIME_PREFERENCE` in its VALUES and never in its conflict
+  `set` (`src/lib/db/purchase-basis.test.ts` enforces this). Story-progress meanings (finish soon,
+  remaining hours, short-game counts) read `storyHours` only.
 
 ## Environment
 

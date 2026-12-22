@@ -28,7 +28,7 @@ export interface UpNextCandidate {
   backlogState: BacklogState | null;
   priority: number | null;
   playtimeMinutes: number;
-  /** Effective playtime basis in hours (resolveEffectivePlaytime — never raw hltbMain). */
+  /** Story hours (storyHours — never the reviewer median): sizes completion and "finish soon". */
   effectiveHours: number | null;
   reviewScore: number | null;
   personalInterest: number; // 1-5
