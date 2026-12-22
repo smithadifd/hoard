@@ -31,10 +31,12 @@ const NO_HISTORY = 'IsThereAnyDeal has no price history for this game yet.';
 const EMPTY_MESSAGES = [FETCHING, COULD_NOT_FETCH, NOT_LINKED, NO_HISTORY];
 const JUST_STARTED = 'Price tracking just started for this game.';
 const READ_FAILED = 'Failed to load price history';
+const NOT_LATEST = 'Could not load the latest prices.';
 
 const ENSURE = '/api/games/1/prices/ensure-history';
 const MANUAL = '/api/games/1/prices/history';
 const READ = '/api/games/1/prices?limit=5000';
+const OTHER_GAME_READ = '/api/games/2/prices?limit=5000';
 
 type Reply = () => Response | Promise<Response>;
 
@@ -42,6 +44,7 @@ let ensure: Reply;
 let manual: Reply;
 /** One reply per chart read; the last one repeats. */
 let reads: Reply[];
+let otherGameRead: Reply;
 const fetchMock = vi.fn();
 
 function row(snapshotDate: string) {
@@ -106,10 +109,12 @@ beforeEach(() => {
   ensure = ensured(NOTHING_DUE);
   manual = failure(500);
   reads = [prices()];
+  otherGameRead = prices();
   fetchMock.mockImplementation(async (url: string) => {
     if (url === ENSURE) return ensure();
     if (url === MANUAL) return manual();
     if (url === READ) return (reads.length > 1 ? reads.shift()! : reads[0])();
+    if (url === OTHER_GAME_READ) return otherGameRead();
     throw new Error(`Unexpected request: ${url}`);
   });
   vi.stubGlobal('fetch', fetchMock);
@@ -308,6 +313,7 @@ describe('a failed chart read', () => {
     render(chartPage());
     await settle();
     expect(screen.getByText(READ_FAILED)).toBeTruthy();
+    expect(screen.queryByText(NOT_LATEST)).toBeNull();
     expect(emptyMessages()).toEqual([]);
     expect(screen.queryByText(JUST_STARTED)).toBeNull();
   });
@@ -323,5 +329,90 @@ describe('a failed chart read', () => {
     await settle();
     expect(screen.queryByText(READ_FAILED)).toBeNull();
     expect(screen.getByTestId('chart')).toBeTruthy();
+  });
+});
+
+describe('a failed reload', () => {
+  const twoDays = prices('2026-12-02', '2026-12-01');
+  const nothingNew: Reply = () => Response.json({ data: { gameId: 1, events: 2, inserted: 0, skipped: 2 } });
+
+  it.each<[string, Reply]>([
+    ['an error status', failureWith([])],
+    ['a network failure', () => Promise.reject(new TypeError('offline'))],
+  ])('after %s keeps the chart, says it is not the latest, and asks for nothing more', async (_case, reply) => {
+    ensure = ensured(BACKFILLED);
+    reads = [twoDays, reply];
+    render(chartPage());
+    await settle();
+    expect(screen.getByTestId('chart').textContent).toBe('2026-12-01 2026-12-02');
+    expect(screen.getByText(NOT_LATEST)).toBeTruthy();
+    expect(screen.queryByText(READ_FAILED)).toBeNull();
+    expect(counts()).toEqual({ ensure: 1, reads: 2, refreshes: 1 });
+    expect(sent(MANUAL)).toHaveLength(0);
+  });
+
+  it('keeps the tracking-just-started view for one day of prices', async () => {
+    ensure = ensured(BACKFILLED);
+    reads = [prices('2026-12-01'), failure(500)];
+    render(chartPage());
+    await settle();
+    expect(sent(READ)).toHaveLength(2);
+    expect(screen.getByText(JUST_STARTED)).toBeTruthy();
+    expect(buttons()).toEqual(['Backfill from ITAD']);
+    expect(screen.getByText(NOT_LATEST)).toBeTruthy();
+    expect(screen.queryByText(READ_FAILED)).toBeNull();
+  });
+
+  it('keeps the rows through a second failure, and drops the line after the next good read', async () => {
+    ensure = ensured(BACKFILLED);
+    manual = nothingNew;
+    reads = [twoDays, failure(500), failure(500), prices('2026-12-03', '2026-12-02', '2026-12-01')];
+    render(chartPage());
+    await settle();
+    await press('Refresh from ITAD');
+    expect(sent(READ)).toHaveLength(3);
+    expect(screen.getByTestId('chart').textContent).toBe('2026-12-01 2026-12-02');
+    expect(screen.getByText(NOT_LATEST)).toBeTruthy();
+
+    await press('Refresh from ITAD');
+    expect(sent(READ)).toHaveLength(4);
+    expect(screen.getByTestId('chart').textContent).toBe('2026-12-01 2026-12-02 2026-12-03');
+    expect(screen.queryByText(NOT_LATEST)).toBeNull();
+  });
+
+  it('says the history failed to load when the last good read had no prices', async () => {
+    ensure = ensured(BACKFILLED);
+    reads = [prices(), failure(500)];
+    render(chartPage());
+    await settle();
+    expect(sent(READ)).toHaveLength(2);
+    expect(screen.getByText(READ_FAILED)).toBeTruthy();
+    expect(screen.queryByText(NOT_LATEST)).toBeNull();
+    expect(emptyMessages()).toEqual([]);
+  });
+
+  it("never shows one game's prices for another, while its read runs or after it fails", async () => {
+    const page = (gameId: number) => (
+      <PriceHistoryProvider gameId={gameId}>
+        <PriceHistoryChart gameId={gameId} />
+      </PriceHistoryProvider>
+    );
+    const reply = deferred<Response>();
+    reads = [twoDays];
+    otherGameRead = () => reply.promise;
+    const view = render(page(1));
+    await settle();
+    expect(screen.getByTestId('chart')).toBeTruthy();
+
+    view.rerender(page(2));
+    await settle();
+    expect(sent(OTHER_GAME_READ)).toHaveLength(1);
+    expect(screen.queryByTestId('chart')).toBeNull();
+
+    reply.resolve(Response.json({ error: 'no' }, { status: 500 }));
+    await settle();
+    expect(screen.queryByTestId('chart')).toBeNull();
+    expect(screen.getByText(READ_FAILED)).toBeTruthy();
+    expect(screen.queryByText(NOT_LATEST)).toBeNull();
   });
 });

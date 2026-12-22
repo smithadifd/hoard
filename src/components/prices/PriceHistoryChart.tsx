@@ -29,9 +29,11 @@ interface PriceHistoryChartProps {
   gameId: number;
 }
 
-/** The last finished price read, and which reload it answered. */
+/** The last finished price read, and which game and reload it answered. */
 interface PriceRead {
+  gameId: number;
   reloadKey: number;
+  /** After a failed read, still the rows of the last good read of this game. */
   rows: PriceSnapshot[];
   failed: boolean;
 }
@@ -265,7 +267,8 @@ function BackfillControl({
 
 export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
   const { reloadKey, reloadChart } = usePriceHistory();
-  const [read, setRead] = useState<PriceRead | null>(null);
+  const [lastRead, setLastRead] = useState<PriceRead | null>(null);
+  const read = lastRead?.gameId === gameId ? lastRead : null;
   const data = read?.rows ?? NO_ROWS;
   // `userSelectedRange === null` means "follow auto-default" (widest range that fits the data).
   const [userSelectedRange, setUserSelectedRange] = useState<number | null>(null);
@@ -277,10 +280,16 @@ export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
         if (!res.ok) throw new Error(`Price read failed: ${res.status}`);
         const json = (await res.json()) as { data: PriceSnapshot[] };
         const rows = [...json.data].reverse();
-        if (!cancelled) setRead({ reloadKey, rows, failed: false });
+        if (!cancelled) setLastRead({ gameId, reloadKey, rows, failed: false });
       })
       .catch(() => {
-        if (!cancelled) setRead({ reloadKey, rows: [], failed: true });
+        if (cancelled) return;
+        setLastRead(last => ({
+          gameId,
+          reloadKey,
+          rows: last?.gameId === gameId ? last.rows : [],
+          failed: true,
+        }));
       });
     return () => { cancelled = true; };
   }, [gameId, reloadKey]);
@@ -326,9 +335,9 @@ export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
   }, []);
 
   if (!read) return <ChartSkeleton />;
-  if (read.failed) return <p className="text-sm text-muted-foreground">Failed to load price history</p>;
 
   if (data.length === 0) {
+    if (read.failed) return <p className="text-sm text-muted-foreground">Failed to load price history</p>;
     return (
       <div className="flex flex-col items-center justify-center gap-3 py-8 text-center text-muted-foreground">
         <TrendingDown className="h-8 w-8 opacity-50" />
@@ -336,6 +345,10 @@ export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
       </div>
     );
   }
+
+  const notLatest = read.failed && (
+    <p className="text-xs text-muted-foreground mt-2">Could not load the latest prices.</p>
+  );
 
   if (!hasData && data.length < 2) {
     return (
@@ -348,6 +361,7 @@ export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
           </p>
         </div>
         <BackfillControl gameId={gameId} onComplete={reloadChart} />
+        {notLatest}
       </div>
     );
   }
@@ -468,6 +482,7 @@ export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
           </AreaChart>
         </ResponsiveContainer>
       </div>
+      {notLatest}
     </div>
   );
 }
