@@ -3737,10 +3737,10 @@ export function bulkInsertPriceSnapshots(
 
 export function getGameItadInfo(
   gameId: number
-): { id: number; itadGameId: string | null; title: string } | null {
+): { id: number; steamAppId: number; itadGameId: string | null; title: string } | null {
   const db = getDb();
   const row = db
-    .select({ id: games.id, itadGameId: games.itadGameId, title: games.title })
+    .select({ id: games.id, steamAppId: games.steamAppId, itadGameId: games.itadGameId, title: games.title })
     .from(games)
     .where(eq(games.id, gameId))
     .get();

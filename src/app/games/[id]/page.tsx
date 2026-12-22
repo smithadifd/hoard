@@ -28,6 +28,7 @@ import { SteamPlaytimeAutoFetch } from '@/components/games/SteamPlaytimeAutoFetc
 import { PlaytimeSourceToggle } from '@/components/games/PlaytimeSourceToggle';
 import { PlaytimeComparison } from '@/components/games/PlaytimeComparison';
 import { resolveBackTarget } from '@/lib/utils/backNav';
+import { isDemoMode } from '@/lib/demo';
 
 export const dynamic = 'force-dynamic';
 
@@ -430,6 +431,9 @@ export default async function GameDetailPage({
             reviewLastUpdated={game.reviewLastUpdated}
             hltbLastUpdated={game.hltbLastUpdated}
             priceLastUpdated={game.priceLastUpdated}
+            followed={game.isWishlisted || game.isWatchlisted}
+            heldUnreleased={game.isReleased === false}
+            demoMode={isDemoMode()}
           />
         </div>
 

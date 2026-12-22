@@ -185,8 +185,15 @@ export class ITADClient {
    *
    * Response from ITAD is: { prices: [...], bundles: [...] }
    * We unwrap and return just the prices array.
+   *
+   * A failed batch contributes nothing to the result; `onFailedBatch` receives
+   * its ids, so a caller can tell them from ids ITAD did not answer for.
    */
-  async getOverview(gameIds: string[], country: string = 'US'): Promise<ITADOverviewPrice[]> {
+  async getOverview(
+    gameIds: string[],
+    country: string = 'US',
+    onFailedBatch?: (ids: string[]) => void
+  ): Promise<ITADOverviewPrice[]> {
     if (gameIds.length === 0) return [];
 
     const allResults: ITADOverviewPrice[] = [];
@@ -202,10 +209,13 @@ export class ITADClient {
         );
         if (data?.prices && Array.isArray(data.prices)) {
           allResults.push(...data.prices);
+        } else {
+          onFailedBatch?.(batch);
         }
       } catch (error) {
         if (isITADAuthError(error)) throw error;
         console.error(`ITAD overview batch failed at ${i}:`, error);
+        onFailedBatch?.(batch);
       }
 
       if (i + BATCH_SIZE < gameIds.length) {

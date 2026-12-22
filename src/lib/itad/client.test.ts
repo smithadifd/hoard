@@ -104,6 +104,31 @@ describe('ITADClient', () => {
     });
   });
 
+  describe('getOverview failed batches', () => {
+    const ids = Array.from({ length: 201 }, (_, i) => `itad-${i}`);
+
+    it('reports the ids of the batch that failed, and no others', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.spyOn(global, 'fetch')
+        .mockResolvedValueOnce(new Response(JSON.stringify({ prices: [], bundles: [] }), { status: 200 }))
+        .mockResolvedValueOnce(new Response(null, { status: 500, statusText: 'Server Error' }));
+      const onFailedBatch = vi.fn();
+
+      await client.getOverview(ids, 'US', onFailedBatch);
+
+      expect(onFailedBatch.mock.calls).toEqual([[['itad-200']]]);
+    });
+
+    it('reports a reply without a price list as a failed batch', async () => {
+      vi.spyOn(global, 'fetch').mockResolvedValue(new Response('{}', { status: 200 }));
+      const onFailedBatch = vi.fn();
+
+      await client.getOverview(['itad-1'], 'US', onFailedBatch);
+
+      expect(onFailedBatch.mock.calls).toEqual([[['itad-1']]]);
+    });
+  });
+
   describe('fetchWithTimeout', () => {
     beforeEach(() => {
       vi.useFakeTimers();
