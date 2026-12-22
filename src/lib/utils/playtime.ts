@@ -1,3 +1,5 @@
+import { STEAM_PLAYTIME_MIN_SAMPLE, storyHours } from '../playtimeSource';
+
 /**
  * Playtime statistics helpers.
  *
@@ -37,5 +39,68 @@ export function computePlaytimeStats(minutes: number[]): PlaytimeStats | null {
   return {
     medianHours: Math.round((med / 60) * 10) / 10, // one decimal place
     sampleSize: positive.length,
+  };
+}
+
+export interface PlaytimeComparisonInput {
+  hltbMain?: number | null;
+  hltbManual?: boolean | null;
+  steamPlaytimeMedian?: number | null;
+  steamPlaytimeSampleSize?: number | null;
+  isReleased?: boolean | null;
+}
+
+export type PlaytimeComparison =
+  | {
+      /** The reviewers' median relative to the main story. */
+      kind: 'above' | 'below' | 'equal';
+      reviewerHours: number;
+      storyHours: number;
+      /** Absolute gap between the two figures above; 0 when equal. */
+      differenceHours: number;
+      sampleSize: number;
+      storyOrigin: 'cached' | 'manual';
+    }
+  | { kind: 'single-source'; source: 'hltb' | 'steam_reviews' }
+  | { kind: 'insufficient-sample' }
+  | { kind: 'neither' };
+
+/** Hours in whole tenths, the precision shown. Null when absent, invalid or under 0.1h. */
+function toTenths(hours: number | null | undefined): number | null {
+  if (typeof hours !== 'number' || !Number.isFinite(hours)) return null;
+  const tenths = Math.round(hours * 10);
+  return tenths > 0 ? tenths : null;
+}
+
+/**
+ * Compare the Steam reviewers' median with the main-story length.
+ *
+ * Takes the two stored measures, never a resolved purchase basis: a basis can
+ * fall back from one source to the other, which would compare a figure with
+ * itself. The result is descriptive only and feeds no score, sort or alert.
+ *
+ * There is a comparison only when both sides are usable: a positive main story,
+ * and a positive median from at least STEAM_PLAYTIME_MIN_SAMPLE reviews of a
+ * game that is not unreleased (a pre-launch median is noise). The gap is taken
+ * between the rounded figures, so what is displayed always adds up.
+ */
+export function comparePlaytimes(game: PlaytimeComparisonInput): PlaytimeComparison {
+  const story = toTenths(storyHours(game));
+  const median = game.isReleased === false ? null : toTenths(game.steamPlaytimeMedian);
+  const sampleSize = game.steamPlaytimeSampleSize ?? 0;
+
+  if (median === null) {
+    return story === null ? { kind: 'neither' } : { kind: 'single-source', source: 'hltb' };
+  }
+  if (!(sampleSize >= STEAM_PLAYTIME_MIN_SAMPLE)) return { kind: 'insufficient-sample' };
+  if (story === null) return { kind: 'single-source', source: 'steam_reviews' };
+
+  return {
+    kind: median > story ? 'above' : median < story ? 'below' : 'equal',
+    reviewerHours: median / 10,
+    storyHours: story / 10,
+    differenceHours: Math.abs(median - story) / 10,
+    sampleSize,
+    storyOrigin: game.hltbManual === true ? 'manual' : 'cached',
   };
 }

@@ -177,6 +177,66 @@ describe('purchase basis on the detail view', () => {
   });
 });
 
+describe('reviewer hours against story length on the detail view', () => {
+  const both = { hltbMain: 20, steamPlaytimeMedian: 50, steamPlaytimeSampleSize: 1200, isReleased: true };
+
+  async function renderPage(game: Record<string, unknown>) {
+    getGame.mockReturnValue(pricedWishlist(game));
+    render(await GameDetailPage({ params: Promise.resolve({ id: '1' }), searchParams: Promise.resolve({}) }));
+    return screen.queryByTestId('playtime-comparison');
+  }
+
+  it.each([
+    ['above', 50, "Reviewers' median is 30 hours more than the main story", '50 hours', /side content, idle time, multiplayer or repeat play/],
+    ['below', 19, "Reviewers' median is 1 hour less than the main story", '19 hours', /before the story is finished/],
+    ['equal', 20, "Reviewers' median and the main story match at 20 hours", '20 hours', /does not show that reviewers finished/],
+  ] as const)('%s: names the gap, both sources and the sample', async (_kind, median, headline, shown, explanation) => {
+    const section = await renderPage({ ...both, steamPlaytimeMedian: median });
+    expect(screen.getByText(headline)).toBeTruthy();
+    expect(screen.getByText(`Reviewers' median: ${shown} (Steam, from 1,200 reviews)`)).toBeTruthy();
+    expect(screen.getByText('Main story: 20 hours (HowLongToBeat, cached)')).toBeTruthy();
+    expect(section?.textContent).toMatch(explanation);
+    expect(section?.textContent).not.toMatch(/replayab|completionist|\d\s*[x×%]/i);
+  });
+
+  it('names a main story the user entered', async () => {
+    await renderPage({ ...both, hltbManual: true });
+    expect(screen.getByText('Main story: 20 hours (entered by you)')).toBeTruthy();
+  });
+
+  it('stays the same whichever $/hour basis is selected', async () => {
+    const seen: string[] = [];
+    const bases: string[] = [];
+    for (const playtimeSource of ['auto', 'hltb', 'steam_reviews']) {
+      const section = await renderPage({ ...both, playtimeSource });
+      seen.push(section?.textContent ?? 'missing');
+      bases.push(screen.getByTestId('purchase-basis').textContent ?? '');
+      cleanup();
+    }
+    expect(bases[0]).toContain('50h');
+    expect(bases[1]).toContain('20h main story');
+    expect(seen[0]).toContain('30 hours more than the main story');
+    expect(new Set(seen).size).toBe(1);
+  });
+
+  it.each([
+    ['a story basis that fell back to the median', { hltbMain: undefined, playtimeSource: 'hltb' }, /~50h reviewers' median playtime$/],
+    ['a zero main story', { hltbMain: 0 }, /~50h reviewers' median playtime$/],
+    ['a reviews basis that fell back to the story', { steamPlaytimeMedian: undefined, playtimeSource: 'steam_reviews' }, /^20h main$/],
+    ['a nonpositive median', { steamPlaytimeMedian: 0 }, /^20h main$/],
+    ['too few reviews', { steamPlaytimeSampleSize: 19 }, /^20h main$/],
+    ['an unreleased game', { isReleased: false }, /^20h main$/],
+  ])('shows no comparison for %s and keeps the single figure', async (_case, overrides, tile) => {
+    expect(await renderPage({ ...both, ...overrides })).toBeNull();
+    expect(screen.queryByText(/than the main story|match at/)).toBeNull();
+    expect(screen.getByText(tile)).toBeTruthy();
+  });
+
+  it('also compares for a looked-up game that has not been added', async () => {
+    expect(await renderPage({ ...both, source: 'lookup', isWishlisted: false })).not.toBeNull();
+  });
+});
+
 it('keeps a free offer and an invalid target as separate detail-view states', async () => {
   getGame.mockReturnValue(pricedWishlist({
     currentPrice: 0,

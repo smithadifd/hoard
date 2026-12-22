@@ -110,6 +110,8 @@ A too-small re-sample keeps the old median but retries after 2 days (30 days aft
 
 **Comparisons without story times:** Steam reviewer hours (see [Steam Web API](#steam-web-api)) need no account and are collected during onboarding and nightly. They describe how long reviewers played, not how long a game takes to finish.
 
+**Reviewer hours against story length:** when a released game has both a main-story time and a reviewers' median from at least 20 reviews, its detail page says how many hours the median is above or below the main story, or that they match, and names each source: the number of reviews, and whether the main story is cached or entered by you. Read it as a description, not a replayability score. Time beyond the story can be side content, idle time, multiplayer or repeat play, and Hoard cannot tell which; a lower median can simply mean people reviewed the game before finishing it. The comparison always uses the two stored figures, so changing the $/hour basis does not change it, and it has no effect on deal scores, sorting, progress or alerts. If either figure is missing, not positive or drawn from too few reviews, there is no comparison and any figure Hoard does have is still shown on its own.
+
 ---
 
 ## Discord webhooks

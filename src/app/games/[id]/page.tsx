@@ -24,6 +24,7 @@ import { ITADOverviewCard } from '@/components/games/ITADOverviewCard';
 import { AddToWishlistCTA } from '@/components/games/AddToWishlistCTA';
 import { SteamPlaytimeAutoFetch } from '@/components/games/SteamPlaytimeAutoFetch';
 import { PlaytimeSourceToggle } from '@/components/games/PlaytimeSourceToggle';
+import { PlaytimeComparison } from '@/components/games/PlaytimeComparison';
 import { EnsurePriceHistory } from '@/components/games/EnsurePriceHistory';
 import { resolveBackTarget } from '@/lib/utils/backNav';
 
@@ -215,6 +216,10 @@ export default async function GameDetailPage({
               </div>
             )}
           </div>
+
+          {/* Reviewer hours against story length, from the stored measures rather than
+              the resolved purchase basis. Absent unless both are usable. */}
+          <PlaytimeComparison game={game} />
 
           {/* Price Section — lookup mode shows live ITAD overview, library mode shows history */}
           {isLookupMode ? (
