@@ -5,7 +5,7 @@ import type { TestDb } from '@/lib/db/test-helpers';
 import * as schema from '@/lib/db/schema';
 
 // The real routes and query module over an in-memory SQLite, with only the
-// providers (Steam, HLTB) and auth mocked.
+// Steam provider and auth mocked.
 let testDb: TestDb;
 
 vi.mock('@/lib/db/index', async () => {
@@ -25,11 +25,6 @@ const steam = {
 const complete = (playtimes: number[]) => ({ status: 'complete' as const, playtimes });
 vi.mock('@/lib/steam/client', () => ({
   getSteamClient: vi.fn(() => steam),
-}));
-
-const hltbSearch = vi.fn();
-vi.mock('@/lib/hltb/client', () => ({
-  getHLTBClient: vi.fn(() => ({ search: hltbSearch })),
 }));
 
 import { POST as refresh } from './route';
@@ -89,7 +84,6 @@ beforeEach(() => {
   });
   steam.getReviewSummary.mockResolvedValue({ total_positive: 1244, total_reviews: 1282, review_score_desc: 'Overwhelmingly Positive' });
   steam.readReviewPlaytimes.mockResolvedValue(complete(PLAYTIMES));
-  hltbSearch.mockResolvedValue({ id: '555', similarity: 0.9, gameplayMain: 8, gameplayMainExtra: 12, gameplayCompletionist: 20 });
 });
 
 afterEach(() => {
@@ -111,7 +105,6 @@ describe('POST /api/games/:id/refresh', () => {
     expect(after.steamPlaytimeMedian).toBe(5);
     expect(after.steamPlaytimeMissCount).toBe(0);
     expect(after.hltbMain).toBeNull();
-    expect(hltbSearch).not.toHaveBeenCalled();
     const tags = testDb
       .select({ name: schema.tags.name, type: schema.tags.type })
       .from(schema.gameTags)
@@ -130,7 +123,6 @@ describe('POST /api/games/:id/refresh', () => {
 
     await call(refresh, id, 'refresh');
 
-    expect(hltbSearch).not.toHaveBeenCalled();
     expect(readGame(id).hltbMain).toBe(3);
   });
 

@@ -46,7 +46,7 @@ Demo exports retain public catalog and price data, replace library relationships
 
 - **Library sync** — imports your Steam library and wishlist automatically
 - **Price tracking** — monitors prices across 30+ stores via [IsThereAnyDeal](https://isthereanydeal.com), with historical lows and deal quality indicators
-- **Value scoring** — combines price, reviews, and estimated play time (via HowLongToBeat) into a configurable deal score
+- **Value scoring** — combines price, reviews, and play time (Steam reviewer hours, or story times you have or enter) into a configurable deal score
 - **Backlog recommender** — filters your unplayed games by mood, duration, co-op support, and more, with a "pick for me" randomizer
 - **Price alerts** — set thresholds per game and get notified on Discord when prices drop
 - **Mobile-ready** — installable PWA with a responsive layout
@@ -60,7 +60,7 @@ Demo exports retain public catalog and price data, replace library relationships
 | Styling | Tailwind CSS + shadcn/ui |
 | Auth | Better Auth (credentials-based) |
 | Price Data | IsThereAnyDeal API v2 |
-| Game Duration | HowLongToBeat |
+| Game Duration | Steam reviewer hours; cached or hand-entered story times |
 | Notifications | Discord Webhooks |
 | Scheduling | node-cron (in-process) |
 | Deployment | Docker Compose |
@@ -115,7 +115,6 @@ Hoard follows a **cache-first** pattern: all external API data syncs into SQLite
 ```
 Steam API  --> sync --> SQLite <-- UI
 ITAD API   --> sync --|
-HLTB       --> sync --|
 ```
 
 Key design decisions:
@@ -141,7 +140,7 @@ Every deal gets a composite score based on configurable weights:
 Surfaces unplayed and underplayed games from your library with smart filters:
 
 - **Mood presets** — Chill, Challenge, Epic, or Any
-- **Time-based** — "I have 2 hours" filters by HLTB duration
+- **Time-based** — "I have 2 hours" filters by story-time duration
 - **Co-op** — find games to play with someone else
 - **Hidden gems** — highly rated but less popular titles
 - **Play again** — games you haven't touched in months

@@ -65,7 +65,7 @@ function sourceKeysByService(service: SyncService): string[] {
  *
  * Returns one entry per known sync source with scheduler info, derived health,
  * recent run stats, and 24h API-call totals. Also returns 7-day API-call totals
- * grouped by external service (steam/itad/hltb) for the top-of-page widget.
+ * grouped by external service (steam/itad) for the top-of-page widget.
  */
 export async function GET(request: NextRequest) {
   return withAuth(request, async (userId) => {
@@ -144,7 +144,6 @@ export async function GET(request: NextRequest) {
       const apiCallsByService7d = {
         steam: sumApiCallsBySourcesSince(sourceKeysByService('steam'), since7d),
         itad: sumApiCallsBySourcesSince(sourceKeysByService('itad'), since7d),
-        hltb: sumApiCallsBySourcesSince(sourceKeysByService('hltb'), since7d),
       };
 
       return apiSuccess({ sources, apiCallsByService7d });

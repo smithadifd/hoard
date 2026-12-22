@@ -120,6 +120,8 @@ describe('syncSteamPlaytime', () => {
     expect(mockRecordFailure).toHaveBeenCalledWith(1);
     expect(result.stats.failed).toBe(1);
     expect(result.stats.skipped).toBe(0);
+    // An unreadable response is a failure, not a throttle: the run went on.
+    expect(result.throttled).toBe(false);
     expect(mockCompleteSyncLog).toHaveBeenCalledWith(42, 'partial', 0, undefined, 1, 1, 0);
   });
 
@@ -221,6 +223,7 @@ describe('syncSteamPlaytime', () => {
     expect(fetchFn).toHaveBeenCalledTimes(2);
     expect(result.stats).toEqual({ attempted: 2, succeeded: 1, failed: 1, skipped: 0 });
     expect(result.message).toContain('stopped: Steam throttled');
+    expect(result.throttled).toBe(true);
     // The throttled game records a failure (no miss); game 3 is not touched.
     expect(mockRecordFailure).toHaveBeenCalledWith(2);
     expect(mockUpdatePlaytime).not.toHaveBeenCalledWith(2, null);

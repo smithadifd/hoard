@@ -27,9 +27,6 @@ export const STEAM_PLAYTIME_MISS_RETRY_DAYS = 2;
 /** Spacing between attempts once the give-up cap is reached. Never permanent. */
 export const STEAM_PLAYTIME_GAVE_UP_RETRY_DAYS = 30;
 
-/** Young games with no HLTB match are retried this often, whatever their miss count. */
-export const HLTB_YOUNG_RETRY_DAYS = 7;
-
 /** Young games jump the metadata-refresh queue once their data is this old. */
 export const METADATA_YOUNG_REFRESH_DAYS = 1;
 
@@ -241,26 +238,6 @@ export function planSteamPlaytimeBatch<T extends SteamPlaytimeCandidate>(
   const ownedPicked = take(owned, batchSize - wishlistPicked.length);
   const wishlistRest = take(wishlist, batchSize - wishlistPicked.length - ownedPicked.length);
   return interleave([...wishlistPicked, ...wishlistRest], ownedPicked);
-}
-
-/**
- * Whether a young game with no HLTB match is due a retry outside the normal
- * miss-count backoff. HLTB entries for a new game often appear weeks after
- * launch, long after the backoff has stretched to 90 days.
- */
-export function isHltbYoungRetryDue(
-  game: {
-    isReleased: boolean | null | undefined;
-    releaseDate: string | null | undefined;
-    hltbId: number | null | undefined;
-    hltbLastUpdated: string | null | undefined;
-  },
-  now: Date,
-): boolean {
-  if (game.hltbId !== null && game.hltbId !== undefined) return false;
-  if (!isYoungGame(game, now)) return false;
-  const age = daysSince(game.hltbLastUpdated, now);
-  return age === null || age >= HLTB_YOUNG_RETRY_DAYS;
 }
 
 /**

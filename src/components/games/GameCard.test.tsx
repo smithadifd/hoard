@@ -3,12 +3,120 @@ import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { EnrichedGame } from '@/types';
 import type { PriceRecurrence, PriceRecurrenceKind } from '@/lib/scoring/priceRecurrence';
+import { GameCard } from './GameCard';
 
 vi.mock('./GameImage', () => ({ GameImage: () => null }));
 
-import { GameCard } from './GameCard';
+afterEach(() => { cleanup(); });
 
-afterEach(() => cleanup());
+function wishlistGame(overrides: Partial<EnrichedGame> = {}): EnrichedGame {
+  return {
+    id: 1,
+    steamAppId: 1,
+    title: 'Priced wishlist',
+    source: 'sync',
+    genres: [],
+    tags: [],
+    isOwned: false,
+    isWishlisted: true,
+    isWatchlisted: false,
+    isIgnored: false,
+    wishlistedLocally: false,
+    autoAlertDisabled: false,
+    playtimeMinutes: 0,
+    personalInterest: 3,
+    isCoop: false,
+    isMultiplayer: false,
+    dataCompleteness: 'partial',
+    reviewScore: 90,
+    currentPrice: 24,
+    valueTargetState: 'hours',
+    valueTargetHours: 8,
+    valueTargetHourlyRate: 3,
+    ...overrides,
+  };
+}
+
+describe('GameCard pre-purchase value target', () => {
+  it('shows 8 hours on a priced wishlist card with no duration data', () => {
+    render(<GameCard game={wishlistGame()} from="wishlist" />);
+    expect(screen.getByText('No duration')).toBeTruthy();
+    expect(screen.getByText(
+      'Meets your $3.00/hr target if you play 8 hours — a condition on your play, not a length estimate.',
+    )).toBeTruthy();
+    expect(screen.queryByText(/HowLongToBeat|Steam reviewer median/)).toBeNull();
+  });
+
+  it('distinguishes a HowLongToBeat estimate from the target by source', () => {
+    render(<GameCard game={wishlistGame({ hltbMain: 12, playtimeSource: 'hltb' })} from="wishlist" />);
+    expect(screen.getByText('12h HLTB')).toBeTruthy();
+    expect(screen.getByText(
+      'Meets your $3.00/hr target if you play 8 hours — not the HowLongToBeat estimate (12 hours main).',
+    )).toBeTruthy();
+    expect(screen.queryByText('No duration')).toBeNull();
+  });
+
+  it('distinguishes a manually entered estimate from the target', () => {
+    render(<GameCard game={wishlistGame({ hltbMain: 12, hltbManual: true })} from="wishlist" />);
+    expect(screen.getByText('12h manual')).toBeTruthy();
+    expect(screen.getByText(/manually entered estimate \(12 hours main\)/)).toBeTruthy();
+  });
+
+  it('distinguishes a Steam reviewer median from the target', () => {
+    render(<GameCard game={wishlistGame({
+      steamPlaytimeMedian: 10,
+      steamPlaytimeSampleSize: 40,
+      playtimeSource: 'hltb',
+      isReleased: true,
+    })} from="wishlist" />);
+    expect(screen.getByText('~10h reviews')).toBeTruthy();
+    expect(screen.getByText(/Steam reviewer median \(10 hours\)/)).toBeTruthy();
+  });
+
+  it('shows the positive-tier target when reviews are unknown and there is no duration', () => {
+    render(<GameCard game={wishlistGame({
+      reviewScore: undefined,
+      valueTargetHours: 12,
+      valueTargetHourlyRate: 2,
+    })} from="wishlist" />);
+    expect(screen.getByText(/Meets your \$2\.00\/hr target if you play 12 hours/)).toBeTruthy();
+    expect(screen.queryByText('No duration')).toBeNull();
+  });
+
+  it('keeps free, missing price, and an invalid target as separate copy', () => {
+    const { unmount } = render(<GameCard game={wishlistGame({
+      currentPrice: 0,
+      valueTargetState: 'free',
+      valueTargetHours: undefined,
+      valueTargetHourlyRate: undefined,
+    })} from="wishlist" />);
+    expect(screen.getByText('Free — no hourly target applies')).toBeTruthy();
+    expect(screen.queryByText(/if you play/)).toBeNull();
+    unmount();
+
+    render(<GameCard game={wishlistGame({
+      currentPrice: undefined,
+      valueTargetState: undefined,
+      valueTargetHours: undefined,
+      valueTargetHourlyRate: undefined,
+    })} from="wishlist" />);
+    expect(screen.getByText('No price data')).toBeTruthy();
+    expect(screen.queryByText(/Meets your|Free —/)).toBeNull();
+  });
+
+  it('does not show the purchase target on an owned game', () => {
+    render(<GameCard game={wishlistGame({
+      isOwned: true,
+      isWishlisted: false,
+      valueTargetState: 'hours',
+      valueTargetHours: 8,
+      valueTargetHourlyRate: 3,
+      hoursToBreakEven: 4,
+    })} from="library" />);
+    expect(screen.queryByText(/Meets your/)).toBeNull();
+    expect(screen.queryByText(/if you play 8 hours/)).toBeNull();
+  });
+});
 
 function game(overrides: Partial<EnrichedGame>): EnrichedGame {
   return {

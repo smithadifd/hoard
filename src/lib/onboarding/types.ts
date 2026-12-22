@@ -12,6 +12,13 @@ export type DrainMode = 'full' | 'lite' | 'cron-only';
 
 export type DrainPauseReason = 'rate-limit' | 'manual';
 
+/**
+ * Pause reasons a progress snapshot can report. `interrupted` is derived, never
+ * stored: the saved state says a drain started and never finished or paused,
+ * and no drain is running in this process, so a restart cut it short.
+ */
+export type DrainProgressPauseReason = DrainPauseReason | 'interrupted';
+
 export interface OnboardingState {
   /** When the user completed the wizard end-to-end. */
   wizardCompletedAt: string | null;
@@ -35,12 +42,14 @@ export interface OnboardingState {
 
 export type OnboardingStatePatch = Partial<OnboardingState>;
 
-export type DrainStage = 'price-history' | 'metadata' | 'hltb' | 'reviews';
+export type DrainStage = 'steam-playtime' | 'price-history' | 'metadata' | 'reviews';
 
 export interface DrainStageProgress {
   stage: DrainStage;
   processed: number;
   total: number;
+  /** Games the stage enriched (for Steam reviewer hours: medians stored). */
+  succeeded: number;
   apiCalls: number;
 }
 
@@ -49,12 +58,18 @@ export interface DrainProgress {
   stage: DrainStage | null;
   /** Per-stage stats keyed by stage name. */
   stages: Record<DrainStage, DrainStageProgress>;
+  /**
+   * Stages this run will take, in order. Empty when no drain is running in
+   * this process. A stage that needs a missing key (prices without an
+   * IsThereAnyDeal key) is left out.
+   */
+  plannedStages: DrainStage[];
   /** Whether the drain is currently running. */
   running: boolean;
-  /** Whether the drain is paused (rate-limit or manual). */
+  /** Whether the drain is paused (rate-limit, manual, or cut short by a restart). */
   paused: boolean;
   /** If paused, why. */
-  pauseReason: DrainPauseReason | null;
+  pauseReason: DrainProgressPauseReason | null;
   /** If paused, until when. */
   pausedUntil: string | null;
   /** Selected drain mode. */

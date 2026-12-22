@@ -11,8 +11,8 @@ interface OnboardingReentryProps {
 }
 
 const DRAIN_MODES: Array<{ value: DrainMode; label: string; blurb: string }> = [
-  { value: 'full', label: 'Full', blurb: 'Prices + metadata + HLTB + reviews.' },
-  { value: 'lite', label: 'Lite', blurb: 'Prices + metadata only — fastest.' },
+  { value: 'full', label: 'Full', blurb: 'Steam reviewer hours + prices + metadata + reviews.' },
+  { value: 'lite', label: 'Lite', blurb: 'Steam reviewer hours + prices + metadata — fastest.' },
   { value: 'cron-only', label: 'Cron only', blurb: 'Skip drain — let cron handle it.' },
 ];
 
@@ -128,7 +128,9 @@ export function OnboardingReentry({ initialState, initialDrain }: OnboardingReen
         ? `Paused (rate-limited)${state.drainPausedUntil ? ` until ${new Date(state.drainPausedUntil).toLocaleString()}` : ''}.`
         : state.drainPauseReason === 'manual'
           ? 'Paused (manually cancelled).'
-          : 'Never run.';
+          : initialDrain.pauseReason === 'interrupted'
+            ? 'Stopped before it finished (the server restarted). Nightly cron continues; run it again to resume.'
+            : 'Never run.';
 
   return (
     <div className="space-y-6">
@@ -163,8 +165,9 @@ export function OnboardingReentry({ initialState, initialDrain }: OnboardingReen
           <h2 className="text-lg font-semibold">Run drain again</h2>
         </header>
         <p className="text-sm text-muted-foreground">
-          Re-enrich your library — prices, metadata, optionally play-time and reviews. Useful after
-          a long absence or once Steam adds new games to your library.
+          Re-enrich your library — Steam reviewer hours, prices, metadata, and optionally reviews.
+          Prices need an IsThereAnyDeal key and are skipped without one. Useful after a long absence
+          or once Steam adds new games to your library.
         </p>
         <p className="text-xs text-muted-foreground">{drainStatus}</p>
         <fieldset className="space-y-2">

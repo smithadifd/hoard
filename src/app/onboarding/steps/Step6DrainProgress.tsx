@@ -3,15 +3,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Clock, Loader2, Pause, X } from 'lucide-react';
 import { StepLayout, PrimaryButton, SecondaryButton } from '../StepLayout';
+import { DRAIN_STAGE_ORDER } from '@/lib/onboarding/drain-plan';
 import type { DrainProgress, DrainStage } from '@/lib/onboarding/types';
 import type { StepProps } from '../OnboardingWizard';
 
 const POLL_INTERVAL_MS = 2000;
 
 const STAGE_LABELS: Record<DrainStage, string> = {
+  'steam-playtime': 'Reviewer hours (Steam)',
   'price-history': 'Prices',
   metadata: 'Metadata',
-  hltb: 'Play-time (HLTB)',
   reviews: 'Reviews',
 };
 
@@ -63,17 +64,23 @@ export function Step6DrainProgress({ step, totalSteps, onNext, onBack }: StepPro
   const isComplete = progress?.completedAt != null;
   const isPaused = progress?.paused === true;
   const isRunning = progress?.running === true;
+  const isInterrupted = isPaused && progress?.pauseReason === 'interrupted';
 
-  const stagesInOrder: DrainStage[] = ['price-history', 'metadata', 'hltb', 'reviews'];
+  const planned = progress?.plannedStages ?? [];
+  const stagesInOrder: readonly DrainStage[] = planned.length > 0 ? planned : DRAIN_STAGE_ORDER;
+  // A running drain without the price stage has no IsThereAnyDeal key to use.
+  const pricesSkipped = isRunning && planned.length > 0 && !planned.includes('price-history');
 
   return (
     <StepLayout
       step={step}
       totalSteps={totalSteps}
-      title={isComplete ? 'Drain complete' : isPaused ? 'Drain paused' : 'Enriching your library'}
+      title={isComplete ? 'Drain complete' : isInterrupted ? 'Drain stopped' : isPaused ? 'Drain paused' : 'Enriching your library'}
       subtitle={
         isComplete
           ? 'Every stage finished. Your dashboard is ready.'
+          : isInterrupted
+          ? 'The drain stopped before it finished, most likely because the server restarted. Nightly cron picks up the rest; you can run it again from Settings → Onboarding.'
           : isPaused
           ? 'We hit a snag and paused. See below — you can resume from Settings → Onboarding later, or wait for cron to pick up the rest.'
           : "You can close this tab — the drain runs server-side. We'll send a Discord ping when it finishes (if you wired up the deals webhook)."
@@ -125,11 +132,22 @@ export function Step6DrainProgress({ step, totalSteps, onNext, onBack }: StepPro
               }
               processed={progress?.stages[stage].processed ?? 0}
               total={progress?.stages[stage].total ?? 0}
+              found={
+                stage === 'steam-playtime'
+                  ? `${(progress?.stages[stage].succeeded ?? 0).toLocaleString()} reviewer medians found`
+                  : undefined
+              }
             />
           ))
       )}
 
-      {/* When nothing has happened yet, show all four planned stages as pending. */}
+      {pricesSkipped && (
+        <p className="text-xs text-muted-foreground">
+          Prices are skipped: no IsThereAnyDeal key is set. Add one in Settings to start tracking prices.
+        </p>
+      )}
+
+      {/* When nothing has happened yet, show that the drain is starting. */}
       {progress?.mode !== 'cron-only' &&
         progress?.overallProcessed === 0 &&
         !isComplete &&
@@ -140,7 +158,7 @@ export function Step6DrainProgress({ step, totalSteps, onNext, onBack }: StepPro
           </div>
         )}
 
-      {isPaused && (
+      {isPaused && !isInterrupted && (
         <div className="rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-sm">
           <div className="flex items-start gap-2">
             {progress?.pauseReason === 'rate-limit' ? (
@@ -181,7 +199,7 @@ export function Step6DrainProgress({ step, totalSteps, onNext, onBack }: StepPro
                   ? new Date(progress.completedAt).toLocaleTimeString()
                   : 'just now'}
               </strong>
-              . Your library has fresh prices, metadata, and (in Full mode) play-time estimates.
+              . Anything the first pass did not reach fills in from nightly cron.
             </p>
           </div>
         </div>
@@ -202,12 +220,14 @@ function StageRow({
   done,
   processed,
   total,
+  found,
 }: {
   label: string;
   active: boolean;
   done: boolean;
   processed: number;
   total: number;
+  found?: string;
 }) {
   const percent = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : 0;
   return (
@@ -226,6 +246,7 @@ function StageRow({
           style={{ width: `${percent}%` }}
         />
       </div>
+      {found && <p className="mt-2 text-xs text-muted-foreground">{found}</p>}
     </div>
   );
 }

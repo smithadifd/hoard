@@ -55,7 +55,6 @@ import {
 } from '@/lib/backlog/shelf';
 import { STEAM_PLAYTIME_GIVE_UP_MISSES, STEAM_PLAYTIME_MIN_SAMPLE, type PlaytimeSource } from '@/lib/playtimeSource';
 import {
-  isHltbYoungRetryDue,
   prioritizeMetadataRefresh,
   planSteamPlaytimeBatch,
   STEAM_PLAYTIME_BATCH_SIZE,
@@ -71,6 +70,7 @@ import {
 // Re-exported so existing server callers can keep importing from '@/lib/db/queries'.
 export { STEAM_PLAYTIME_GIVE_UP_MISSES };
 import { calculateValueReceived, type ValueReceivedTier } from '@/lib/scoring/valueReceived';
+import { hoursToMeetValueTarget } from '@/lib/scoring/valueTargetHours';
 import type { DealOutcomeInput } from '@/lib/scoring/dealOutcomes';
 import type { PurchaseOutcomeInputs } from '@/lib/scoring/purchaseOutcomes';
 import { buildDphTargetSql } from '@/lib/scoring/reviewTierLadder';
@@ -1745,21 +1745,36 @@ function applySnapshotToGame(
   game.priceAgeHours = priceAgeHours(age, now) ?? undefined;
   game.priceIsStale = isStalePrice(age, now);
 
-  if (snapshot.priceCurrent > 0) {
+  const offerIsPriced = snapshot.priceCurrent > 0;
+  if (!game.isOwned || offerIsPriced) {
     const { weights, thresholds } = getScoringConfig();
-    const score = calculateDealScore({
-      currentPrice: snapshot.priceCurrent,
-      regularPrice: snapshot.priceRegular,
-      historicalLow: snapshot.historicalLowPrice ?? snapshot.priceCurrent,
-      reviewPercent: scoreInputs.reviewScore,
-      hltbMainHours: getEffectivePlaytimeHours({ ...scoreInputs, isReleased: game.isReleased ?? null }),
-      personalInterest: scoreInputs.personalInterest ?? 3,
-      priceRecurrence: game.priceRecurrence,
-    }, weights, thresholds);
-    game.dealScore = score.overall;
-    game.dealRating = score.rating;
-    game.dealSummary = score.summary;
-    game.dollarsPerHour = score.dollarsPerHour ?? undefined;
+    if (!game.isOwned) {
+      const target = hoursToMeetValueTarget({
+        currentPrice: snapshot.priceCurrent,
+        reviewPercent: scoreInputs.reviewScore,
+        thresholds,
+      });
+      game.valueTargetState = target.state;
+      if (target.state === 'hours' && target.hours != null && target.hourlyTarget != null) {
+        game.valueTargetHours = target.hours;
+        game.valueTargetHourlyRate = target.hourlyTarget;
+      }
+    }
+    if (offerIsPriced) {
+      const score = calculateDealScore({
+        currentPrice: snapshot.priceCurrent,
+        regularPrice: snapshot.priceRegular,
+        historicalLow: snapshot.historicalLowPrice ?? snapshot.priceCurrent,
+        reviewPercent: scoreInputs.reviewScore,
+        hltbMainHours: getEffectivePlaytimeHours({ ...scoreInputs, isReleased: game.isReleased ?? null }),
+        personalInterest: scoreInputs.personalInterest ?? 3,
+        priceRecurrence: game.priceRecurrence,
+      }, weights, thresholds);
+      game.dealScore = score.overall;
+      game.dealRating = score.rating;
+      game.dealSummary = score.summary;
+      game.dollarsPerHour = score.dollarsPerHour ?? undefined;
+    }
   }
 }
 
@@ -2829,10 +2844,6 @@ export function bulkUpdateGameItadIds(updates: Array<{ steamAppId: number; itadG
 }
 
 // ============================================
-// HLTB Sync
-// ============================================
-
-// ============================================
 // Review Sync
 // ============================================
 
@@ -2925,150 +2936,6 @@ export function updateGameStoreDetails(
   getDb().update(games).set(set).where(eq(games.id, gameId)).run();
 }
 
-// Tags that indicate software, not games — skip HLTB lookup entirely
-const SOFTWARE_TAGS = ['Software', 'Utilities', 'Game Development', 'Video Production', 'Photo Editing', 'Audio Production', 'Design & Illustration', 'Accounting', 'Web Publishing'];
-
-// After this many consecutive misses, stop automatic retries (DLCs, soundtracks, etc. that
-// will never have an HLTB entry). Games can still be matched via manual search on the detail page.
-const HLTB_GIVE_UP_MISSES = 8;
-
-function getGamesForHltbBackoffSync(): Array<{ id: number; title: string; hltbMissCount: number | null }> {
-  const db = getDb();
-  const staleThreshold = new Date();
-  staleThreshold.setDate(staleThreshold.getDate() - 90); // 90 days
-
-  return db
-    .select({
-      id: games.id,
-      title: games.title,
-      hltbMissCount: games.hltbMissCount,
-    })
-    .from(games)
-    .innerJoin(userGames, eq(games.id, userGames.gameId))
-    .where(
-      and(
-        or(
-          isNull(games.hltbManual),
-          eq(games.hltbManual, false),
-        ),
-        // Exclude software/utilities (not games, will never have HLTB data)
-        sql`${games.id} NOT IN (
-          SELECT gt.game_id FROM game_tags gt
-          INNER JOIN tags t ON gt.tag_id = t.id
-          WHERE t.name IN (${sql.join(SOFTWARE_TAGS.map(t => sql`${t}`), sql`, `)})
-        )`,
-        // Only sync games the user has a relationship with (excludes source='lookup' orphans)
-        or(
-          eq(userGames.isOwned, true),
-          eq(userGames.isWishlisted, true),
-          eq(userGames.isWatchlisted, true),
-        ),
-        or(
-          // Never checked
-          isNull(games.hltbLastUpdated),
-          // Stale (has HLTB data but >90 days old)
-          lt(games.hltbLastUpdated, staleThreshold.toISOString()),
-          // No match — retry with exponential backoff:
-          //   miss 0-2: 7 days, miss 3-4: 30 days, miss 5-7: 90 days, 8+: give up
-          and(
-            isNull(games.hltbId),
-            sql`COALESCE(${games.hltbMissCount}, 0) < ${HLTB_GIVE_UP_MISSES}`,
-            sql`${games.hltbLastUpdated} < datetime('now', '-' || CASE
-              WHEN COALESCE(${games.hltbMissCount}, 0) <= 2 THEN '7'
-              WHEN COALESCE(${games.hltbMissCount}, 0) <= 4 THEN '30'
-              ELSE '90'
-            END || ' days')`
-          )
-        )
-      )
-    )
-    .orderBy(desc(games.reviewCount))
-    .all();
-}
-
-/**
- * Games due an HLTB lookup: the miss-count backoff above, plus young games
- * (launched within 90 days) with no match yet, retried weekly whatever their
- * miss count. HLTB entries for a new game often appear weeks after launch,
- * when the backoff has already stretched to 90 days or given up.
- */
-export function getGamesForHltbSync(now: Date = new Date()): Array<{ id: number; title: string; hltbMissCount: number | null }> {
-  const db = getDb();
-  const backoff = getGamesForHltbBackoffSync();
-  const seen = new Set(backoff.map((g) => g.id));
-
-  const young = db
-    .selectDistinct({
-      id: games.id,
-      title: games.title,
-      hltbMissCount: games.hltbMissCount,
-      hltbId: games.hltbId,
-      hltbLastUpdated: games.hltbLastUpdated,
-      isReleased: games.isReleased,
-      releaseDate: games.releaseDate,
-    })
-    .from(games)
-    .innerJoin(userGames, eq(games.id, userGames.gameId))
-    .where(
-      and(
-        isNull(games.hltbId),
-        or(isNull(games.hltbManual), eq(games.hltbManual, false)),
-        eq(games.isReleased, true),
-        // Same software exclusion as the backoff query: utilities never get HLTB entries.
-        sql`${games.id} NOT IN (
-          SELECT gt.game_id FROM game_tags gt
-          INNER JOIN tags t ON gt.tag_id = t.id
-          WHERE t.name IN (${sql.join(SOFTWARE_TAGS.map(t => sql`${t}`), sql`, `)})
-        )`,
-        or(
-          eq(userGames.isOwned, true),
-          eq(userGames.isWishlisted, true),
-          eq(userGames.isWatchlisted, true),
-        ),
-      ),
-    )
-    .orderBy(desc(games.reviewCount))
-    .all()
-    .filter((g) => !seen.has(g.id) && isHltbYoungRetryDue(g, now))
-    .map(({ id, title, hltbMissCount }) => ({ id, title, hltbMissCount }));
-
-  // Young games first: they're the ones whose data is actually moving.
-  return [...young, ...backoff];
-}
-
-export function updateGameHltbData(
-  gameId: number,
-  data: {
-    hltbId?: number;
-    hltbMain?: number;
-    hltbMainExtra?: number;
-    hltbCompletionist?: number;
-  },
-  missed?: boolean,
-): void {
-  const db = getDb();
-  db.update(games)
-    .set({
-      hltbId: data.hltbId,
-      hltbMain: data.hltbMain,
-      hltbMainExtra: data.hltbMainExtra,
-      hltbCompletionist: data.hltbCompletionist,
-      hltbLastUpdated: new Date().toISOString(),
-      // Reset miss count on match, increment on miss. A miss before launch
-      // doesn't count: HLTB rarely lists a game before it ships.
-      ...(missed
-        ? { hltbMissCount: sql`CASE WHEN ${games.isReleased} = 0 THEN COALESCE(${games.hltbMissCount}, 0) ELSE COALESCE(${games.hltbMissCount}, 0) + 1 END` }
-        : { hltbMissCount: 0 }),
-    })
-    .where(eq(games.id, gameId))
-    .run();
-
-  // A match changes HLTB hours → the $/hr value component, so refresh the stored
-  // deal score the sort reads to match the live-recomputed badge. A miss leaves
-  // HLTB unchanged, so nothing to recompute.
-  if (!missed) recomputeLatestSnapshotDealScore(gameId);
-}
-
 export function updateManualHltbData(
   gameId: number,
   data: {
@@ -3114,8 +2981,9 @@ export function setHltbExcluded(gameId: number, excluded: boolean): void {
   db.update(games)
     .set({
       hltbManual: excluded,
-      // When excluding: mark as checked so it doesn't show as "never checked"
-      // When re-including: clear so sync picks it up next run
+      // Excluding marks the game as checked; re-including clears the stamp.
+      // Nothing looks story times up automatically any more: this only
+      // records the choice made before the scheduled lookup was retired.
       hltbLastUpdated: excluded ? new Date().toISOString() : null,
       hltbMissCount: 0,
     })
@@ -3245,7 +3113,6 @@ export function getGamesForSteamPlaytimeSync(
  * Persist the Steam-review playtime median for a game. On a usable sample, store
  * the median (hours) + sample size + timestamp and reset the miss counter; on a
  * miss (no/too-small sample), increment the counter and leave the value alone.
- * Mirrors {@link updateGameHltbData}.
  */
 export function updateGameSteamPlaytime(
   gameId: number,

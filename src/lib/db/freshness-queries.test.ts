@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { createTestDb, seedGame, seedUserGame, seedGenre, seedPriceSnapshot } from './test-helpers';
+import { createTestDb, seedGame, seedUserGame, seedPriceSnapshot } from './test-helpers';
 import type { TestDb } from './test-helpers';
 import * as schema from './schema';
 
@@ -16,12 +16,10 @@ vi.mock('./index', async () => {
 
 import {
   getGamesForSteamPlaytimeSync,
-  getGamesForHltbSync,
   getGamesForMetadataRefresh,
   getGamesForReviewSync,
   updateGameReviewData,
   updateGameSteamPlaytime,
-  updateGameHltbData,
   updateGameMetadata,
   updateReleaseStatus,
   getEnrichedGameById,
@@ -143,15 +141,6 @@ describe('miss counting before launch', () => {
     updateGameSteamPlaytime(id, null);
     expect(readGame(id).steamPlaytimeMissCount).toBe(1);
   });
-
-  it('does not count an HLTB miss against an unreleased game', () => {
-    const pre = seedGame(testDb, { steamAppId: 1, title: 'Pre-launch', isReleased: false });
-    const out = seedGame(testDb, { steamAppId: 2, title: 'Released', isReleased: true });
-    updateGameHltbData(pre, {}, true);
-    updateGameHltbData(out, {}, true);
-    expect(readGame(pre).hltbMissCount).toBe(0);
-    expect(readGame(out).hltbMissCount).toBe(1);
-  });
 });
 
 describe('miss counters reset on launch', () => {
@@ -185,43 +174,6 @@ describe('miss counters reset on launch', () => {
     const id = seedGame(testDb, { steamAppId: 1, title: 'Still waiting', isReleased: false, steamPlaytimeMissCount: 2 });
     updateReleaseStatus(id, { isReleased: false, releaseDate: 'Dec 1, 2026' });
     expect(readGame(id).steamPlaytimeMissCount).toBe(2);
-  });
-});
-
-describe('getGamesForHltbSync young-game retry', () => {
-  it('retries a young unmatched game deep in the 90-day backoff', () => {
-    // Car Park Capital's HLTB state: six pre-launch misses, last tried Sep 23.
-    // The backoff alone would not try again until late December.
-    const id = seedGame(testDb, { steamAppId: 3031880, title: 'Car Park Capital', releaseDate: 'Oct 9, 2026', isReleased: true });
-    setGame(id, { hltbMissCount: 6, hltbLastUpdated: '2026-10-20T02:00:25.705Z' });
-    seedUserGame(testDb, id, { isWishlisted: true });
-
-    expect(getGamesForHltbSync(NOW).map((g) => g.title)).toEqual(['Car Park Capital']);
-  });
-
-  it('does not retry an established game outside its backoff', () => {
-    const id = seedGame(testDb, { steamAppId: 1, title: 'Old', releaseDate: 'Jun 25, 2024', isReleased: true });
-    setGame(id, { hltbMissCount: 6, hltbLastUpdated: '2026-10-20T02:00:25.705Z' });
-    seedUserGame(testDb, id, { isWishlisted: true });
-
-    expect(getGamesForHltbSync(NOW)).toEqual([]);
-  });
-
-  it('skips young software titles, like the backoff query does', () => {
-    const id = seedGame(testDb, { steamAppId: 1, title: 'Some Utility', releaseDate: 'Oct 9, 2026', isReleased: true });
-    setGame(id, { hltbMissCount: 8, hltbLastUpdated: '2026-10-20T00:00:00.000Z' });
-    seedGenre(testDb, id, 'Software');
-    seedUserGame(testDb, id, { isWishlisted: true });
-
-    expect(getGamesForHltbSync(NOW)).toEqual([]);
-  });
-
-  it('does not list a game twice when both rules match', () => {
-    const id = seedGame(testDb, { steamAppId: 1, title: 'Both', releaseDate: 'Oct 9, 2026', isReleased: true });
-    setGame(id, { hltbMissCount: 1, hltbLastUpdated: '2026-10-01T00:00:00.000Z' });
-    seedUserGame(testDb, id, { isWishlisted: true });
-
-    expect(getGamesForHltbSync(NOW).map((g) => g.title)).toEqual(['Both']);
   });
 });
 

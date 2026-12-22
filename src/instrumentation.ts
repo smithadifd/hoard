@@ -16,7 +16,6 @@ export async function register() {
     const { syncPrices } = await import('@/lib/sync/prices');
     const { syncLibrary } = await import('@/lib/sync/library');
     const { syncWishlist } = await import('@/lib/sync/wishlist');
-    const { syncHltb } = await import('@/lib/sync/hltb');
     const { syncReviews } = await import('@/lib/sync/reviews');
     const { syncSteamPlaytime } = await import('@/lib/sync/steam-playtime');
     const { syncPriceHistoryBackfill } = await import('@/lib/sync/price-history-backfill');
@@ -36,7 +35,6 @@ export async function register() {
     registerTask('price-check', config.cronPriceCheck, skipWhileDraining('price-check', () => syncPrices()));
     registerTask('library-sync', config.cronLibrarySync, skipWhileDraining('library-sync', () => syncLibrary()));
     registerTask('wishlist-sync', config.cronWishlistSync, skipWhileDraining('wishlist-sync', () => syncWishlist()));
-    registerTask('hltb-sync', config.cronHltbSync, skipWhileDraining('hltb-sync', () => syncHltb()));
     registerTask('review-enrichment', config.cronReviewSync, skipWhileDraining('review-enrichment', () => syncReviews()));
     registerTask('steam-playtime', config.cronSteamPlaytimeSync, skipWhileDraining('steam-playtime', () => syncSteamPlaytime()));
     registerTask('price-history-backfill', config.cronPriceHistoryBackfill, skipWhileDraining('price-history-backfill', () => syncPriceHistoryBackfill()));
@@ -141,7 +139,7 @@ export async function register() {
     }
 
     // One-time backfill: stored snapshot deal scores written before their game's
-    // enrichment (HLTB/review) landed are stale, so deal-score sorts bury games
+    // enrichment (story times/reviews) landed are stale, so deal-score sorts bury games
     // whose live badge reads higher. Recompute every game's latest snapshot score
     // once; the update paths keep them fresh from here on. Guarded by a flag so
     // it runs a single time after this version deploys.

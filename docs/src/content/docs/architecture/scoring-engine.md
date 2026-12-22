@@ -61,6 +61,16 @@ Once `dollarsPerHour` and `maxAcceptable` are known, the score is stepped (not l
 
 Edge cases: if HLTB hours are unknown or zero, the score is 50 (neutral). Free games (`price <= 0`) always score 100.
 
+Unknown or zero hours leave the value score at 50. That gap is not filled with a guess. Separately, a priced game you have not bought shows how long you would need to play for the **current offer** to meet your configured $/hr target for its review tier:
+
+```
+hours = currentPrice / maxDollarsPerHour(review tier)
+```
+
+At $24 with a $3/hr target, that is 8 hours. Unknown reviews use the Positive tier, the same policy as the value score. The line is a condition on you — "meets your target if you play 8 hours" — not a prediction of the game's length, and it is not an input to the deal score. Missing price, a free offer, and a non-positive target are separate states; none of them becomes an hour figure. When a HowLongToBeat or Steam reviewer-median estimate exists, it is named by that source and kept apart from the target.
+
+This is not [value received](/features/value-received/). Value received's break-even divides the price you paid on a game you own. This divides the current offer on a game you have not bought.
+
 ### Interest score
 
 Maps the 1–5 personal interest rating to 0–100 linearly:
@@ -186,4 +196,4 @@ Every surface that claims a low reads this one classification and words it the s
 
 The value score branching is a flat conditional chain, not a recursive tree. The Mermaid flowchart described in the plan would be misleading — there's no looping or backtracking. The path is: check if hours are known → compute $/hr → look up the review-tier threshold → compare against the five stepped bands → return the score.
 
-All scoring logic lives in `src/lib/scoring/engine.ts`. The types and defaults are in `src/lib/scoring/types.ts`.
+Deal scores live in `src/lib/scoring/engine.ts`. The pre-purchase hours condition lives in `src/lib/scoring/valueTargetHours.ts` and is not an input to that score. The types and defaults are in `src/lib/scoring/types.ts`.

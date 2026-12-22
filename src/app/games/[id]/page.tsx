@@ -11,6 +11,7 @@ import { StalePriceLabel } from '@/components/prices/StalePriceLabel';
 import { PriceRecurrenceLine } from '@/components/prices/PriceRecurrenceLine';
 import { DealIndicator } from '@/components/prices/DealIndicator';
 import { ScoreBreakdown } from '@/components/prices/ScoreBreakdown';
+import { ValueTargetNote } from '@/components/prices/ValueTargetNote';
 import { ValueReceivedBreakdown } from '@/components/prices/ValueReceivedBreakdown';
 import { PriceHistoryChart } from '@/components/prices/PriceHistoryChart';
 import { DataStatus } from '@/components/games/DataStatus';
@@ -295,18 +296,31 @@ export default async function GameDetailPage({
             )
           )}
 
-          {/* Score Breakdown — owned games lead with Value Received; others show the buy score */}
+          {/* Score Breakdown — owned games lead with Value Received; others show the buy score.
+              The value-target note is a condition on the buyer, not a fill-in for missing duration. */}
           {game.isOwned && game.valueReceivedTier ? (
             <ValueReceivedBreakdown game={game} />
           ) : (
-            fullDealScore && (
-              <ScoreBreakdown
-                dealScore={fullDealScore}
-                weights={scoringConfig.weights}
-                hasReviewData={game.reviewScore !== undefined}
-                hasHltbData={effectivePlaytimeHours !== null && effectivePlaytimeHours > 0}
-              />
-            )
+            <>
+              {fullDealScore && (
+                <ScoreBreakdown
+                  dealScore={fullDealScore}
+                  weights={scoringConfig.weights}
+                  hasReviewData={game.reviewScore !== undefined}
+                  hasHltbData={effectivePlaytimeHours !== null && effectivePlaytimeHours > 0}
+                />
+              )}
+              {!game.isOwned && (
+                <ValueTargetNote
+                  state={game.valueTargetState}
+                  hours={game.valueTargetHours}
+                  hourlyRate={game.valueTargetHourlyRate}
+                  estimateSource={effectivePlaytimeSource}
+                  estimateHours={effectivePlaytimeHours}
+                  estimateManual={game.hltbManual === true}
+                />
+              )}
+            </>
           )}
 
           {/* Price-paid suggestion — nudge to confirm a captured estimate (Phase 3) */}

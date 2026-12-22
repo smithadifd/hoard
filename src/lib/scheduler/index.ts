@@ -4,7 +4,7 @@
  * Handles scheduled operations like:
  * - Price checking for watched games
  * - Library sync from Steam
- * - HLTB data backfill
+ * - Steam reviewer-hour sampling
  *
  * Uses node-cron for in-process scheduling.
  * Lightweight enough for NAS deployment.
@@ -27,7 +27,6 @@ const TASK_TO_SOURCE: Record<string, string> = {
   'price-check':              'itad_prices',
   'library-sync':             'steam_library',
   'wishlist-sync':            'steam_wishlist',
-  'hltb-sync':                'hltb',
   'review-enrichment':        'reviews',
   'steam-playtime':           'steam_playtime',
   'price-history-backfill':   'price-history-backfill',

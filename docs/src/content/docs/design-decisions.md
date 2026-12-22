@@ -15,7 +15,7 @@ The real tradeoff is concurrency. SQLite has a single writer. In practice this n
 
 ## In-process cron with node-cron
 
-Price checking, library sync, HLTB backfill, and health summaries all run as cron tasks inside the Next.js process via node-cron. There's no separate worker container or message queue. One `docker-compose.yml`, one container, one process to monitor.
+Price checking, library sync, Steam reviewer-hour sampling, and health summaries all run as cron tasks inside the Next.js process via node-cron. There's no separate worker container or message queue. One `docker-compose.yml`, one container, one process to monitor.
 
 The tradeoff is coupling. If the web process crashes, the scheduler goes with it. Long-running sync tasks also run on the same event loop — they're async and yield regularly, so in practice the app stays responsive, but there's no isolation between web traffic and background work. The scheduler guards against concurrent runs of the same task (if a task is still running when its next tick fires, it skips). Failed tasks send a Discord ops alert and never crash the scheduler.
 
@@ -23,13 +23,15 @@ The tradeoff is coupling. If the web process crashes, the scheduler goes with it
 
 ## Cache-first reads
 
-The UI reads exclusively from SQLite. There are no live API calls at render time — not to Steam, ITAD, or HLTB. Every external data fetch goes through a sync job that writes to the database first. Pages load fast and keep working during API outages.
+The UI reads exclusively from SQLite. There are no live API calls at render time — not to Steam or ITAD. Every external data fetch goes through a sync job that writes to the database first. Pages load fast and keep working during API outages.
 
 The cost is freshness. Prices sync on a schedule (default: every 12 hours), so price data on screen can be up to 12 hours old. Users can trigger a manual sync from Settings for near-real-time data, but the UI doesn't auto-refresh from external sources. If you're making a time-sensitive purchase decision, hit the manual sync button.
 
 **Revisit signal:** if sub-hour price accuracy matters, a webhook-based push model from ITAD would be the upgrade, not polling more aggressively.
 
-## Custom HLTB client
+## Custom HLTB client (retired)
+
+**Retired:** the client below was removed together with the scheduled HLTB job, the manual sync and the onboarding stage. HowLongToBeat kept breaking the scraper, and Steam reviewer hours give a keyless comparison instead. Cached and hand-entered story times stay. The rest of this section is kept as the record of why the client existed.
 
 The unofficial `howlongtobeat` npm package is broken — HLTB changed their API and the package was never updated. Rather than depend on a dead package, the client in `src/lib/hltb/client.ts` implements the protocol directly, following the approach from the working Python library.
 
@@ -55,7 +57,7 @@ Each source covers a different axis:
 
 - **Steam** owns library, wishlist, playtime, and review data. You're already bought into Steam; there's no better source for what you own and how much you've played it.
 - **ITAD** (IsThereAnyDeal) aggregates prices from 30+ stores and maintains historical lows. No single store API covers this breadth.
-- **HowLongToBeat** provides community-averaged play-time estimates. Without this, the $/hour score doesn't exist.
+- **HowLongToBeat** provides community-averaged play-time estimates. Without an estimate (from HowLongToBeat, or the Steam reviewer median when that is the chosen basis), the $/hour **score** does not exist and stays neutral. A buyer can still see how long they would need to play for the current price to meet their target; that line is not a substitute for the estimate.
 
 Three external dependencies means three failure modes, and none of them are within Hoard's control. The architecture isolates failures at the sync level — each source has its own sync job, its own error handling, and writes independently to the DB. A Steam outage doesn't affect price data; an HLTB outage doesn't affect your library. The UI degrades gracefully when data is missing rather than breaking.
 

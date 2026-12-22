@@ -5,6 +5,7 @@
 // Re-export database schema types for convenience
 export type { InferSelectModel, InferInsertModel } from 'drizzle-orm';
 import type { ValueReceivedTier, ValueReceivedLens, BetPayoff } from '@/lib/scoring/valueReceived';
+import type { ValueTargetState } from '@/lib/scoring/valueTargetCopy';
 import type { CompletionStatus, BacklogState } from '@/lib/backlog/lifecycle';
 import type { PriceRecurrence } from '@/lib/scoring/priceRecurrence';
 
@@ -91,6 +92,14 @@ export interface EnrichedGame {
   dealScore?: number;
   dealRating?: 'excellent' | 'great' | 'good' | 'okay' | 'poor';
   dealSummary?: string;
+  /**
+   * Pre-purchase condition at the current offer: hours of play that meet the
+   * buyer's $/hr target. Not a duration estimate and not realized value
+   * (`hoursToBreakEven`, which divides price paid on a game you own).
+   */
+  valueTargetState?: ValueTargetState;
+  valueTargetHours?: number;
+  valueTargetHourlyRate?: number;
 
   // Value received (owned games) — backward-looking "did I get my money's worth?"
   pricePaid?: number;

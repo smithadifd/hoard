@@ -1,9 +1,10 @@
 import Link from 'next/link';
 import { Clock, Star, DollarSign, TrendingDown, Users } from 'lucide-react';
 import type { EnrichedGame } from '@/types';
-import { getEffectivePlaytimeSource } from '@/lib/scoring/engine';
+import { resolveEffectivePlaytime } from '@/lib/scoring/engine';
 import { DealIndicator } from '@/components/prices/DealIndicator';
 import { ValueReceivedIndicator } from '@/components/prices/ValueReceivedIndicator';
+import { ValueTargetNote } from '@/components/prices/ValueTargetNote';
 import { StalePriceLabel } from '@/components/prices/StalePriceLabel';
 import { PriceRecurrenceLine } from '@/components/prices/PriceRecurrenceLine';
 import { gameDetailHref, type GameDetailOrigin } from '@/lib/utils/backNav';
@@ -22,10 +23,9 @@ interface GameCardProps {
 }
 
 export function GameCard({ game, from }: GameCardProps) {
-  // The playtime basis actually driving $/hour — lets the duration chip show the
-  // Steam-review median for HLTB-less released games (the same value $/hour uses),
-  // instead of a bare "No duration".
-  const effectivePlaytimeSource = getEffectivePlaytimeSource({
+  // The playtime basis actually driving $/hour — lets the duration chip name
+  // that source, and lets the value-target note stay distinct from it.
+  const { source: effectivePlaytimeSource, hours: effectivePlaytimeHours } = resolveEffectivePlaytime({
     playtimeSource: game.playtimeSource,
     hltbMain: game.hltbMain ?? null,
     steamPlaytimeMedian: game.steamPlaytimeMedian ?? null,
@@ -128,9 +128,12 @@ export function GameCard({ game, from }: GameCardProps) {
           {/* Duration — HLTB main story, or the Steam-review median when HLTB is
               missing (the same basis $/hour falls back to). */}
           {effectivePlaytimeSource === 'hltb' && game.hltbMain !== undefined && game.hltbMain > 0 ? (
-            <span className="flex items-center gap-1 font-label">
+            <span
+              className="flex items-center gap-1 font-label"
+              title={game.hltbManual ? 'Manually entered main-story estimate' : 'HowLongToBeat main-story estimate'}
+            >
               <Clock className="h-3 w-3" />
-              {game.hltbMain}h
+              {game.hltbMain}h {game.hltbManual ? 'manual' : 'HLTB'}
             </span>
           ) : effectivePlaytimeSource === 'steam_reviews' && game.steamPlaytimeMedian !== undefined ? (
             <span
@@ -138,7 +141,7 @@ export function GameCard({ game, from }: GameCardProps) {
               title={`Median of ${game.steamPlaytimeSampleSize ?? 0} Steam reviewers' playtime`}
             >
               <Users className="h-3 w-3" />
-              ~{game.steamPlaytimeMedian}h
+              ~{game.steamPlaytimeMedian}h reviews
             </span>
           ) : game.reviewScore !== undefined ? (
             <span className="text-[10px] text-muted-foreground/60">No duration</span>
@@ -194,6 +197,18 @@ export function GameCard({ game, from }: GameCardProps) {
             recurrence={game.priceRecurrence}
             atLow={game.isAtHistoricalLow === true}
             className="text-[10px]"
+          />
+        )}
+
+        {!game.isOwned && (
+          <ValueTargetNote
+            compact
+            state={game.valueTargetState}
+            hours={game.valueTargetHours}
+            hourlyRate={game.valueTargetHourlyRate}
+            estimateSource={effectivePlaytimeSource}
+            estimateHours={effectivePlaytimeHours}
+            estimateManual={game.hltbManual === true}
           />
         )}
 
