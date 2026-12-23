@@ -23,6 +23,7 @@ vi.mock('@/lib/auth-helpers', () => ({ getSession: async () => ({ user: { id: 'd
 vi.mock('@/lib/db/queries', () => ({
   getEnrichedGameById: getGame,
   getPriceAlertForGame: () => null,
+  getSetting: () => null,
   getScoringConfig: () => scoringConfig,
 }));
 vi.mock('next/navigation', () => ({
@@ -31,9 +32,12 @@ vi.mock('next/navigation', () => ({
   redirect: () => { throw new Error('redirect'); },
 }));
 vi.mock('@/components/games/SteamPlaytimeAutoFetch', () => ({ SteamPlaytimeAutoFetch: () => null }));
-vi.mock('@/components/games/EnsurePriceHistory', () => ({ EnsurePriceHistory: () => null }));
 vi.mock('@/components/games/ITADOverviewCard', () => ({ ITADOverviewCard: () => null }));
+vi.mock('@/components/prices/PriceHistoryProvider', () => ({
+  PriceHistoryProvider: ({ children }: { children: unknown }) => children,
+}));
 vi.mock('@/components/prices/PriceHistoryChart', () => ({ PriceHistoryChart: () => null }));
+vi.mock('@/components/prices/PriceHistoryEmpty', () => ({ NoPriceHistoryCard: () => null }));
 vi.mock('@/components/games/GameUserControls', () => ({ GameUserControls: () => null }));
 vi.mock('@/components/games/GameImage', () => ({ GameImage: () => null }));
 
@@ -164,7 +168,7 @@ describe('purchase basis on the detail view', () => {
   it('E3: an automatic row with no median and no story still offers the toggle', async () => {
     await renderPage({ playtimeSource: 'auto' });
     expect(screen.getByRole('button', { name: /Automatic/ }).getAttribute('aria-pressed')).toBe('true');
-    expect((screen.getByRole('button', { name: /Story/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: /Story/ }) as HTMLButtonElement).disabled).toBe(false);
     expect((screen.getByRole('button', { name: /Reviews/ }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/no estimate, so value is scored neutral/)).toBeTruthy();
   });

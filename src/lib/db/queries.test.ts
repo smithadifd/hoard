@@ -2767,8 +2767,13 @@ describe('release queries', () => {
       // games, not a staleness signal. The owned leg must therefore require
       // isReleased = false explicitly — NULL stays excluded.
       //
-      // This test seeds every relevant (isOwned, isWishlisted, isReleased)
-      // combination and asserts the exact literal set of titles returned.
+      // The watchlist leg has the same isReleased = false gate: the price
+      // check leaves those games out until this check marks them released, and
+      // it already covers watchlisted games with a NULL status.
+      //
+      // This test seeds every relevant (isOwned, isWishlisted, isWatchlisted,
+      // isReleased) combination and asserts the exact literal set of titles
+      // returned.
 
       // Owned only, isReleased = false — the stale release-status regression: must
       // be included.
@@ -2788,8 +2793,8 @@ describe('release queries', () => {
 
       // Wishlisted only, isReleased = NULL — pre-existing behavior, must
       // still work: unlike the owned leg, the wishlisted leg has no
-      // isReleased gate because wishlist.ts is the only writer of isReleased
-      // for newly-tracked games, so NULL there means "not yet synced," not
+      // isReleased = false gate. The wishlist sync sets isReleased when it
+      // imports a game, so NULL there means "not yet synced," not
       // "steady-state noise."
       const wishlistedUnknown = seedGame(testDb, { steamAppId: 250, title: 'Wishlisted Unknown' });
       seedUserGame(testDb, wishlistedUnknown, { isOwned: false, isWishlisted: true });
@@ -2798,10 +2803,23 @@ describe('release queries', () => {
       const ownedReleased = seedGame(testDb, { steamAppId: 400, title: 'Owned Released', isReleased: true });
       seedUserGame(testDb, ownedReleased, { isOwned: true, isWishlisted: false });
 
-      // Neither owned nor wishlisted (e.g. watchlist-only) — not tracked as
-      // library/wishlist, must stay excluded even though isReleased is false.
+      // Watchlist only, isReleased = false — must be included, or the game is
+      // never found released and never priced.
       const watchlistOnly = seedGame(testDb, { steamAppId: 500, title: 'Watchlist Only Unreleased', isReleased: false });
       seedUserGame(testDb, watchlistOnly, { isOwned: false, isWishlisted: false, isWatchlisted: true });
+
+      // Watchlist only, isReleased = NULL — must stay EXCLUDED: the price check
+      // already covers it.
+      const watchlistUnknown = seedGame(testDb, { steamAppId: 510, title: 'Watchlist Only Unknown' });
+      seedUserGame(testDb, watchlistUnknown, { isOwned: false, isWishlisted: false, isWatchlisted: true });
+
+      // Watchlist only, already released — nothing left to check.
+      const watchlistReleased = seedGame(testDb, { steamAppId: 520, title: 'Watchlist Only Released', isReleased: true });
+      seedUserGame(testDb, watchlistReleased, { isOwned: false, isWishlisted: false, isWatchlisted: true });
+
+      // On no list at all — must stay excluded even though isReleased is false.
+      const untracked = seedGame(testDb, { steamAppId: 530, title: 'Untracked Unreleased', isReleased: false });
+      seedUserGame(testDb, untracked, { isOwned: false, isWishlisted: false, isWatchlisted: false });
 
       // Two different users tracking the same wishlisted+unreleased game —
       // the join produces two user_games rows for one game, so this is a
@@ -2819,9 +2837,23 @@ describe('release queries', () => {
           'Owned Stale-False',
           'Wishlisted Stale-False',
           'Wishlisted Unknown',
+          'Watchlist Only Unreleased',
           'Multi-User Wishlisted Unreleased',
         ].sort()
       );
+    });
+
+    it('hands a watchlist-only game to the price check once it is marked released', () => {
+      const gameId = seedGame(testDb, { steamAppId: 100, title: 'Watched Launch', isReleased: false });
+      seedUserGame(testDb, gameId, { isOwned: false, isWishlisted: false, isWatchlisted: true });
+
+      expect(getGamesForReleaseCheck().map((g) => g.id)).toEqual([gameId]);
+      expect(getGamesForPriceSync('default')).toEqual([]);
+
+      updateReleaseStatus(gameId, { isReleased: true, releaseDate: 'Mar 15, 2026' });
+
+      expect(getGamesForReleaseCheck()).toEqual([]);
+      expect(getGamesForPriceSync('default').map((g) => g.id)).toEqual([gameId]);
     });
   });
 

@@ -13,6 +13,8 @@ import {
 } from 'recharts';
 import { Download, TrendingDown } from 'lucide-react';
 import { useApiMutation } from '@/hooks/useApiMutation';
+import { PriceHistoryEmpty } from './PriceHistoryEmpty';
+import { usePriceHistory } from './PriceHistoryProvider';
 
 interface PriceSnapshot {
   snapshotDate: string;
@@ -26,6 +28,17 @@ interface PriceSnapshot {
 interface PriceHistoryChartProps {
   gameId: number;
 }
+
+/** The last finished price read, and which game and reload it answered. */
+interface PriceRead {
+  gameId: number;
+  reloadKey: number;
+  /** After a failed read, still the rows of the last good read of this game. */
+  rows: PriceSnapshot[];
+  failed: boolean;
+}
+
+const NO_ROWS: PriceSnapshot[] = [];
 
 const RANGES = [
   { label: '30d', days: 30 },
@@ -181,38 +194,73 @@ function ChartSkeleton() {
   return <div className="w-full h-64 animate-pulse bg-muted rounded" />;
 }
 
+/** `events` is always `inserted + skipped + unusable`. */
+interface BackfillCounts {
+  events: number;
+  inserted: number;
+  /** Not added: there was already a price from that store and day, maybe a different one. */
+  skipped: number;
+  /** No price, shop or date, or not in USD. */
+  unusable: number;
+}
+
 interface BackfillResponse {
-  data: {
-    gameId: number;
-    events: number;
-    inserted: number;
-    skipped: number;
-  };
+  data: BackfillCounts & { gameId: number };
+}
+
+/** What a finished press returned, and the period it asked for. */
+interface BackfillOutcome extends BackfillCounts {
+  depth: BackfillDepth;
+}
+
+/**
+ * Says only what the counts prove. `stillOneDay` is a claim about the stored
+ * days, so it may be true only once the chart has read them again.
+ */
+function backfillMessage(outcome: BackfillOutcome, stillOneDay: boolean): string {
+  const { events, inserted, skipped, unusable, depth } = outcome;
+
+  if (inserted > 0) {
+    return stillOneDay
+      ? `Added ${inserted} price${inserted === 1 ? '' : 's, all'} from the same day. The chart needs prices from two days.`
+      : `Added ${inserted} price point${inserted === 1 ? '' : 's'} (${events} events scanned).`;
+  }
+  if (events === 0) {
+    return `IsThereAnyDeal returned no price history for ${depth === 'all' ? 'this game' : 'the chosen period'}.`;
+  }
+  if (skipped > 0) {
+    return skipped === 1
+      ? 'Nothing new: for the 1 usable price change from IsThereAnyDeal, Hoard already has a price from the same store and day.'
+      : `Nothing new: for the ${skipped} usable price changes from IsThereAnyDeal, Hoard already has a price from the same store and day.`;
+  }
+  return unusable === 1
+    ? 'IsThereAnyDeal returned 1 price change, but Hoard cannot use it.'
+    : `IsThereAnyDeal returned ${unusable} price changes, but none that Hoard can use.`;
 }
 
 function BackfillControl({
   gameId,
   onComplete,
   hasExistingData = false,
+  stillOneDay = false,
 }: {
   gameId: number;
   onComplete: () => void;
   hasExistingData?: boolean;
+  /** True only when the latest chart read succeeded and found one day of prices. */
+  stillOneDay?: boolean;
 }) {
   const [depth, setDepth] = useState<BackfillDepth>('all');
-  const [message, setMessage] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<BackfillOutcome | null>(null);
 
   const { mutate, isPending, error } = useApiMutation<
     { since: string },
     BackfillResponse
   >(`/api/games/${gameId}/prices/history`, {
     onSuccess: (resp) => {
-      const { inserted, events } = resp.data;
-      setMessage(
-        inserted > 0
-          ? `Added ${inserted} price point${inserted === 1 ? '' : 's'} (${events} events scanned).`
-          : `No new data — history is already up to date.`
-      );
+      // Both updates land in one render, so the read from before the press is
+      // never taken for the reload after it.
+      setOutcome({ ...resp.data, depth });
       onComplete();
     },
   });
@@ -235,7 +283,7 @@ function BackfillControl({
       <button
         type="button"
         onClick={() => {
-          setMessage(null);
+          setOutcome(null);
           mutate({ since: sinceFor(depth) });
         }}
         disabled={isPending}
@@ -245,34 +293,38 @@ function BackfillControl({
         {isPending ? 'Backfilling…' : idleLabel}
       </button>
       {error && <span className="text-xs text-destructive">{error}</span>}
-      {message && !error && (
-        <span className="text-xs text-muted-foreground">{message}</span>
+      {outcome && !error && (
+        <span className="text-xs text-muted-foreground">{backfillMessage(outcome, stillOneDay)}</span>
       )}
     </div>
   );
 }
 
 export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
-  const [data, setData] = useState<PriceSnapshot[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const { reloadKey, reloadChart } = usePriceHistory();
+  const [lastRead, setLastRead] = useState<PriceRead | null>(null);
+  const read = lastRead?.gameId === gameId ? lastRead : null;
+  const data = read?.rows ?? NO_ROWS;
   // `userSelectedRange === null` means "follow auto-default" (widest range that fits the data).
   const [userSelectedRange, setUserSelectedRange] = useState<number | null>(null);
-  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     fetch(`/api/games/${gameId}/prices?limit=5000`)
-      .then(res => res.json())
-      .then(json => {
-        if (cancelled) return;
-        setData((json.data ?? []).reverse());
+      .then(async res => {
+        if (!res.ok) throw new Error(`Price read failed: ${res.status}`);
+        const json = (await res.json()) as { data: PriceSnapshot[] };
+        const rows = [...json.data].reverse();
+        if (!cancelled) setLastRead({ gameId, reloadKey, rows, failed: false });
       })
       .catch(() => {
-        if (!cancelled) setError('Failed to load price history');
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (cancelled) return;
+        setLastRead(last => ({
+          gameId,
+          reloadKey,
+          rows: last?.gameId === gameId ? last.rows : [],
+          failed: true,
+        }));
       });
     return () => { cancelled = true; };
   }, [gameId, reloadKey]);
@@ -317,24 +369,38 @@ export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
     setUserSelectedRange(days);
   }, []);
 
-  const handleBackfillComplete = useCallback(() => {
-    setReloadKey(k => k + 1);
-  }, []);
+  if (!read) return <ChartSkeleton />;
 
-  if (loading) return <ChartSkeleton />;
-  if (error) return <p className="text-sm text-muted-foreground">{error}</p>;
+  if (data.length === 0) {
+    if (read.failed) return <p className="text-sm text-muted-foreground">Failed to load price history</p>;
+    return (
+      <div className="flex flex-col items-center justify-center gap-3 py-8 text-center text-muted-foreground">
+        <TrendingDown className="h-8 w-8 opacity-50" />
+        <PriceHistoryEmpty host="chart" reloading={read.reloadKey !== reloadKey} />
+      </div>
+    );
+  }
+
+  const notLatest = read.failed && (
+    <p className="text-xs text-muted-foreground mt-2">Could not load the latest prices.</p>
+  );
 
   if (!hasData && data.length < 2) {
     return (
       <div className="flex flex-col items-center justify-center gap-3 py-8 text-center text-muted-foreground">
         <TrendingDown className="h-8 w-8 opacity-50" />
         <div>
-          <p className="text-sm">Price tracking just started for this game.</p>
+          <p className="text-sm">Hoard has prices from only one day for this game.</p>
           <p className="text-xs mt-1">
             Pull in ITAD&apos;s historical prices to see trends right away:
           </p>
         </div>
-        <BackfillControl gameId={gameId} onComplete={handleBackfillComplete} />
+        <BackfillControl
+          gameId={gameId}
+          onComplete={reloadChart}
+          stillOneDay={read.reloadKey === reloadKey && !read.failed}
+        />
+        {notLatest}
       </div>
     );
   }
@@ -378,7 +444,7 @@ export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
         </div>
         <BackfillControl
           gameId={gameId}
-          onComplete={handleBackfillComplete}
+          onComplete={reloadChart}
           hasExistingData
         />
       </div>
@@ -455,6 +521,7 @@ export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
           </AreaChart>
         </ResponsiveContainer>
       </div>
+      {notLatest}
     </div>
   );
 }

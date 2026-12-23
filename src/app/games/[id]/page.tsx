@@ -14,6 +14,8 @@ import { ScoreBreakdown } from '@/components/prices/ScoreBreakdown';
 import { ValueTargetNote } from '@/components/prices/ValueTargetNote';
 import { ValueReceivedBreakdown } from '@/components/prices/ValueReceivedBreakdown';
 import { PriceHistoryChart } from '@/components/prices/PriceHistoryChart';
+import { NoPriceHistoryCard } from '@/components/prices/PriceHistoryEmpty';
+import { PriceHistoryProvider } from '@/components/prices/PriceHistoryProvider';
 import { DataStatus } from '@/components/games/DataStatus';
 import { HltbEditor } from '@/components/games/HltbEditor';
 import { PricePaidEditor } from '@/components/games/PricePaidEditor';
@@ -25,8 +27,9 @@ import { AddToWishlistCTA } from '@/components/games/AddToWishlistCTA';
 import { SteamPlaytimeAutoFetch } from '@/components/games/SteamPlaytimeAutoFetch';
 import { PlaytimeSourceToggle } from '@/components/games/PlaytimeSourceToggle';
 import { PlaytimeComparison } from '@/components/games/PlaytimeComparison';
-import { EnsurePriceHistory } from '@/components/games/EnsurePriceHistory';
+import { readMissReason } from '@/lib/sync/price-check-reasons';
 import { resolveBackTarget } from '@/lib/utils/backNav';
+import { isDemoMode } from '@/lib/demo';
 
 export const dynamic = 'force-dynamic';
 
@@ -93,13 +96,6 @@ export default async function GameDetailPage({
           route decides whether a sample is due (no median yet, or a young game's
           median has aged out) and is a cheap no-op otherwise. */}
       <SteamPlaytimeAutoFetch gameId={game.id} />
-
-      {/* Price-history self-heal trigger (invisible). Always mounted: the route is the one
-          place that decides whether a pull is due (never backfilled, or stamped but the
-          stored history falls implausibly short of launch and the retry cooldown has
-          lapsed) and returns a cheap no-op otherwise — a page-side gate on the stamp
-          alone would keep a stamped-but-short game from ever healing. */}
-      <EnsurePriceHistory gameId={game.id} />
 
       {/* Back Link — returns to the originating list (defaults to Library) */}
       <Link
@@ -221,11 +217,16 @@ export default async function GameDetailPage({
               the resolved purchase basis. Absent unless both are usable. */}
           <PlaytimeComparison game={game} />
 
-          {/* Price Section — lookup mode shows live ITAD overview, library mode shows history */}
+          {/* Price Section — lookup mode shows live ITAD overview, library mode shows history.
+              The provider sends the price-history self-heal once per open. It wraps every
+              branch, unconditionally: the refresh it asks for can swap the branches, and the
+              route is the one place that decides whether a pull is due (a page-side gate on
+              the stamp would keep a stamped-but-short game from ever healing). */}
+          <PriceHistoryProvider key={game.id} gameId={game.id}>
           {isLookupMode ? (
             <>
               <ITADOverviewCard gameId={game.id} />
-              {/* Gut-check price history — backfilled on demand by EnsurePriceHistory above. */}
+              {/* Gut-check price history — backfilled on demand by the provider above. */}
               <section className="rounded-xl bg-card p-5">
                 <h3 className="text-xs font-label font-medium uppercase tracking-widest text-muted-foreground mb-3">
                   Price History
@@ -235,7 +236,7 @@ export default async function GameDetailPage({
               <AddToWishlistCTA gameId={game.id} />
             </>
           ) : (
-            game.currentPrice !== undefined && (
+            game.currentPrice !== undefined ? (
               <section className="rounded-xl bg-card p-5 space-y-3">
                 <h2 className="text-xs font-label font-semibold uppercase tracking-widest text-muted-foreground">Pricing</h2>
                 <div className="flex items-center justify-between flex-wrap gap-4">
@@ -302,8 +303,11 @@ export default async function GameDetailPage({
                   <PriceHistoryChart gameId={game.id} />
                 </div>
               </section>
+            ) : (
+              <NoPriceHistoryCard />
             )
           )}
+          </PriceHistoryProvider>
 
           {/* Score Breakdown — owned games lead with Value Received; others show the buy score.
               The value-target note is a condition on the buyer, not a fill-in for missing duration. */}
@@ -428,6 +432,10 @@ export default async function GameDetailPage({
             reviewLastUpdated={game.reviewLastUpdated}
             hltbLastUpdated={game.hltbLastUpdated}
             priceLastUpdated={game.priceLastUpdated}
+            followed={game.isWishlisted || game.isWatchlisted}
+            heldUnreleased={game.isReleased === false}
+            demoMode={isDemoMode()}
+            missReason={readMissReason(game.id, game.priceLastUpdated)}
           />
         </div>
 

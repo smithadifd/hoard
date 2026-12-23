@@ -24,6 +24,8 @@ ENV NEXT_TELEMETRY_DISABLED=1
 ARG NEXT_PUBLIC_APP_URL=https://hoard.home
 ENV NEXT_PUBLIC_APP_URL=$NEXT_PUBLIC_APP_URL
 RUN npm run build
+# The page check needs the query code, which the standalone app holds only inside its own bundle
+RUN node scripts/build-page-check.mjs .next/page-check-worker.cjs
 
 # --- Runner ---
 FROM node:22-alpine AS runner
@@ -46,6 +48,10 @@ COPY --from=builder --chown=nextjs:nodejs /app/scripts/start.mjs ./scripts/start
 COPY --from=builder --chown=nextjs:nodejs /app/scripts/account-issuer-migration.mjs ./scripts/account-issuer-migration.mjs
 COPY --from=builder --chown=nextjs:nodejs /app/scripts/seed-demo.mjs ./scripts/seed-demo.mjs
 COPY --from=builder --chown=nextjs:nodejs /app/data/demo ./data/demo
+
+# Copy the page check that scripts/deploy.sh runs in the new container
+COPY --from=builder --chown=nextjs:nodejs /app/scripts/page-check.mjs ./scripts/page-check.mjs
+COPY --from=builder --chown=nextjs:nodejs /app/.next/page-check-worker.cjs ./scripts/page-check-worker.cjs
 
 # Create data directory for SQLite with proper permissions
 RUN mkdir -p /app/data && chown nextjs:nodejs /app/data

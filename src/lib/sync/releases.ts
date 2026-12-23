@@ -35,7 +35,10 @@ export async function checkReleaseStatus(): Promise<SyncResult> {
   let released = 0;
   let failed = 0;
 
-  for (const game of unreleasedGames) {
+  for (const [index, game] of unreleasedGames.entries()) {
+    // Rate limit: pause between every two requests, however the last one ended.
+    if (index > 0) await sleep(DELAY_BETWEEN_CHECKS_MS);
+
     try {
       const details = await steam.getAppDetails(game.steamAppId);
 
@@ -88,11 +91,6 @@ export async function checkReleaseStatus(): Promise<SyncResult> {
     } catch (error) {
       console.error(`[ReleaseCheck] Error checking ${game.title}:`, error);
       failed++;
-    }
-
-    // Rate limit between calls
-    if (game !== unreleasedGames[unreleasedGames.length - 1]) {
-      await sleep(DELAY_BETWEEN_CHECKS_MS);
     }
   }
 

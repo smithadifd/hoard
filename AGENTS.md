@@ -232,6 +232,19 @@ Deploys stay from `main` by `scripts/deploy.sh`, unchanged: a release or tag dep
   column" and crash-loop. Trust the container's migration runner.
 - **Back up before destructive schema changes.** `./scripts/backup.sh` (WAL-safe atomic SQLite
   `.backup`). A nightly `CRON_BACKUP` task also runs at 4am.
+- **Front page and library reads live in `src/lib/pageReads/`.** Add a new database read of either page
+  to its list there, not to the page: the check that `scripts/deploy.sh` runs after a deploy
+  (`scripts/page-check.mjs`) times exactly those lists on the real data, read-only.
+  `src/lib/pageReads/pageReads.test.ts` follows the imports of both pages, and of the layouts and
+  other files Next renders around them, through server modules. It fails when one reaches the database
+  client, `queries.ts` or a SQLite driver another way. The exports it accepts from the two lists, and
+  the exceptions such as the session lookup, are named there one by one. It does not see:
+  - what an accepted export contains, such as a read added inside `readDashboard` but not to its list;
+  - what lies behind a `'use client'` module, or behind a package that is not itself a SQLite driver;
+  - a page calling the app's own API over HTTP;
+  - code outside the page tree that no page imports, such as `src/proxy.ts` and `src/instrumentation.ts`;
+  - a module loader reached by a string key, such as `process['getBuiltinModule']`;
+  - pages, layouts and similar files in a route group (`src/app/(name)/`), unless the group is inside a slot.
 - **`proxy.ts`, not `middleware.ts`.** Next 16 renamed it (same API, Node runtime). Auth, rate
   limiting, CSP nonce, and demo blocking all live there.
 - **Clients are server-only.** Never import a `src/lib/{source}/client.ts` from a `'use client'`
@@ -240,8 +253,10 @@ Deploys stay from `main` by `scripts/deploy.sh`, unchanged: a release or tag dep
   payloads) comes from `resolvePurchaseBasis` in `src/lib/scoring/engine.ts`; never read `hltbMain`
   or `steamPlaytimeMedian` directly for it. A new `user_games` insert sets
   `playtimeSource: NEW_MEMBERSHIP_PLAYTIME_PREFERENCE` in its VALUES and never in its conflict
-  `set` (`src/lib/db/purchase-basis.test.ts` enforces this). Story-progress meanings (finish soon,
-  remaining hours, short-game counts) read `storyHours` only.
+  `set` (`src/lib/db/purchase-basis.test.ts` enforces this). Older `hltb` rows move to Automatic in
+  bulk only through `switchToAutomaticBasis`, for games the user confirmed; never from a migration,
+  sync or boot step. Story-progress meanings (finish soon, remaining hours, short-game counts) read
+  `storyHours` only.
 
 ## Environment
 
