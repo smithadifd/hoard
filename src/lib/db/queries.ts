@@ -127,15 +127,21 @@ function isSecretSettingKey(key: string): boolean {
 // Auth Helpers
 // ============================================
 
+/** The first (and typically only) user's ID, or null before setup. */
+export function findFirstUserId(): string | null {
+  const db = getDb();
+  const row = db.select({ id: user.id }).from(user).get();
+  return row?.id ?? null;
+}
+
 /**
  * Get the first (and typically only) user's ID.
  * Used by scheduler/sync tasks that run without a request context.
  */
 export function getFirstUserId(): string {
-  const db = getDb();
-  const row = db.select({ id: user.id }).from(user).get();
-  if (!row) throw new Error('No users found — run setup first');
-  return row.id;
+  const id = findFirstUserId();
+  if (id === null) throw new Error('No users found — run setup first');
+  return id;
 }
 
 // ============================================

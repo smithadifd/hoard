@@ -40,7 +40,7 @@ After `docker compose up`, Hoard walks you through a seven-step onboarding wizar
 | Notifications | Discord Webhooks |
 | Scheduling | node-cron (in-process) |
 | Testing | Vitest |
-| Deployment | Docker Compose, Synology NAS + Caddy reverse proxy |
+| Deployment | Docker Compose over SSH + Caddy reverse proxy |
 
 ## How the architecture works
 
@@ -55,7 +55,7 @@ The value scoring engine lives in `src/lib/scoring/`. Weights are user-configura
 
 ## Where to next
 
-- [Self-hosting](/self-hosting/) — Docker setup, environment variables, NAS deployment
+- [Self-hosting](/self-hosting/) — Docker setup, environment variables, deployment
 - [Architecture](/architecture/) — data flow, service layer, scoring engine, cron design
 - [Features](/features/) — a tour of every page: Dashboard, Library, Wishlist, Releases, Backlog, Watchlist
 - [Data sources](/data-sources/) — Steam, ITAD, Discord, and cached story times — what each provides and the quirks to know

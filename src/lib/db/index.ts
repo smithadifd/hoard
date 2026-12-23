@@ -481,14 +481,35 @@ function createDb() {
   sqlite.pragma('journal_mode = WAL');
   sqlite.pragma('busy_timeout = 5000');
   sqlite.pragma('synchronous = NORMAL');
-  sqlite.pragma('cache_size = -32768'); // 32 MB page cache (negative = kibibytes)
-  sqlite.pragma('mmap_size = 134217728'); // 128 MB memory-mapped I/O
   sqlite.pragma('foreign_keys = true');
-  sqlite.pragma('temp_store = memory');
+  tuneReads(sqlite);
 
   ensureSchema(sqlite);
 
   return drizzle(sqlite, { schema });
+}
+
+/** Settings that decide how fast a query runs; none of them change the file. */
+function tuneReads(sqlite: BetterSqlite3.Database): void {
+  sqlite.pragma('cache_size = -32768'); // 32 MB page cache (negative = kibibytes)
+  sqlite.pragma('mmap_size = 134217728'); // 128 MB memory-mapped I/O
+  sqlite.pragma('temp_store = memory');
+}
+
+/**
+ * Make getDb() in this process return a read-only connection to an existing
+ * database, without ensureSchema and without touching the journal mode.
+ *
+ * Only for the page check, which runs as its own process beside the app. It is
+ * a call rather than an environment variable so that no setting can put the app
+ * in this mode, and it refuses once a connection is open.
+ */
+export function openDbReadOnly(databaseUrl: string): Database {
+  if (db) throw new Error('openDbReadOnly must be called before the database is opened');
+  const sqlite = new Database(databaseUrl, { readonly: true, fileMustExist: true });
+  tuneReads(sqlite);
+  db = drizzle(sqlite, { schema });
+  return db;
 }
 
 export function getDb() {
