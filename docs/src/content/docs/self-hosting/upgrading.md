@@ -25,7 +25,7 @@ DEPLOY_REMOTE=your-server              # SSH host or alias
 DEPLOY_REMOTE_PATH=/path/to/hoard      # project directory on that host
 ```
 
-`.deploy.env` can also set `DEPLOY_COMPOSE_FILE`, `DEPLOY_APP_PORT`, `DEPLOY_REPO_URL` and `DEPLOY_DOCKER_PATH`. The last one is a shell line run on the host first, so that `docker` and `docker-compose` are found; by default it adds `/usr/local/bin` to the `PATH`. **On a Synology** the default is enough when `docker` and `docker-compose` are in `/usr/local/bin`. It used to add `/usr/syno/bin` as well. The script itself runs nothing from there, so if you never set this you only need to if one of the two commands is not found:
+`.deploy.env` can also set `DEPLOY_COMPOSE_FILE`, `DEPLOY_APP_PORT`, `DEPLOY_REPO_URL` and `DEPLOY_DOCKER_PATH`. The last one is a shell line run on the host first, so that `docker` and `docker-compose` are found; by default it adds `/usr/local/bin` to the `PATH`. **On a Synology** the default is enough when `docker` and `docker-compose` are in `/usr/local/bin`. It used to add `/usr/syno/bin` as well. The script itself runs nothing from there, so if you never set this variable, you only need to set it when one of the two commands is not found:
 
 ```bash
 DEPLOY_DOCKER_PATH='export PATH=/usr/local/bin:/usr/syno/bin:$PATH'
@@ -54,7 +54,7 @@ All queries together get 5 seconds; a query that is still running then is stoppe
 
 If a query fails or the limit is passed, the deploy ends with an error. When one query failed or was stopped, the output names it. When every query finished but together they took too long, it gives the total, with the time of each query above it. When the check ran out of time while starting, it names no query. **Nothing is rolled back: the new version is still running.** Look at the container logs, then fix the problem or follow [Rollback](#rollback). Before the first account exists there is nothing to read, so the check says it was skipped and the deploy goes on.
 
-The page check does not render pages, load them in a browser or log in, and it covers only those two pages with their default filters. Open the front page yourself once after every deploy.
+The page check does not render pages, load them in a browser or log in, and it covers only those two pages with their default filters. It does not time what a page requests from the app's own API, or work done outside the pages, such as the login check before each request and the scheduled tasks. Open the front page yourself once after every deploy.
 
 ### Older games keep their estimates
 

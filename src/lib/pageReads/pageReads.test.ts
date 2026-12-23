@@ -22,8 +22,18 @@ const DRIVER = /^(better-sqlite3|(node:)?sqlite|drizzle-orm\/better-sqlite3)(\/|
 const ENTRY =
   /^src\/app\/(library\/)?(@[^/]+\/(.+\/)?)?(page|default|layout|template|loading|error|global-error|not-found|forbidden|unauthorized)\.[jt]sx?$/;
 
-/** What a page may take from src/lib/pageReads. Any other export there is followed like the rest. */
-const LISTED = ['DASHBOARD_READS', 'readDashboard', 'LIBRARY_READS', 'LIBRARY_PAGE_SIZE', 'libraryFilters'];
+/**
+ * What the pages and the check take from the shared lists, as `<file>#<name>`.
+ * Any other name, and any of these names from another file, is followed like
+ * the rest.
+ */
+const LISTED = [
+  'src/lib/pageReads/dashboard.ts#DASHBOARD_READS',
+  'src/lib/pageReads/dashboard.ts#readDashboard',
+  'src/lib/pageReads/library.ts#LIBRARY_READS',
+  'src/lib/pageReads/library.ts#LIBRARY_PAGE_SIZE',
+  'src/lib/pageReads/library.ts#libraryFilters',
+];
 
 /**
  * Imports that lead to the database outside the lists, with the reason each is
@@ -121,6 +131,21 @@ function isClientModule(source: ts.SourceFile): boolean {
   return false;
 }
 
+/** Whether a file exports this name as its own variable or function, not as one passed on from another module. */
+function declaresExport(file: string, name: string, sources: Sources): boolean {
+  const source = ts.createSourceFile(file, sources.get(file) ?? '', ts.ScriptTarget.Latest);
+  return source.statements.some((statement) => {
+    if (!ts.isVariableStatement(statement) && !ts.isFunctionDeclaration(statement)) return false;
+    const has = (kind: ts.SyntaxKind) => statement.modifiers?.some((modifier) => modifier.kind === kind) ?? false;
+    // A default export is not exported under its own name.
+    if (!has(ts.SyntaxKind.ExportKeyword) || has(ts.SyntaxKind.DefaultKeyword)) return false;
+    const declared: (ts.DeclarationName | undefined)[] = ts.isFunctionDeclaration(statement)
+      ? [statement.name]
+      : statement.declarationList.declarations.map((declaration) => declaration.name);
+    return declared.some((own) => own !== undefined && ts.isIdentifier(own) && own.text === name);
+  });
+}
+
 const CODE = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
 
 /** The file an import path names, or null when that is not exactly one file under src. */
@@ -172,7 +197,7 @@ function followImports(entry: string, sources: Sources, exceptions: Record<strin
         continue;
       }
       const around = names.filter((name) => {
-        if (target.startsWith('src/lib/pageReads/') && LISTED.includes(name)) return false;
+        if (LISTED.includes(`${target}#${name}`) && declaresExport(target, name, sources)) return false;
         const key = `${file} -> ${target}#${name}`;
         if (!Object.hasOwn(exceptions, key)) return true;
         usedExceptions.add(key);
@@ -245,6 +270,10 @@ it('starts at the pages and at every file Next renders around them, and at no ot
 
 describe('following the imports of a page', () => {
   const QUERIES = 'src/lib/db/queries.ts';
+  /** One export with a listed name and one without, both reading the database. */
+  const SHARED_LIST = `import { read } from '@/lib/db/queries';
+export const readDashboard = () => read();
+export const readMore = () => read();`;
 
   function follow(page: string, others: Record<string, string> = {}, exceptions?: Record<string, string>) {
     const sources = new Map(Object.entries({ ...others, [FRONT_PAGE]: page }));
@@ -324,10 +353,56 @@ describe('following the imports of a page', () => {
   });
 
   it('accepts the shared list, but not another export beside it', () => {
-    const others = { 'src/lib/pageReads/dashboard.ts': `export { read } from '@/lib/db/queries';` };
+    const others = { 'src/lib/pageReads/dashboard.ts': SHARED_LIST };
     expect(follow(`import { readDashboard } from '@/lib/pageReads/dashboard';`, others).problems).toEqual([]);
-    expect(follow(`import { read } from '@/lib/pageReads/dashboard';`, others).problems).toEqual([
+    expect(follow(`import { readMore } from '@/lib/pageReads/dashboard';`, others).problems).toEqual([
       `${FRONT_PAGE} -> src/lib/pageReads/dashboard.ts -> ${QUERIES} (read)`,
+    ]);
+  });
+
+  it.each([
+    ['another export renamed to a listed name', `import { readMore as readDashboard } from '@/lib/pageReads/dashboard';`],
+    ['the whole module', `import * as dashboard from '@/lib/pageReads/dashboard';`],
+  ])('does not accept %s from the shared list', (_what, page) => {
+    expect(follow(page, { 'src/lib/pageReads/dashboard.ts': SHARED_LIST }).problems).toEqual([
+      `${FRONT_PAGE} -> src/lib/pageReads/dashboard.ts -> ${QUERIES} (read)`,
+    ]);
+  });
+
+  it.each([
+    ['another module in the same folder', 'lib/pageReads/extra'],
+    ['the other shared list', 'lib/pageReads/library'],
+    ['a module outside the folder', 'lib/extra'],
+  ])('does not accept a listed name from %s', (_where, path) => {
+    const page = `import { readDashboard } from '@/${path}';`;
+    expect(follow(page, { [`src/${path}.ts`]: SHARED_LIST }).problems).toEqual([
+      `${FRONT_PAGE} -> src/${path}.ts -> ${QUERIES} (read)`,
+    ]);
+  });
+
+  it.each([
+    ['passed on by name', `export { readDashboard } from '@/lib/reads';`],
+    ['passed on under a new name', `export { read as readDashboard } from '@/lib/reads';`],
+    ['passed on as a namespace', `export * as readDashboard from '@/lib/reads';`],
+    ['passed on with everything else', `export * from '@/lib/reads';`],
+    ['imported and exported again', `import { readDashboard } from '@/lib/reads';\nexport { readDashboard };`],
+    ['unpacked from an import', `import * as reads from '@/lib/reads';\nexport const { readDashboard } = reads;`],
+    [
+      'passed on beside an export of the file itself',
+      `export { readDashboard } from '@/lib/reads';\nexport const readMore = () => [];`,
+    ],
+    [
+      'passed on beside a private function of that name',
+      `export { readDashboard } from '@/lib/reads';\nfunction readDashboard() {}`,
+    ],
+    [
+      'passed on beside a default function of that name',
+      `export { readDashboard } from '@/lib/reads';\nexport default function readDashboard() {}`,
+    ],
+  ])('does not accept a listed name that is %s', (_how, dashboard) => {
+    const others = { 'src/lib/pageReads/dashboard.ts': dashboard, 'src/lib/reads.ts': `import '@/lib/db/queries';` };
+    expect(follow(`import { readDashboard } from '@/lib/pageReads/dashboard';`, others).problems).toEqual([
+      `${FRONT_PAGE} -> src/lib/pageReads/dashboard.ts -> src/lib/reads.ts -> ${QUERIES} (*)`,
     ]);
   });
 
