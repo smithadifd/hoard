@@ -30,7 +30,7 @@ Retention defaults to 30 days. The script deletes files matching `hoard_*.db` ol
 BACKUP_RETENTION_DAYS=14 ./scripts/backup.sh
 ```
 
-If `sqlite3` is not in `PATH`, host-file mode falls back to `cp` with explicit WAL/SHM copies and does not run the host integrity check. This is less safe; install the `sqlite3` CLI on the host if you can. Container mode still creates its snapshot with `better-sqlite3`, because the production image does not include the `sqlite3` CLI.
+Host-file mode needs the `sqlite3` CLI on the host. If `sqlite3` is not in `PATH`, the script exits with an error before it creates the backup folder or deletes any old backup. It never copies the live database files. Container mode still creates its snapshot with `better-sqlite3`, because the production image does not include the `sqlite3` CLI.
 
 ## Backup via in-app scheduler (automated)
 
@@ -68,7 +68,7 @@ Restore from a specific file:
 
 Before writing anything, the script runs `PRAGMA integrity_check` on the backup file when the host has the `sqlite3` CLI, and aborts if it fails. It then prompts `Continue with restore? (y/N)`; pass `--yes` to skip the prompt.
 
-A backup can have committed rows that are still in a sibling `-wal` file (for example a file-copy backup taken without `sqlite3`). The script refuses, changing nothing, when a non-empty `<backup>-wal` sits next to the backup, because installing the database without it would drop those rows. Fold it in first with `sqlite3 <backup> "PRAGMA wal_checkpoint(TRUNCATE);"`, then rerun the restore.
+A backup can have committed rows that are still in a sibling `-wal` file (for example a file-copy backup taken by an older version of the backup script, on a host without `sqlite3`). The script refuses, changing nothing, when a non-empty `<backup>-wal` sits next to the backup, because installing the database without it would drop those rows. Fold it in first with `sqlite3 <backup> "PRAGMA wal_checkpoint(TRUNCATE);"`, then rerun the restore.
 
 The script uses an existing regular host database first; otherwise it checks for the app container. A failed Docker connection is not evidence that the container is absent.
 

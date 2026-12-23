@@ -12,6 +12,9 @@
 #   BACKUP_RETENTION_DAYS=14 ./scripts/backup.sh  # Custom retention
 #   HOARD_CONTAINER=hoard_app ./scripts/backup.sh # Container DB fallback
 #
+# If DATABASE_URL is a host file, the host needs the sqlite3 command. Without
+# it the script refuses and writes nothing.
+#
 # If DATABASE_URL is not a host file, the script backs up the database in
 # HOARD_CONTAINER (default: hoard_app) and copies the result to the host.
 #
@@ -33,12 +36,10 @@ BACKUP_FILE="${BACKUP_DIR}/hoard_${TIMESTAMP}.db"
 
 # Colors for output
 GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
 RED='\033[0;31m'
 NC='\033[0m'
 
 log_info()  { echo -e "${GREEN}[BACKUP]${NC} $1"; }
-log_warn()  { echo -e "${YELLOW}[BACKUP]${NC} $1"; }
 log_error() { echo -e "${RED}[BACKUP]${NC} $1"; }
 
 # Select the host database when present, otherwise use the running app container.
@@ -52,6 +53,13 @@ if [ ! -f "$DB_PATH" ]; then
   fi
 fi
 
+# A host database is only backed up by SQLite's own online backup, never by
+# copying its files. Refuse before anything is created or deleted.
+if [ "$SOURCE_MODE" = "host" ] && ! command -v sqlite3 > /dev/null 2>&1; then
+  log_error "Backing up $DB_PATH needs the sqlite3 command on the host, and it was not found; nothing was written"
+  exit 1
+fi
+
 # Create backup directory if needed
 mkdir -p "$BACKUP_DIR"
 
@@ -62,16 +70,7 @@ if [ "$SOURCE_MODE" = "host" ]; then
 
   # Use SQLite's .backup command for a safe, atomic backup
   # This works correctly even with WAL mode and concurrent readers
-  if command -v sqlite3 &> /dev/null; then
-    sqlite3 "$DB_PATH" ".backup '$BACKUP_FILE'"
-  else
-    # Fallback: copy the file (less safe but works without sqlite3 CLI)
-    log_warn "sqlite3 not found, falling back to file copy"
-    cp "$DB_PATH" "$BACKUP_FILE"
-    # Also copy WAL and SHM files if they exist
-    [ -f "${DB_PATH}-wal" ] && cp "${DB_PATH}-wal" "${BACKUP_FILE}-wal"
-    [ -f "${DB_PATH}-shm" ] && cp "${DB_PATH}-shm" "${BACKUP_FILE}-shm"
-  fi
+  sqlite3 "$DB_PATH" ".backup '$BACKUP_FILE'"
 else
   CONTAINER_BACKUP_FILE="/tmp/hoard_backup_${TIMESTAMP}_$$.db"
   HOST_CHECKSUM_TOOL=""
