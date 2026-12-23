@@ -20,5 +20,6 @@
       "mcp__ide__getDiagnostics",
       "WebSearch"
     ]
-  }
+  },
+  "disableClaudeAiConnectors": true
 }
