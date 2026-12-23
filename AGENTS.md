@@ -235,7 +235,9 @@ Deploys stay from `main` by `scripts/deploy.sh`, unchanged: a release or tag dep
 - **Front page and library reads live in `src/lib/pageReads/`.** Add a new database read of either page
   to its list there, not to the page: the check that `scripts/deploy.sh` runs after a deploy
   (`scripts/page-check.mjs`) times exactly those lists on the real data, read-only.
-  `src/lib/pageReads/pageReads.test.ts` fails when a page reads around them.
+  `src/lib/pageReads/pageReads.test.ts` follows the imports of both page files through server modules
+  and fails when one reaches the database client or `queries.ts` another way. The exceptions, such as
+  the session lookup, are listed there with their reasons. It does not follow the root layout.
 - **`proxy.ts`, not `middleware.ts`.** Next 16 renamed it (same API, Node runtime). Auth, rate
   limiting, CSP nonce, and demo blocking all live there.
 - **Clients are server-only.** Never import a `src/lib/{source}/client.ts` from a `'use client'`

@@ -1,42 +1,315 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { isBuiltin } from 'node:module';
+import { join, posix, relative } from 'node:path';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { PAGE_READS } from '@/lib/pageCheck';
+import packageJson from '../../../package.json';
 import { DASHBOARD_READS } from './dashboard';
 import { LIBRARY_READS } from './library';
 
-const APP = join(process.cwd(), 'src/app');
+const FRONT_PAGE = 'src/app/page.tsx';
+const LIBRARY_PAGE = 'src/app/library/page.tsx';
+const DATABASE = ['src/lib/db/index.ts', 'src/lib/db/queries.ts'];
 
-/** The values (not types) a file imports from src/lib, by module. */
-function libImports(source: string): Record<string, string[]> {
-  const found: Record<string, string[]> = {};
-  for (const [, names, path] of source.matchAll(/^import (?!type\b)([^;]*?) from '(@\/lib\/[^']+)';/gm)) {
-    found[path] =names.replace(/[{}]/g, '').split(',').map((name) => name.trim()).filter(Boolean).sort();
-  }
+/** What a page may take from src/lib/pageReads. Any other export there is followed like the rest. */
+const LISTED = ['DASHBOARD_READS', 'readDashboard', 'LIBRARY_READS', 'LIBRARY_PAGE_SIZE', 'libraryFilters'];
+
+/**
+ * Imports that lead to the database outside the lists, with the reason each is
+ * accepted: `<importing file> -> <imported file>#<name>`. An entry covers that
+ * one name only, and one that matches nothing fails the test.
+ */
+const EXCEPTIONS: Record<string, string> = {
+  'src/app/page.tsx -> src/lib/auth-helpers.ts#getSession':
+    'The session lookup needs the cookies of a request, which the check does not have.',
+  'src/app/library/page.tsx -> src/lib/auth-helpers.ts#getSession':
+    'The session lookup needs the cookies of a request, which the check does not have.',
+  'src/app/page.tsx -> src/lib/onboarding/state.ts#getOnboardingState':
+    'Decides on the onboarding redirect before the reads. The checklist read runs the same query.',
+  'src/app/page.tsx -> src/lib/db/queries.ts#getUserGameCount':
+    'Decides on the onboarding redirect before the reads. The checklist read runs the same query.',
+  'src/app/page.tsx -> src/lib/onboarding/state.ts#updateOnboardingState':
+    'Writes, once per upgraded account. The check is read-only.',
+};
+
+/** Source text by path from the repository root. */
+type Sources = Map<string, string>;
+
+/** Every file under src, listed from disk so that a path must match in upper and lower case too. */
+function readSources(): Sources {
+  const root = process.cwd();
+  return new Map(
+    readdirSync(join(root, 'src'), { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => join(entry.parentPath, entry.name))
+      .map((path) => [relative(root, path), readFileSync(path, 'utf8')]),
+  );
+}
+
+/** `path` is null when it is not written out; `names` is `['*']` for a whole module. */
+interface Import {
+  path: string | null;
+  names: string[];
+}
+
+function valueNames(elements: readonly (ts.ImportSpecifier | ts.ExportSpecifier)[]): string[] {
+  if (elements.length === 0) return ['*'];
+  return elements.filter((element) => !element.isTypeOnly).map((element) => (element.propertyName ?? element.name).text);
+}
+
+function importedNames(clause: ts.ImportClause | undefined): string[] {
+  if (!clause) return ['*'];
+  if (clause.isTypeOnly) return [];
+  const names = clause.name ? ['default'] : [];
+  if (!clause.namedBindings) return names;
+  return [...names, ...(ts.isNamedImports(clause.namedBindings) ? valueNames(clause.namedBindings.elements) : ['*'])];
+}
+
+function exportedNames(node: ts.ExportDeclaration): string[] {
+  if (node.isTypeOnly) return [];
+  return node.exportClause && ts.isNamedExports(node.exportClause) ? valueNames(node.exportClause.elements) : ['*'];
+}
+
+/** Every import of a value in a file, whatever its form. */
+function importsOf(source: ts.SourceFile): Import[] {
+  const found: Import[] = [];
+  const add = (path: ts.Node | undefined, names: string[]) => {
+    if (names.length > 0) found.push({ path: path && ts.isStringLiteralLike(path) ? path.text : null, names });
+  };
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node)) {
+      add(node.moduleSpecifier, importedNames(node.importClause));
+    } else if (ts.isExportDeclaration(node) && node.moduleSpecifier) {
+      add(node.moduleSpecifier, exportedNames(node));
+    } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+      add(node.moduleReference.expression, node.isTypeOnly ? [] : ['*']);
+    } else if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      if (callee.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(callee) && callee.text === 'require')) {
+        add(node.arguments[0], ['*']);
+        node.arguments.forEach((argument) => visit(argument));
+        return;
+      }
+    } else if (ts.isIdentifier(node) && ['require', 'createRequire'].includes(node.text)) {
+      // Not called by its own name here, so what it loads cannot be told.
+      add(undefined, ['*']);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
   return found;
 }
 
-// A read made in the page itself is one the check after a deploy never times.
-// If this fails, move the read into src/lib/pageReads.
+function isClientModule(source: ts.SourceFile): boolean {
+  for (const statement of source.statements) {
+    if (!ts.isExpressionStatement(statement) || !ts.isStringLiteral(statement.expression)) return false;
+    if (statement.expression.text === 'use client') return true;
+  }
+  return false;
+}
+
+const CODE = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
+
+/** The file an import path names, or null when that is not exactly one file under src. */
+function resolveInSrc(path: string, from: string, sources: Sources): string | null {
+  if (!path.startsWith('@/') && !path.startsWith('.')) return null;
+  const base = path.startsWith('@/') ? posix.join('src', path.slice(2)) : posix.join(posix.dirname(from), path);
+  const candidates = [base, ...CODE.flatMap((extension) => [`${base}${extension}`, `${base}/index${extension}`])];
+  const files = candidates.filter((candidate) => sources.has(candidate));
+  return files.length === 1 ? files[0] : null;
+}
+
+function isPackage(path: string): boolean {
+  const name = path.split('/').slice(0, path.startsWith('@') ? 2 : 1).join('/');
+  return isBuiltin(path) || Object.hasOwn(packageJson.dependencies, name);
+}
+
+/**
+ * Follows the imports of a page through its server modules. Returns each way to
+ * the database that is neither listed nor an exception, each import that cannot
+ * be followed, and the exceptions it met.
+ */
+function followImports(page: string, sources: Sources, exceptions: Record<string, string> = {}) {
+  const problems: string[] = [];
+  const usedExceptions = new Set<string>();
+  const seen = new Set<string>();
+
+  const visit = (file: string, chain: string): void => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const text = sources.get(file);
+    if (text === undefined) throw new Error(`${file} does not exist`);
+    if (!CODE.includes(posix.extname(file))) return;
+    const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
+    if (isClientModule(source)) return;
+
+    for (const { path, names } of importsOf(source)) {
+      if (path === null) {
+        problems.push(`${chain}: loads a module whose path is not written out`);
+        continue;
+      }
+      if (isPackage(path)) continue;
+      const target = resolveInSrc(path, file, sources);
+      if (target === null) {
+        problems.push(`${chain}: cannot resolve '${path}'`);
+        continue;
+      }
+      const around = names.filter((name) => {
+        if (target.startsWith('src/lib/pageReads/') && LISTED.includes(name)) return false;
+        const key = `${file} -> ${target}#${name}`;
+        if (!Object.hasOwn(exceptions, key)) return true;
+        usedExceptions.add(key);
+        return false;
+      });
+      if (around.length === 0) continue;
+      const next = `${chain} -> ${target}`;
+      if (DATABASE.includes(target)) problems.push(`${next} (${around.join(', ')})`);
+      else visit(target, next);
+    }
+  };
+
+  visit(page, page);
+  return { problems, usedExceptions: [...usedExceptions] };
+}
+
+// A read made anywhere else is one the check after a deploy never times. If this
+// fails, move the read into src/lib/pageReads.
 describe('the pages read the database only through their shared list', () => {
+  const sources = readSources();
+
   it('front page', () => {
-    expect(libImports(readFileSync(join(APP, 'page.tsx'), 'utf8'))).toEqual({
-      '@/lib/auth-helpers': ['getSession'],
-      // The onboarding step before the reads, which can write.
-      '@/lib/db/queries': ['getUserGameCount'],
-      '@/lib/onboarding/state': ['getOnboardingState', 'updateOnboardingState'],
-      '@/lib/pageReads/dashboard': ['readDashboard'],
-    });
+    expect(followImports(FRONT_PAGE, sources, EXCEPTIONS).problems).toEqual([]);
   });
 
   it('library', () => {
-    const source = readFileSync(join(APP, 'library/page.tsx'), 'utf8');
-    expect(libImports(source)).toEqual({
-      '@/lib/auth-helpers': ['getSession'],
-      '@/lib/pageReads/library': ['LIBRARY_PAGE_SIZE', 'LIBRARY_READS', 'libraryFilters'],
-    });
-    const used = [...source.matchAll(/LIBRARY_READS\.(\w+)\(/g)].map(([, name]) => name);
+    expect(followImports(LIBRARY_PAGE, sources, EXCEPTIONS).problems).toEqual([]);
+    const used = [...(sources.get(LIBRARY_PAGE) ?? '').matchAll(/LIBRARY_READS\.(\w+)\(/g)].map(([, name]) => name);
     expect(used.sort()).toEqual(Object.keys(LIBRARY_READS).sort());
+  });
+
+  it('every exception is still needed', () => {
+    const used = [FRONT_PAGE, LIBRARY_PAGE].flatMap((page) => followImports(page, sources, EXCEPTIONS).usedExceptions);
+    expect(used.sort()).toEqual(Object.keys(EXCEPTIONS).sort());
+  });
+});
+
+describe('following the imports of a page', () => {
+  const QUERIES = 'src/lib/db/queries.ts';
+
+  function follow(page: string, others: Record<string, string> = {}, exceptions?: Record<string, string>) {
+    const sources = new Map(Object.entries({ ...others, [FRONT_PAGE]: page }));
+    for (const file of DATABASE) sources.set(file, '');
+    return followImports(FRONT_PAGE, sources, exceptions);
+  }
+
+  it.each([
+    ['a relative path', `import { read } from '../lib/db/queries';`, 'read'],
+    ['the alias', `import { read } from '@/lib/db/queries';`, 'read'],
+    ['double quotes', `import { read } from "@/lib/db/queries";`, 'read'],
+    ['several lines', `import {\n  read,\n  other as renamed,\n} from '@/lib/db/queries';`, 'read, other'],
+    ['a value beside a type', `import { type Row, read } from '@/lib/db/queries';`, 'read'],
+    ['a default import', `import read from '@/lib/db/queries';`, 'default'],
+    ['a namespace import', `import * as queries from '@/lib/db/queries';`, '*'],
+    ['an import without names', `import '@/lib/db/queries';`, '*'],
+    ['an import with empty braces', `import {} from '@/lib/db/queries';`, '*'],
+    ['a dynamic import', `const load = () => import('@/lib/db/queries');`, '*'],
+    ['a dynamic import in backticks', 'const load = () => import(`@/lib/db/queries`);', '*'],
+    ['require', `const { read } = require('@/lib/db/queries');`, '*'],
+    ['require inside another import', `const load = () => import('react', require('@/lib/db/queries'));`, '*'],
+    ['import with require', `import queries = require('@/lib/db/queries');`, '*'],
+    ['a named re-export', `export { read } from '@/lib/db/queries';`, 'read'],
+    ['a full re-export', `export * from '@/lib/db/queries';`, '*'],
+    ['a client directive that is not at the top', `import { read } from '@/lib/db/queries';\n'use client';`, 'read'],
+  ])('finds the database through %s', (_form, page, names) => {
+    expect(follow(page).problems).toEqual([`${FRONT_PAGE} -> ${QUERIES} (${names})`]);
+  });
+
+  it('finds the database through its index file', () => {
+    expect(follow(`import { getDb } from '@/lib/db';`).problems).toEqual([
+      `${FRONT_PAGE} -> src/lib/db/index.ts (getDb)`,
+    ]);
+  });
+
+  it('finds the database behind a module that re-exports it', () => {
+    const others = { 'src/lib/reads.ts': `export { read } from './db/queries';` };
+    expect(follow(`import { read } from '@/lib/reads';`, others).problems).toEqual([
+      `${FRONT_PAGE} -> src/lib/reads.ts -> ${QUERIES} (read)`,
+    ]);
+  });
+
+  it('finds the database behind a server component', () => {
+    const card = `import { read } from '@/lib/db/queries';\nexport const Card = () => <p>{read()}</p>;`;
+    expect(follow(`import { Card } from '@/components/Card';`, { 'src/components/Card.tsx': card }).problems).toEqual([
+      `${FRONT_PAGE} -> src/components/Card.tsx -> ${QUERIES} (read)`,
+    ]);
+  });
+
+  it('stops at a client component', () => {
+    const chart = `// Chart\n'use client';\nimport { read } from '@/lib/db/queries';`;
+    expect(follow(`import { Chart } from '@/components/Chart';`, { 'src/components/Chart.tsx': chart }).problems).toEqual([]);
+  });
+
+  it.each([
+    ['import type', `import type { Row } from '@/lib/db/queries';`],
+    ['names all marked type', `import { type Row, type Other } from '@/lib/db/queries';`],
+    ['export type', `export type { Row } from '@/lib/db/queries';`],
+    ['a type taken from an import', `type Row = import('@/lib/db/queries').Row;`],
+    ['import type with require', `import type queries = require('@/lib/db/queries');`],
+  ])('does not count %s', (_form, page) => {
+    expect(follow(page).problems).toEqual([]);
+  });
+
+  it('accepts the shared list, but not another export beside it', () => {
+    const others = { 'src/lib/pageReads/dashboard.ts': `export { read } from '@/lib/db/queries';` };
+    expect(follow(`import { readDashboard } from '@/lib/pageReads/dashboard';`, others).problems).toEqual([]);
+    expect(follow(`import { read } from '@/lib/pageReads/dashboard';`, others).problems).toEqual([
+      `${FRONT_PAGE} -> src/lib/pageReads/dashboard.ts -> ${QUERIES} (read)`,
+    ]);
+  });
+
+  it.each(['./missing', '@/lib/missing', 'src/lib/db/queries', '#db', 'reads', '@/lib/DB/queries'])(
+    'fails on %s, which names no file or package',
+    (path) => {
+      expect(follow(`import { read } from '${path}';`, { 'src/app/reads.ts': '' }).problems).toEqual([
+        `${FRONT_PAGE}: cannot resolve '${path}'`,
+      ]);
+    },
+  );
+
+  it('fails on a path that names two files', () => {
+    const others = { 'src/lib/reads.ts': '', 'src/lib/reads/index.ts': '' };
+    expect(follow(`import { read } from '@/lib/reads';`, others).problems).toEqual([
+      `${FRONT_PAGE}: cannot resolve '@/lib/reads'`,
+    ]);
+  });
+
+  it.each([
+    ['a computed import', 'const load = (name: string) => import(`@/lib/${name}`);'],
+    ['a computed require', `const load = (name: string) => require('@/lib/' + name);`],
+    ['require under another name', `const load = require;`],
+    ['createRequire', `const load = nodeModule.createRequire(import.meta.url);`],
+  ])('fails on %s', (_form, page) => {
+    expect(follow(page).problems).toEqual([`${FRONT_PAGE}: loads a module whose path is not written out`]);
+  });
+
+  it('passes over packages and files that are not code', () => {
+    const page = `import Link from 'next/link';\nimport { join } from 'node:path';\nimport './page.css';`;
+    expect(follow(page, { 'src/app/page.css': `import '@/lib/db/queries';` }).problems).toEqual([]);
+  });
+
+  it('ends when modules import each other', () => {
+    const others = { 'src/lib/a.ts': `import './b';`, 'src/lib/b.ts': `import './a';` };
+    expect(follow(`import '@/lib/a';`, others).problems).toEqual([]);
+  });
+
+  it('applies an exception to its own name only, and reports which ones it met', () => {
+    const met = `${FRONT_PAGE} -> ${QUERIES}#read`;
+    const exceptions = { [met]: 'known', [`${FRONT_PAGE} -> ${QUERIES}#gone`]: 'no longer imported' };
+    expect(follow(`import { read, other } from '@/lib/db/queries';`, {}, exceptions)).toEqual({
+      problems: [`${FRONT_PAGE} -> ${QUERIES} (other)`],
+      usedExceptions: [met],
+    });
   });
 });
 
