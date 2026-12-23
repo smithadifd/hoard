@@ -166,7 +166,7 @@ describe('SteamClient', () => {
     });
   });
 
-  describe('app details over time', () => {
+  describe('calls over time', () => {
     const APP_ID = 2379390;
     type Answer = (signal: AbortSignal) => Response | Promise<Response>;
 
@@ -184,15 +184,16 @@ describe('SteamClient', () => {
       new Promise((_, reject) => {
         signal.addEventListener('abort', () => reject(new Error('aborted')));
       });
-    const bodyHangs: Answer = (signal) =>
+    const stalledBody = (code: number): Answer => (signal) =>
       new Response(
         new ReadableStream({
           start(stream) {
             signal.addEventListener('abort', () => stream.error(new Error('aborted')));
           },
         }),
-        { status: 200 },
+        { status: code },
       );
+    const bodyHangs = stalledBody(200);
 
     /** Answers each request in turn; the last answer repeats. */
     function steamAnswers(...answers: Answer[]) {
@@ -371,6 +372,90 @@ describe('SteamClient', () => {
         await advance(1);
         expect(details.result).toBeNull();
         expect(fetchSpy).toHaveBeenCalledTimes(1);
+      });
+
+      it.each([
+        ['at once', bodyHangs],
+        ['after 20 seconds', after(20_000, bodyHangs)],
+      ])('ends a stalled body at 30 seconds in all when the headers arrive %s', async (_name, answer) => {
+        const fetchSpy = steamAnswers(answer);
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+        const details = track(client.getAppDetails(APP_ID));
+
+        await advance(29_999);
+        expect(details.result).toBeUndefined();
+        await advance(1);
+        expect(details.result).toBeNull();
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        expect(logSpy.mock.calls).toEqual([[`[Steam] getAppDetails(${APP_ID}): fetch error: aborted`]]);
+        expect(vi.getTimerCount()).toBe(0);
+      });
+
+      it('reads a slow body that ends within the limit', async () => {
+        const text = JSON.stringify({ [APP_ID]: { success: true, data: { name: 'Extraction', type: 'game' } } });
+        steamAnswers(
+          () =>
+            new Response(
+              new ReadableStream({
+                start(stream) {
+                  const bytes = new TextEncoder().encode(text);
+                  stream.enqueue(bytes.slice(0, 10));
+                  setTimeout(() => {
+                    stream.enqueue(bytes.slice(10));
+                    stream.close();
+                  }, 29_000);
+                },
+              }),
+              { status: 200 },
+            ),
+        );
+        const details = track(client.getAppDetails(APP_ID));
+
+        await advance(29_000);
+        expect(details.result).toEqual({ name: 'Extraction', type: 'game' });
+        expect(vi.getTimerCount()).toBe(0);
+      });
+
+      it.each([
+        ['a game', game],
+        ['an error status', status(500)],
+        ['a network error', networkError],
+      ])('leaves no timer behind after %s', async (_name, answer) => {
+        steamAnswers(answer);
+        const details = track(client.getAppDetails(APP_ID));
+
+        await advance(0);
+        expect(details.result).not.toBeUndefined();
+        expect(vi.getTimerCount()).toBe(0);
+      });
+    });
+
+    describe('the other calls', () => {
+      const message = (err: Error) => err.message;
+
+      it.each<[string, () => Promise<unknown>, unknown]>([
+        ['getOwnedGames', () => client.getOwnedGames().catch(message), 'aborted'],
+        ['getWishlist', () => client.getWishlist().catch(message), 'aborted'],
+        ['getReviewSummary', () => client.getReviewSummary(APP_ID), null],
+        ['readReviewPlaytimes', () => client.readReviewPlaytimes(APP_ID), { status: 'unavailable' }],
+        ['searchStore', () => client.searchStore('extraction'), []],
+      ])('%s ends a stalled body at 30 seconds as a failure', async (_name, call, failure) => {
+        steamAnswers(bodyHangs);
+        const answer = track(call());
+
+        await advance(29_999);
+        expect(answer.result).toBeUndefined();
+        await advance(1);
+        expect(answer.result).toEqual(failure);
+        expect(vi.getTimerCount()).toBe(0);
+      });
+
+      it('takes an error status at once, even when its body stalls', async () => {
+        steamAnswers(stalledBody(429));
+        const read = track(client.readReviewPlaytimes(APP_ID));
+
+        await advance(0);
+        expect(read.result).toEqual({ status: 'throttled' });
       });
     });
   });
