@@ -171,11 +171,16 @@ async function runBackfill(
         });
         totalAttempted++;
 
+        // The price check may replace the link while this run is under way.
+        let fetchedLink = game.itadGameId;
         try {
           const result = await backfillPriceHistory(game.id, {
             since: FULL_HISTORY_SINCE,
+            onFetch: (link) => {
+              fetchedLink = link;
+            },
           });
-          markPriceHistoryBackfilled(game.id);
+          markPriceHistoryBackfilled(game.id, fetchedLink);
           totalSucceeded++;
           batchSucceeded++;
           onProgress?.(totalAttempted, totalAttempted + candidates.length, {
@@ -191,7 +196,7 @@ async function runBackfill(
           );
           // An ITAD outage (5xx) says nothing about this game, so it must not
           // push the game into miss-count backoff.
-          if (!isITADServerError(error)) incrementPriceHistoryMissCount(game.id);
+          if (!isITADServerError(error)) incrementPriceHistoryMissCount(game.id, fetchedLink);
           totalFailed++;
           onProgress?.(totalAttempted, totalAttempted + candidates.length, {
             gameName: game.title,

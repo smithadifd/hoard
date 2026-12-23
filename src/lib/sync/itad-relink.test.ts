@@ -243,6 +243,88 @@ describe('a game that kept its link', () => {
   });
 });
 
+describe('a link replaced around a history fetch', () => {
+  const callers = {
+    'history job': () => historyJob(),
+    'page open': () => openPage(gameId),
+  };
+  const names = ['history job', 'page open'] as const;
+  const makeDue = (id: number) =>
+    db.update(games).set({ priceHistoryBackfilledAt: null }).where(eq(games.id, id)).run();
+  const replaceLink = () => bulkUpdateGameItadIds([{ steamAppId: APP_ID, itadGameId: NEW }]);
+
+  /** The price check replaces the link while the old one is being asked for. */
+  function replaceDuringFetchOf(link: string, outcome: 'answers' | 'fails') {
+    history[link] = [event('2024-03-02', 20)];
+    getPriceHistory.mockImplementation(async (id: string) => {
+      if (id === link) {
+        replaceLink();
+        if (outcome === 'fails') throw new Error('ITAD API error: 429 Too Many Requests');
+      }
+      return history[id] ?? [];
+    });
+  }
+
+  it.each(names)('gets no stamp from the old link, and is fetched by the next job: %s', async (caller) => {
+    makeDue(gameId);
+    replaceDuringFetchOf(OLD, 'answers');
+
+    await callers[caller]();
+    expect(row(gameId)).toMatchObject({ link: NEW, stamp: null, misses: 0 });
+
+    await historyJob();
+    expect(historyAsked()).toEqual([OLD, NEW]);
+    expect(row(gameId)?.stamp).not.toBeNull();
+  });
+
+  it.each(names)('counts no miss from the old link, and is fetched by the next job: %s', async (caller) => {
+    makeDue(gameId);
+    replaceDuringFetchOf(OLD, 'fails');
+
+    await callers[caller]();
+    expect(row(gameId)).toMatchObject({ link: NEW, stamp: null, misses: 0 });
+
+    await historyJob();
+    expect(historyAsked()).toEqual([OLD, NEW]);
+    expect(row(gameId)?.stamp).not.toBeNull();
+  });
+
+  it.each(names)('stamps the new link when the fetch itself replaced it: %s', async (caller) => {
+    makeDue(gameId);
+
+    await callers[caller]();
+
+    expect(historyAsked()).toEqual([OLD, NEW]);
+    expect(row(gameId)?.link).toBe(NEW);
+    expect(row(gameId)?.stamp).not.toBeNull();
+  });
+
+  it.each(names)('counts a failure of the new link when the fetch itself replaced it: %s', async (caller) => {
+    makeDue(gameId);
+    getPriceHistory.mockImplementation(async (id: string) => {
+      if (id === NEW) throw new Error('ITAD API error: 429 Too Many Requests');
+      return [];
+    });
+
+    await callers[caller]();
+
+    expect(row(gameId)).toMatchObject({ link: NEW, misses: 1 });
+  });
+
+  it('stamps a game whose link was replaced after the job picked it', async () => {
+    makeDue(gameId);
+    // The job takes the game with more reviews first.
+    makeDue(anchorId);
+    db.update(games).set({ reviewCount: 500 }).where(eq(games.id, anchorId)).run();
+    replaceDuringFetchOf(LIVE, 'answers');
+
+    await historyJob();
+
+    expect(historyAsked()).toEqual([LIVE, NEW]);
+    expect(row(gameId)?.stamp).not.toBeNull();
+  });
+});
+
 describe('the relink log line', () => {
   const line = `[ItadRelink] "${TITLE}" (Steam app ${APP_ID}): ITAD id ${OLD} replaced by ${NEW}`;
   const titles = `; title in Hoard "${TITLE}", at IsThereAnyDeal "${NEW_TITLE}"`;

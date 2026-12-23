@@ -81,6 +81,8 @@ export async function POST(
       });
     }
     inFlight.add(gameId);
+    // The link a stamp or miss belongs to; the price check may replace it meanwhile.
+    let fetchedLink = game.itadGameId;
 
     try {
       // Resolve the ITAD link on demand if missing (lookup games never have one).
@@ -93,7 +95,7 @@ export async function POST(
         } else {
           // No ITAD match — count the miss and let it retry on a later open (ITAD may
           // link the game in future). Do NOT stamp backfilledAt: that's success-only.
-          incrementPriceHistoryMissCount(gameId);
+          incrementPriceHistoryMissCount(gameId, null);
           return apiSuccess({
             status: 'no-itad-link',
             itadLinked: false,
@@ -102,8 +104,14 @@ export async function POST(
         }
       }
 
-      const result = await backfillPriceHistory(gameId, { since: FULL_HISTORY_SINCE });
-      markPriceHistoryBackfilled(gameId);
+      fetchedLink = itadGameId;
+      const result = await backfillPriceHistory(gameId, {
+        since: FULL_HISTORY_SINCE,
+        onFetch: (link) => {
+          fetchedLink = link;
+        },
+      });
+      markPriceHistoryBackfilled(gameId, fetchedLink);
       return apiSuccess({
         status: 'backfilled',
         inserted: result.inserted,
@@ -114,7 +122,7 @@ export async function POST(
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       console.error('[POST /api/games/:id/prices/ensure-history]', message);
-      incrementPriceHistoryMissCount(gameId);
+      incrementPriceHistoryMissCount(gameId, fetchedLink);
       return apiError('Failed to backfill price history');
     } finally {
       inFlight.delete(gameId);

@@ -93,7 +93,7 @@ describe('POST /api/games/:id/prices/ensure-history', () => {
 
     expect(mockBulkItad).toHaveBeenCalledWith([{ steamAppId: 440, itadGameId: 'tf2' }]);
     expect(mockBackfill).toHaveBeenCalledWith(1, expect.objectContaining({ since: expect.any(Date) }));
-    expect(mockMarkDone).toHaveBeenCalledWith(1);
+    expect(mockMarkDone).toHaveBeenCalledWith(1, 'tf2');
     expect(body.data.status).toBe('backfilled');
     expect(body.data.inserted).toBe(10);
   });
@@ -110,7 +110,7 @@ describe('POST /api/games/:id/prices/ensure-history', () => {
     const body = await res.json();
 
     expect(body.data.status).toBe('no-itad-link');
-    expect(mockMiss).toHaveBeenCalledWith(1);
+    expect(mockMiss).toHaveBeenCalledWith(1, null);
     expect(mockMarkDone).not.toHaveBeenCalled();
     expect(mockBackfill).not.toHaveBeenCalled();
   });
@@ -125,7 +125,7 @@ describe('POST /api/games/:id/prices/ensure-history', () => {
 
     const res = await post('1');
     expect(res.status).toBe(500);
-    expect(mockMiss).toHaveBeenCalledWith(1);
+    expect(mockMiss).toHaveBeenCalledWith(1, 'tf2');
     expect(mockMarkDone).not.toHaveBeenCalled();
   });
 

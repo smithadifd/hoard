@@ -118,7 +118,7 @@ describe('incrementPriceHistoryMissCount restarts the cooldown on any retry-path
     vi.setSystemTime(new Date('2026-09-11T12:00:00Z'));
     try {
       const gameId = seedRepro({ backfilledAt: new Date('2026-06-01T05:00:00Z'), missCount: PRICE_HISTORY_GIVE_UP_MISSES });
-      incrementPriceHistoryMissCount(gameId);
+      incrementPriceHistoryMissCount(gameId, 'itad-darkside-2');
       const row = testDb.select({
         stamp: schema.games.priceHistoryBackfilledAt,
         misses: schema.games.priceHistoryMissCount,
@@ -135,7 +135,7 @@ describe('incrementPriceHistoryMissCount restarts the cooldown on any retry-path
     vi.setSystemTime(new Date('2026-09-11T12:00:00Z'));
     try {
       const gameId = seedRepro({ backfilledAt: new Date('2026-06-01T05:00:00Z'), missCount: 0 });
-      incrementPriceHistoryMissCount(gameId);
+      incrementPriceHistoryMissCount(gameId, 'itad-darkside-2');
       const row = testDb.select({ stamp: schema.games.priceHistoryBackfilledAt, misses: schema.games.priceHistoryMissCount })
         .from(schema.games).where(eq(schema.games.id, gameId)).get()!;
       expect(row.misses).toBe(1);
@@ -147,7 +147,7 @@ describe('incrementPriceHistoryMissCount restarts the cooldown on any retry-path
 
   it('a miss under the threshold on a never-stamped game leaves the stamp NULL (first-pass semantics unchanged)', () => {
     const gameId = seedRepro({ backfilledAt: null, missCount: 0 });
-    incrementPriceHistoryMissCount(gameId);
+    incrementPriceHistoryMissCount(gameId, 'itad-darkside-2');
     const row = testDb.select({ stamp: schema.games.priceHistoryBackfilledAt, misses: schema.games.priceHistoryMissCount })
       .from(schema.games).where(eq(schema.games.id, gameId)).get()!;
     expect(row.misses).toBe(1);

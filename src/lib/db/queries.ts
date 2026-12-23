@@ -3532,18 +3532,24 @@ export function getGamesForPriceHistoryBackfill(
     .all() as Array<{ id: number; title: string; itadGameId: string }>;
 }
 
-export function markPriceHistoryBackfilled(gameId: number): void {
+/**
+ * `itadGameId` is the link the fetch used (null when there was none). A game
+ * whose stored link is another one by now is left alone: the result says
+ * nothing about the new link.
+ */
+export function markPriceHistoryBackfilled(gameId: number, itadGameId: string | null): void {
   const db = getDb();
   db.update(games)
     .set({
       priceHistoryBackfilledAt: new Date(),
       priceHistoryMissCount: 0,
     })
-    .where(eq(games.id, gameId))
+    .where(and(eq(games.id, gameId), sql`${games.itadGameId} IS ${itadGameId}`))
     .run();
 }
 
-export function incrementPriceHistoryMissCount(gameId: number): void {
+/** Counts a miss only while `itadGameId`, the link that missed, is still the stored one. */
+export function incrementPriceHistoryMissCount(gameId: number, itadGameId: string | null): void {
   // Single atomic UPDATE: increment the miss count and, if that puts the game
   // at/over the give-up threshold, stamp `price_history_backfilled_at` in the
   // same statement so the candidate query stops picking it up. Doing both in
@@ -3572,7 +3578,7 @@ export function incrementPriceHistoryMissCount(gameId: number): void {
         THEN ${nowMs}
         ELSE price_history_backfilled_at
       END
-    WHERE id = ${gameId}
+    WHERE id = ${gameId} AND itad_game_id IS ${itadGameId}
   `);
 }
 
