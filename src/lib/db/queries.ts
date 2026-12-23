@@ -6749,9 +6749,10 @@ export function getRecentPlayed(userId: string, limit = 10): ActivityEvent[] {
  * a price equal to or lower than this one. Filters out games sitting at a
  * previously-known ATL — those are not news.
  *
- * One event per game: its newest qualifying day, and the lowest snapshot id when
- * several stores qualify that day. Newest events first; games tied on the date
- * go by highest game id.
+ * One event per game: its newest qualifying day, and the cheapest store when
+ * several qualify that day (equal prices: the lowest snapshot id). The text prints
+ * dollars, so a low in another currency is never picked; a missing currency counts
+ * as USD. Newest events first; games tied on the date go by highest game id.
  */
 export function getRecentAtlEvents(
   userId: string,
@@ -6772,8 +6773,9 @@ export function getRecentAtlEvents(
           WHERE ps_new.game_id = g.id
             AND ps_new.is_historical_low = 1
             AND ps_new.snapshot_date >= date('now', '-' || ${daysBack} || ' days')
+            AND COALESCE(ps_new.currency, 'USD') = 'USD'
             AND ${noEarlierRowAtOrUnderSql(sql`ps_new.game_id`, sql`ps_new.snapshot_date`, sql`ps_new.price_current`)}
-          ORDER BY ps_new.snapshot_date DESC, ps_new.id ASC
+          ORDER BY ps_new.snapshot_date DESC, ps_new.price_current ASC, ps_new.id ASC
           LIMIT 1
         ) AS snapshot_id
       FROM user_games ug
