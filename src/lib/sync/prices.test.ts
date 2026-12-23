@@ -30,7 +30,13 @@ vi.mock('./alerts', () => ({
   checkPriceAlerts: vi.fn().mockResolvedValue(undefined),
 }));
 
+vi.mock('./releases', () => ({
+  checkReleaseStatus: vi.fn().mockResolvedValue(undefined),
+}));
+
 import { syncPrices } from './prices';
+import { checkPriceAlerts } from './alerts';
+import { checkReleaseStatus } from './releases';
 import { getEffectiveConfig } from '../config';
 import { getITADClient } from '../itad/client';
 import { calculateDealScore } from '../scoring/engine';
@@ -54,6 +60,8 @@ const mockCreateSyncLog = vi.mocked(createSyncLog);
 const mockCompleteSyncLog = vi.mocked(completeSyncLog);
 const mockGetFirstUserId = vi.mocked(getFirstUserId);
 const mockGetScoringConfig = vi.mocked(getScoringConfig);
+const mockCheckAlerts = vi.mocked(checkPriceAlerts);
+const mockCheckReleases = vi.mocked(checkReleaseStatus);
 
 function makeGame(id: number, steamAppId: number, title: string, itadGameId?: string, overrides?: {
   reviewScore?: number | null;
@@ -553,5 +561,52 @@ describe('syncPrices', () => {
 
     expect(result.stats.attempted).toBe(0);
     expect(mockInsertPriceSnapshot).not.toHaveBeenCalled();
+  });
+
+  describe('release check', () => {
+    const noStats = { attempted: 0, succeeded: 0, failed: 0, skipped: 0 };
+    // The two runs that return before any price is fetched.
+    const earlyReturns: Array<[string, ReturnType<typeof makeGame>[]]> = [
+      ['no game to price', []],
+      ['no game linked', [makeGame(1, 4242, 'Paper Lanterns')]],
+    ];
+
+    beforeEach(() => {
+      mockGetITADClient.mockReturnValue(makeMockITADClient());
+    });
+
+    it.each(earlyReturns)('runs once with %s, without the alert check', async (_case, followed) => {
+      mockGetGamesForPriceSync.mockReturnValue(followed);
+
+      await syncPrices();
+
+      expect(mockCheckReleases).toHaveBeenCalledTimes(1);
+      expect(mockCheckAlerts).not.toHaveBeenCalled();
+    });
+
+    it('runs exactly once on a full run', async () => {
+      mockGetGamesForPriceSync.mockReturnValue([makeGame(1, 4242, 'Paper Lanterns', 'lanterns')]);
+      mockGetITADClient.mockReturnValue(makeMockITADClient({
+        getOverview: vi.fn().mockResolvedValue([makeOverview('lanterns', 9.99, 19.99)]),
+      }));
+
+      await syncPrices();
+
+      expect(mockCheckReleases).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(earlyReturns)('does not fail the run when it throws with %s', async (_case, followed) => {
+      const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+      mockGetGamesForPriceSync.mockReturnValue(followed);
+      mockCheckReleases.mockRejectedValueOnce(new Error('release check broke'));
+
+      const result = await syncPrices();
+
+      expect(result.stats).toEqual(noStats);
+      expect(result.syncLogId).toBe(42);
+      expect(mockCompleteSyncLog).toHaveBeenCalledTimes(1);
+      expect(mockCompleteSyncLog).toHaveBeenCalledWith(42, 'success', 0, undefined, 0, 0, 0);
+      errorLog.mockRestore();
+    });
   });
 });

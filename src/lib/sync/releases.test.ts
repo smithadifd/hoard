@@ -127,4 +127,33 @@ describe('checkReleaseStatus', () => {
 
     expect(mockComplete).toHaveBeenCalledWith(1, 'error', 0, undefined, 1, 1, 0);
   });
+
+  it.each([
+    ['gives no details', () => mockSteam.mockResolvedValueOnce(null)],
+    ['throws', () => mockSteam.mockRejectedValueOnce(new Error('Steam unavailable'))],
+  ])('waits 3 seconds before the next request when one %s', async (_case, failFirst) => {
+    // Time moves only when the test moves it.
+    vi.useRealTimers();
+    vi.useFakeTimers();
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    mockGetGames.mockReturnValue([
+      { id: 1, steamAppId: 100, title: 'Paper Lanterns' },
+      { id: 2, steamAppId: 200, title: 'Tin Orchard' },
+    ]);
+    failFirst();
+    mockSteam.mockResolvedValueOnce({ release_date: { coming_soon: true, date: 'Coming soon' } });
+
+    const run = checkReleaseStatus();
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockSteam).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(mockSteam).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mockSteam).toHaveBeenCalledTimes(2);
+    // No pause after the last request.
+    expect(vi.getTimerCount()).toBe(0);
+    await run;
+    errorLog.mockRestore();
+  });
 });

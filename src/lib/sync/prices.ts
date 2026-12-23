@@ -76,6 +76,20 @@ function usablePrice(overview: ITADOverviewPrice): { currentPrice: number; regul
   return { currentPrice, regularPrice };
 }
 
+/**
+ * Detects newly released games. A game held as unreleased is left out of the
+ * price check, so this runs even when a run had nothing to price. Its errors
+ * are logged and never fail the price check.
+ */
+async function runReleaseCheck(): Promise<void> {
+  try {
+    const { checkReleaseStatus } = await import('./releases');
+    await checkReleaseStatus();
+  } catch (releaseError) {
+    console.error('[PriceSync] Release check failed:', releaseError);
+  }
+}
+
 export async function syncPrices(onProgress?: ProgressCallback, signal?: AbortSignal, userId?: string): Promise<SyncResult> {
   const config = getEffectiveConfig();
   const effectiveUserId = userId ?? getFirstUserId();
@@ -110,6 +124,7 @@ export async function syncPrices(onProgress?: ProgressCallback, signal?: AbortSi
     if (gamesToSync.length === 0) {
       completeSyncLog(syncLogId, 'success', 0, undefined, 0, 0, getAndResetItadApiCalls());
       storeReasons();
+      await runReleaseCheck();
       return { stats: { attempted: 0, succeeded: 0, failed: 0, skipped: 0 }, syncLogId };
     }
 
@@ -157,6 +172,7 @@ export async function syncPrices(onProgress?: ProgressCallback, signal?: AbortSi
       completeSyncLog(syncLogId, 'success', 0, undefined, 0, 0, getAndResetItadApiCalls());
       const message = reportMisses(misses, 0, linked);
       storeReasons();
+      await runReleaseCheck();
       return { stats: { attempted: 0, succeeded: 0, failed: 0, skipped: 0 }, syncLogId, message };
     }
 
@@ -317,13 +333,7 @@ export async function syncPrices(onProgress?: ProgressCallback, signal?: AbortSi
       console.error('[PriceSync] Alert check failed:', alertError);
     }
 
-    // Chain release status checking (detects newly released games)
-    try {
-      const { checkReleaseStatus } = await import('./releases');
-      await checkReleaseStatus();
-    } catch (releaseError) {
-      console.error('[PriceSync] Release check failed:', releaseError);
-    }
+    await runReleaseCheck();
 
     return { stats: { attempted, succeeded, failed, skipped }, syncLogId, message };
   } catch (error) {

@@ -5391,7 +5391,7 @@ export function getUnreleasedCount(userId: string): number {
  * Watchlist-only games are also checked ONLY when isReleased is explicitly
  * false. getGamesForPriceSync leaves those out and the metadata refresh does
  * not cover the watchlist, so this check is what gets them priced after launch.
- * Watchlisted games with a NULL status are priced already and stay out.
+ * Watchlist-only games with a NULL status are priced already and stay out.
  */
 export function getGamesForReleaseCheck(): Array<{ id: number; steamAppId: number; title: string }> {
   const db = getDb();
