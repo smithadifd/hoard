@@ -12,9 +12,9 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-export async function buildPageCheckWorker(outfile) {
+export async function buildPageCheckWorker(outfile, entryPoint = join(ROOT, 'scripts/page-check-worker.ts')) {
   await build({
-    entryPoints: [join(ROOT, 'scripts/page-check-worker.ts')],
+    entryPoints: [entryPoint],
     outfile,
     bundle: true,
     platform: 'node',

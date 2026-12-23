@@ -31,12 +31,12 @@ afterEach(() => {
   rmSync(directory, { recursive: true, force: true });
 });
 
-type Reads = NonNullable<Parameters<typeof import('./pageCheck').runPageCheck>[2]>;
+type Reads = NonNullable<Parameters<typeof import('./pageCheck').runPageCheck>[3]>;
 
 async function check(reads: Reads, databaseUrl = file) {
   const { runPageCheck } = await import('./pageCheck');
   const report: string[] = [];
-  const passed = runPageCheck(databaseUrl, (line) => report.push(line), reads);
+  const passed = runPageCheck(databaseUrl, (line) => report.push(line), String(process.ppid), reads);
   return { passed, report };
 }
 

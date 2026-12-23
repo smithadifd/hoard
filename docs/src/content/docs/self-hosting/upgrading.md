@@ -54,6 +54,8 @@ All queries together get 5 seconds; a query that is still running then is stoppe
 
 If a query fails or the limit is passed, the deploy ends with an error. When one query failed or was stopped, the output names it. When every query finished but together they took too long, it gives the total, with the time of each query above it. When the check ran out of time while starting, it names no query. **Nothing is rolled back: the new version is still running.** Look at the container logs, then fix the problem or follow [Rollback](#rollback). Before the first account exists there is nothing to read, so the check says it was skipped and the deploy goes on.
 
+If the check itself is killed outright, for example when the host runs out of memory, it cannot stop its query process. That process then ends by itself before its next query. A single query that never ends is the exception: it keeps running until you restart the container.
+
 The page check does not render pages, load them in a browser or log in, and it covers only those two pages with their default filters. It does not time what a page requests from the app's own API, or work done outside the pages, such as the login check before each request and the scheduled tasks. Open the front page yourself once after every deploy.
 
 ### Older games keep their estimates

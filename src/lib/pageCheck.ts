@@ -20,6 +20,16 @@ import type { GameFilters } from '@/types';
 
 type PageRead = readonly [name: string, read: (userId: string) => unknown];
 
+// The process that started this one kills it at the limit, but cannot when it is
+// itself killed outright (SIGKILL, out of memory). So it passes its own process
+// id at the start, and each step first asks whether that is still the parent: an
+// orphan is handed to another. The id is not taken from process.ppid here,
+// because the parent can be gone before this code has loaded. Without that id no
+// step runs. process.ppid is read anew each time and needs no event loop, which
+// the synchronous reads do not give back.
+// Known limit: the question is only asked between reads. A single query that
+// never ends runs on after the parent is gone.
+
 const defaultLibraryFilters = libraryFilters({});
 
 export const PAGE_READS: readonly PageRead[] = [
@@ -65,11 +75,13 @@ function watchWrites(sqlite: BetterSqlite3.Database): () => boolean {
 export function runPageCheck(
   databaseUrl: string,
   report: (line: string) => void,
+  parentPid: string | undefined,
   reads: readonly PageRead[] = PAGE_READS,
 ): boolean {
   let takeWriteAttempt = () => false;
 
   function step<T>(name: string, read: () => T): { value: T } | null {
+    if (String(process.ppid) !== parentPid) return null;
     report(`start ${name}`);
     const startedAt = performance.now();
     let failure: string | null = null;
