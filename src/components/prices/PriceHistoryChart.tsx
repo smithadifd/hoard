@@ -194,38 +194,73 @@ function ChartSkeleton() {
   return <div className="w-full h-64 animate-pulse bg-muted rounded" />;
 }
 
+/** `events` is always `inserted + skipped + unusable`. */
+interface BackfillCounts {
+  events: number;
+  inserted: number;
+  /** Not added: there was already a price from that store and day, maybe a different one. */
+  skipped: number;
+  /** No price, shop or date, or not in USD. */
+  unusable: number;
+}
+
 interface BackfillResponse {
-  data: {
-    gameId: number;
-    events: number;
-    inserted: number;
-    skipped: number;
-  };
+  data: BackfillCounts & { gameId: number };
+}
+
+/** What a finished press returned, and the period it asked for. */
+interface BackfillOutcome extends BackfillCounts {
+  depth: BackfillDepth;
+}
+
+/**
+ * Says only what the counts prove. `stillOneDay` is a claim about the stored
+ * days, so it may be true only once the chart has read them again.
+ */
+function backfillMessage(outcome: BackfillOutcome, stillOneDay: boolean): string {
+  const { events, inserted, skipped, unusable, depth } = outcome;
+
+  if (inserted > 0) {
+    return stillOneDay
+      ? `Added ${inserted} price${inserted === 1 ? '' : 's, all'} from the same day. The chart needs prices from two days.`
+      : `Added ${inserted} price point${inserted === 1 ? '' : 's'} (${events} events scanned).`;
+  }
+  if (events === 0) {
+    return `IsThereAnyDeal returned no price history for ${depth === 'all' ? 'this game' : 'the chosen period'}.`;
+  }
+  if (skipped > 0) {
+    return skipped === 1
+      ? 'Nothing new: for the 1 usable price change from IsThereAnyDeal, Hoard already has a price from the same store and day.'
+      : `Nothing new: for the ${skipped} usable price changes from IsThereAnyDeal, Hoard already has a price from the same store and day.`;
+  }
+  return unusable === 1
+    ? 'IsThereAnyDeal returned 1 price change, but Hoard cannot use it.'
+    : `IsThereAnyDeal returned ${unusable} price changes, but none that Hoard can use.`;
 }
 
 function BackfillControl({
   gameId,
   onComplete,
   hasExistingData = false,
+  stillOneDay = false,
 }: {
   gameId: number;
   onComplete: () => void;
   hasExistingData?: boolean;
+  /** True only when the latest chart read succeeded and found one day of prices. */
+  stillOneDay?: boolean;
 }) {
   const [depth, setDepth] = useState<BackfillDepth>('all');
-  const [message, setMessage] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<BackfillOutcome | null>(null);
 
   const { mutate, isPending, error } = useApiMutation<
     { since: string },
     BackfillResponse
   >(`/api/games/${gameId}/prices/history`, {
     onSuccess: (resp) => {
-      const { inserted, events } = resp.data;
-      setMessage(
-        inserted > 0
-          ? `Added ${inserted} price point${inserted === 1 ? '' : 's'} (${events} events scanned).`
-          : `No new data — history is already up to date.`
-      );
+      // Both updates land in one render, so the read from before the press is
+      // never taken for the reload after it.
+      setOutcome({ ...resp.data, depth });
       onComplete();
     },
   });
@@ -248,7 +283,7 @@ function BackfillControl({
       <button
         type="button"
         onClick={() => {
-          setMessage(null);
+          setOutcome(null);
           mutate({ since: sinceFor(depth) });
         }}
         disabled={isPending}
@@ -258,8 +293,8 @@ function BackfillControl({
         {isPending ? 'Backfilling…' : idleLabel}
       </button>
       {error && <span className="text-xs text-destructive">{error}</span>}
-      {message && !error && (
-        <span className="text-xs text-muted-foreground">{message}</span>
+      {outcome && !error && (
+        <span className="text-xs text-muted-foreground">{backfillMessage(outcome, stillOneDay)}</span>
       )}
     </div>
   );
@@ -355,12 +390,16 @@ export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
       <div className="flex flex-col items-center justify-center gap-3 py-8 text-center text-muted-foreground">
         <TrendingDown className="h-8 w-8 opacity-50" />
         <div>
-          <p className="text-sm">Price tracking just started for this game.</p>
+          <p className="text-sm">Hoard has prices from only one day for this game.</p>
           <p className="text-xs mt-1">
             Pull in ITAD&apos;s historical prices to see trends right away:
           </p>
         </div>
-        <BackfillControl gameId={gameId} onComplete={reloadChart} />
+        <BackfillControl
+          gameId={gameId}
+          onComplete={reloadChart}
+          stillOneDay={read.reloadKey === reloadKey && !read.failed}
+        />
         {notLatest}
       </div>
     );

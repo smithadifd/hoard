@@ -22,6 +22,7 @@ vi.mock('../db/queries', () => ({
   completeSyncLog: vi.fn(),
   getFirstUserId: vi.fn(),
   getScoringConfig: vi.fn(),
+  setSetting: vi.fn(),
 }));
 
 // Mock the dynamic import of alerts

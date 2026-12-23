@@ -3737,10 +3737,10 @@ export function bulkInsertPriceSnapshots(
 
 export function getGameItadInfo(
   gameId: number
-): { id: number; itadGameId: string | null; title: string } | null {
+): { id: number; steamAppId: number; itadGameId: string | null; title: string } | null {
   const db = getDb();
   const row = db
-    .select({ id: games.id, itadGameId: games.itadGameId, title: games.title })
+    .select({ id: games.id, steamAppId: games.steamAppId, itadGameId: games.itadGameId, title: games.title })
     .from(games)
     .where(eq(games.id, gameId))
     .get();
@@ -5377,8 +5377,8 @@ export function getUnreleasedCount(userId: string): number {
 /**
  * Get games whose isReleased status needs checking (for release status sync).
  * Wishlisted games are checked whenever their release status is unresolved
- * (false OR unknown/NULL) — wishlist.ts is the only writer of isReleased for
- * newly-tracked games, so NULL there just means "not yet synced."
+ * (false OR unknown/NULL) — wishlist.ts sets isReleased when it imports a
+ * game, so NULL there just means "not yet synced."
  * Owned-only games are checked ONLY when isReleased is explicitly false, NOT
  * when it's NULL: library.ts's sync never sets isReleased at all, so NULL is
  * the steady-state for most owned games and is not a staleness signal.
@@ -5388,6 +5388,10 @@ export function getUnreleasedCount(userId: string): number {
  * 3x the twice-daily Steam API budget for +346 rows that were never stale.
  * Previously this scoped to isWishlisted only, so an OWNED (non-wishlisted)
  * game with a stale-false isReleased flag was never re-checked.
+ * Watchlist-only games are also checked ONLY when isReleased is explicitly
+ * false. getGamesForPriceSync leaves those out and the metadata refresh does
+ * not cover the watchlist, so this check is what gets them priced after launch.
+ * Watchlisted games with a NULL status are priced already and stay out.
  */
 export function getGamesForReleaseCheck(): Array<{ id: number; steamAppId: number; title: string }> {
   const db = getDb();
@@ -5405,6 +5409,7 @@ export function getGamesForReleaseCheck(): Array<{ id: number; steamAppId: numbe
         or(
           eq(userGames.isWishlisted, true),
           and(eq(userGames.isOwned, true), eq(games.isReleased, false)),
+          and(eq(userGames.isWatchlisted, true), eq(games.isReleased, false)),
         ),
       )
     )
