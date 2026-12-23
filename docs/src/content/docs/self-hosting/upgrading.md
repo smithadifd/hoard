@@ -25,6 +25,8 @@ DEPLOY_REMOTE=your-server              # SSH host or alias
 DEPLOY_REMOTE_PATH=/path/to/hoard      # project directory on that host
 ```
 
+A value given in the environment wins over the one in `.deploy.env`, for these two and every other `DEPLOY_` setting; an empty value counts as not given.
+
 `.deploy.env` can also set `DEPLOY_COMPOSE_FILE`, `DEPLOY_APP_PORT`, `DEPLOY_REPO_URL` and `DEPLOY_DOCKER_PATH`. The last one is a shell line run on the host first, so that `docker` and `docker-compose` are found; by default it adds `/usr/local/bin` to the `PATH`. **On a Synology** the default is enough when `docker` and `docker-compose` are in `/usr/local/bin`. It used to add `/usr/syno/bin` as well. The script itself runs nothing from there, so if you never set this variable, you only need to set it when one of the two commands is not found:
 
 ```bash
