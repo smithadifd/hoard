@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { USER_A, membership, seedOlderGame } from './basis-switch-fixtures';
+import type { ensureSchema as EnsureSchema } from './index';
 import * as schema from './schema';
 import type { TestDb } from './test-helpers';
 
@@ -32,7 +33,11 @@ afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true });
 });
 
-/** A new database file with the shipped migrations applied. */
+/**
+ * A new database file, prepared as at startup: the shipped migrations, then the
+ * app's own schema step. That step adds the columns that no migration creates,
+ * such as games.hltb_manual.
+ */
 async function migratedFile(): Promise<string> {
   const directory = mkdtempSync(join(tmpdir(), 'hoard-basis-lock-'));
   directories.push(directory);
@@ -40,6 +45,11 @@ async function migratedFile(): Promise<string> {
   // Exercise the native Node startup boundary, not a Vite-transformed runner.
   const { runMigrations } = await import(/* @vite-ignore */ START);
   await runMigrations({ dbPath: file });
+  // Called on a connection of our own: getDb() would open and cache one.
+  const { ensureSchema } = await vi.importActual<{ ensureSchema: typeof EnsureSchema }>('./index');
+  const setup = open(file);
+  ensureSchema(setup);
+  setup.close();
   return file;
 }
 
