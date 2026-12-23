@@ -253,6 +253,166 @@ describe('choosing games', () => {
   });
 });
 
+describe('focus after a button that can disappear', () => {
+  const same = (gameId: number) => row(gameId, { automatic: story, changesNow: false });
+  const searchFor = (value: string) => fireEvent.change(screen.getByLabelText('Search titles'), { target: { value } });
+  const focused = () => describeControl(document.activeElement as HTMLElement);
+
+  /**
+   * Press a focused button, from the keyboard unless `detail` counts pointer clicks.
+   * Returns the options of every focus call the press caused.
+   */
+  function press(name: string | RegExp, detail = 0): unknown[] {
+    const target = button(name);
+    target.focus();
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+    fireEvent.click(target, { detail });
+    const options = focus.mock.calls.map(([option]) => option);
+    focus.mockRestore();
+    return options;
+  }
+
+  it('Clear goes to the first row, also with the review panel open', () => {
+    open(rows(3));
+    fireEvent.click(checkbox(2));
+    press('Clear');
+    expect(screen.queryByRole('button', { name: 'Clear' })).toBeNull();
+    expect(document.activeElement).toBe(checkbox(1));
+
+    fireEvent.click(checkbox(2));
+    click('Review 1 game');
+    press('Clear');
+    expect(screen.queryByRole('heading', { name: /^Review / })).toBeNull();
+    expect(document.activeElement).toBe(checkbox(1));
+  });
+
+  it('Clear goes to the button in the empty box when no row is shown', () => {
+    open([same(1)]);
+    click(/^All /);
+    fireEvent.click(checkbox(1));
+    click(/^Changes now /);
+    press('Clear');
+    expect(document.activeElement).toBe(button('Show "No change yet"'));
+
+    click(/^All /);
+    fireEvent.click(checkbox(1));
+    searchFor('no such game');
+    press('Clear');
+    expect(document.activeElement).toBe(button('Show all'));
+  });
+
+  it('Clear with a pointer goes to the list area, never to a checkbox', () => {
+    open(rows(3));
+    const list = screen.getByTestId('basis-list');
+    fireEvent.click(checkbox(2));
+    expect(press('Clear', 1)).toEqual([{ preventScroll: true }]);
+    expect(document.activeElement).toBe(list);
+    expect(document.activeElement?.matches('input')).toBe(false);
+    // Focusable from code only, and without an outline.
+    expect(list.tabIndex).toBe(-1);
+    expect(list.classList.contains('focus:outline-none')).toBe(true);
+
+    // The same with the button of the empty box in place of the rows.
+    fireEvent.click(checkbox(2));
+    searchFor('no such game');
+    expect(press('Clear', 1)).toEqual([{ preventScroll: true }]);
+    expect(button('Show all')).toBeTruthy();
+    expect(document.activeElement).toBe(list);
+  });
+
+  it('Show 50 more goes to the first new row, whether or not the button stays', () => {
+    open(rows(120));
+    press('Show 50 more');
+    expect(button('Show 50 more')).toBeTruthy();
+    expect(focused()).toBe('checkbox Switch Game 051 to Automatic');
+    press('Show 50 more');
+    expect(screen.queryByRole('button', { name: 'Show 50 more' })).toBeNull();
+    expect(focused()).toBe('checkbox Switch Game 101 to Automatic');
+  });
+
+  it('Show all goes to the first row now shown', () => {
+    open([same(1), row(2)]);
+    searchFor('no such game');
+    press('Show all');
+    expect(document.activeElement).toBe(checkbox(1));
+  });
+
+  it('Show "No change yet" goes to the first row now shown', () => {
+    open([same(1), same(2)]);
+    press('Show "No change yet"');
+    expect(document.activeElement).toBe(checkbox(1));
+  });
+
+  it('a row whose checkbox is disabled by the limit gets focus on its title link', () => {
+    // 500 games fill the limit under one filter, which disables all 60 under the other.
+    open(rows(560).map((game) => (game.gameId <= 500 ? same(game.gameId) : game)));
+    click(/^No change yet /);
+    click('Select all 500 matching');
+    click(/^Changes now /);
+    press('Show 50 more');
+    expect(checkbox(551).disabled).toBe(true);
+    expect(focused()).toBe('a Game 551');
+    // Clear lifts the limit, so the checkbox can take focus again.
+    press('Clear');
+    expect(focused()).toBe('checkbox Switch Game 501 to Automatic');
+  });
+
+  it.each([
+    ['Clear', () => { open(rows(1)); fireEvent.click(checkbox(1)); }],
+    ['Show 50 more', () => { open(rows(51)); }],
+    ['Show all', () => { open(rows(1)); searchFor('no such game'); }],
+    ['Show "No change yet"', () => { open([same(1)]); }],
+  ])('%s scrolls to the new place from the keyboard, but not for a pointer', (name, setUp) => {
+    setUp();
+    expect(press(name, 0)).toEqual([{ preventScroll: false }]);
+    cleanup();
+    setUp();
+    expect(press(name, 1)).toEqual([{ preventScroll: true }]);
+  });
+
+  it('the first render, typing and a filter button move nothing', () => {
+    open([row(1), same(2)]);
+    expect(document.activeElement).toBe(document.body);
+    // An earlier press must not take the focus back later.
+    fireEvent.click(checkbox(1));
+    press('Clear');
+    expect(document.activeElement).toBe(checkbox(1));
+
+    const search = screen.getByLabelText('Search titles');
+    search.focus();
+    searchFor('game');
+    expect(document.activeElement).toBe(search);
+    searchFor('no such game');
+    expect(document.activeElement).toBe(search);
+    searchFor('');
+    for (const name of [/^No change yet /, /^All /, /^Changes now /]) {
+      expect(press(name)).toEqual([]);
+      expect(document.activeElement).toBe(button(name));
+    }
+  });
+
+  it('a refresh moves nothing, and the notice wins over an earlier press', async () => {
+    open(rows(120));
+    fireEvent.click(checkbox(1));
+    press('Clear');
+    let reply: (response: Response) => void = () => {};
+    let refreshed: (response: Response) => void = () => {};
+    fetchMock
+      .mockReturnValueOnce(new Promise<Response>((resolve) => { reply = resolve; }))
+      .mockReturnValueOnce(new Promise<Response>((resolve) => { refreshed = resolve; }));
+    await selectAndSwitch(1);
+    // Every checkbox is disabled while the request is on its way.
+    press('Show 50 more');
+    expect(focused()).toBe('a Game 051');
+    await settle(() => reply(json({ data: { rejected: [1] }, error: STALE }, 409)));
+    expect(document.activeElement).toBe(screen.getByRole('alert'));
+    await settle(() => refreshed(freshPreview([row(1, { token: 'token-1-new' }), ...rows(120).slice(1)])));
+    expect(screen.getByText('Changed, review again')).toBeTruthy();
+    expect(checkbox(1).disabled).toBe(false);
+    expect(document.activeElement).toBe(screen.getByRole('alert'));
+  });
+});
+
 describe('empty and loading states', () => {
   it('U9: no candidates', () => {
     open([]);

@@ -1,13 +1,10 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { Library, Heart, Bell, Gamepad2, RefreshCw, DollarSign, BookOpen, CalendarClock, Tags, BarChart3, Activity, Wallet, Hourglass } from 'lucide-react';
-import { getDashboardStats, getRecentSyncLogs, getDealsCount, getBacklogStats, getAlertStats, getUnreleasedWishlistTitles, getGenreDistribution, getDealScoreDistribution, getRecentWishlisted, getRecentPlayed, getRecentAtlEvents, getUserGameCount, getValueReceivedOverview, getEnrichedGames } from '@/lib/db/queries';
-import type { ActivityEvent, ValueReceivedOverview } from '@/lib/db/queries';
-import type { EnrichedGame } from '@/types';
-import { parseReleaseDate, getReleaseBucket } from '@/lib/utils/releaseDate';
+import { getUserGameCount } from '@/lib/db/queries';
 import { getSession } from '@/lib/auth-helpers';
-import { getOnboardingState, updateOnboardingState, computeChecklist, computeTriageNudge } from '@/lib/onboarding/state';
-import { getDrainProgressForUser } from '@/lib/sync/drain';
+import { getOnboardingState, updateOnboardingState } from '@/lib/onboarding/state';
+import { readDashboard } from '@/lib/pageReads/dashboard';
 import GenreChart from '@/components/dashboard/GenreChart';
 import DealScoreChart from '@/components/dashboard/DealScoreChart';
 import ValueReceivedChart from '@/components/dashboard/ValueReceivedChart';
@@ -16,7 +13,6 @@ import RecentActivityFeed from '@/components/dashboard/RecentActivityFeed';
 import { OnboardingChecklist } from '@/components/dashboard/OnboardingChecklist';
 import { DrainStatusCard } from '@/components/dashboard/DrainStatusCard';
 import { TriageNudgeCard } from '@/components/dashboard/TriageNudgeCard';
-import type { ChecklistResult, DrainProgress, TriageNudgeStatus } from '@/lib/onboarding/types';
 
 export const dynamic = 'force-dynamic';
 
@@ -45,74 +41,28 @@ export default async function DashboardPage() {
   if (wizardCompletedAt === null) {
     redirect('/onboarding');
   }
-  let stats = { libraryCount: 0, wishlistCount: 0, watchlistCount: 0, totalPlaytimeHours: 0 };
-  let dealsActive = 0;
-  let backlogStats = { unplayedCount: 0, totalOwned: 0 };
-  let alertStats = { activeCount: 0, recentlyTriggered: 0 };
-  let lastSyncLabel = 'Never';
-  let upcomingReleases: Array<{ title: string; releaseLabel: string; id: number }> = [];
-  let genreData: Array<{ name: string; count: number }> = [];
-  let dealScoreData: Array<{ bucket: string; count: number }> = [];
-  let recentWishlisted: ActivityEvent[] = [];
-  let recentPlayed: ActivityEvent[] = [];
-  let recentAtls: ActivityEvent[] = [];
-  let valueOverview: ValueReceivedOverview | null = null;
-  let mostValueWaiting: EnrichedGame[] = [];
-  let checklist: ChecklistResult | null = null;
-  let drainProgress: DrainProgress | null = null;
-  let triageNudge: TriageNudgeStatus | null = null;
 
-  try {
-    stats = getDashboardStats(session.user.id);
-    dealsActive = getDealsCount();
-    backlogStats = getBacklogStats(session.user.id);
-    alertStats = getAlertStats(session.user.id);
-    genreData = getGenreDistribution(session.user.id);
-    dealScoreData = getDealScoreDistribution(session.user.id);
-    recentWishlisted = getRecentWishlisted(session.user.id);
-    recentPlayed = getRecentPlayed(session.user.id);
-    recentAtls = getRecentAtlEvents(session.user.id);
-    valueOverview = getValueReceivedOverview(session.user.id);
-    mostValueWaiting = getEnrichedGames(
-      { playtimeStatus: 'backlog', sortBy: 'valueWaiting', sortOrder: 'desc' },
-      1,
-      5,
-      session.user.id,
-    ).games;
-    checklist = computeChecklist(session.user.id);
-    drainProgress = getDrainProgressForUser(session.user.id);
-    triageNudge = computeTriageNudge(session.user.id);
-
-    // Get upcoming releases for the dashboard card
-    const unreleasedGames = getUnreleasedWishlistTitles(session.user.id);
-    const now = new Date();
-    upcomingReleases = unreleasedGames
-      .map((g) => {
-        const parsed = parseReleaseDate(g.releaseDate);
-        const bucket = getReleaseBucket(parsed, now);
-        return { title: g.title, releaseLabel: parsed.label, id: g.id, bucket, date: parsed.date };
-      })
-      .sort((a, b) => {
-        if (a.date && b.date) return a.date.getTime() - b.date.getTime();
-        if (a.date) return -1;
-        if (b.date) return 1;
-        return a.title.localeCompare(b.title);
-      })
-      .slice(0, 5);
-
-    const logs = getRecentSyncLogs(5);
-    const lastSync = logs.find((l) => l.status === 'success' || l.status === 'partial');
-    if (lastSync?.completedAt) {
-      lastSyncLabel = new Date(lastSync.completedAt).toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-      });
-    }
-  } catch {
-    // DB not initialized yet
-  }
+  // Every read of this page lives in DASHBOARD_READS, which the check after a
+  // deploy also runs. A failing read leaves itself and the ones after it at
+  // these defaults.
+  const {
+    stats = { libraryCount: 0, wishlistCount: 0, watchlistCount: 0, totalPlaytimeHours: 0 },
+    dealsActive = 0,
+    backlogStats = { unplayedCount: 0, totalOwned: 0 },
+    alertStats = { activeCount: 0, recentlyTriggered: 0 },
+    lastSyncLabel = 'Never',
+    upcomingReleases = [],
+    genreData = [],
+    dealScoreData = [],
+    recentWishlisted = [],
+    recentPlayed = [],
+    recentAtls = [],
+    valueOverview = null,
+    mostValueWaiting = [],
+    checklist = null,
+    drainProgress = null,
+    triageNudge = null,
+  } = readDashboard(session.user.id);
 
   const hasData = stats.libraryCount > 0 || stats.wishlistCount > 0;
 

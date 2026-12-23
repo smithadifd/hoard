@@ -127,15 +127,21 @@ function isSecretSettingKey(key: string): boolean {
 // Auth Helpers
 // ============================================
 
+/** The first (and typically only) user's ID, or null before setup. */
+export function findFirstUserId(): string | null {
+  const db = getDb();
+  const row = db.select({ id: user.id }).from(user).get();
+  return row?.id ?? null;
+}
+
 /**
  * Get the first (and typically only) user's ID.
  * Used by scheduler/sync tasks that run without a request context.
  */
 export function getFirstUserId(): string {
-  const db = getDb();
-  const row = db.select({ id: user.id }).from(user).get();
-  if (!row) throw new Error('No users found — run setup first');
-  return row.id;
+  const id = findFirstUserId();
+  if (id === null) throw new Error('No users found — run setup first');
+  return id;
 }
 
 // ============================================
@@ -3737,10 +3743,10 @@ export function bulkInsertPriceSnapshots(
 
 export function getGameItadInfo(
   gameId: number
-): { id: number; itadGameId: string | null; title: string } | null {
+): { id: number; steamAppId: number; itadGameId: string | null; title: string } | null {
   const db = getDb();
   const row = db
-    .select({ id: games.id, itadGameId: games.itadGameId, title: games.title })
+    .select({ id: games.id, steamAppId: games.steamAppId, itadGameId: games.itadGameId, title: games.title })
     .from(games)
     .where(eq(games.id, gameId))
     .get();
@@ -5377,8 +5383,8 @@ export function getUnreleasedCount(userId: string): number {
 /**
  * Get games whose isReleased status needs checking (for release status sync).
  * Wishlisted games are checked whenever their release status is unresolved
- * (false OR unknown/NULL) — wishlist.ts is the only writer of isReleased for
- * newly-tracked games, so NULL there just means "not yet synced."
+ * (false OR unknown/NULL) — wishlist.ts sets isReleased when it imports a
+ * game, so NULL there just means "not yet synced."
  * Owned-only games are checked ONLY when isReleased is explicitly false, NOT
  * when it's NULL: library.ts's sync never sets isReleased at all, so NULL is
  * the steady-state for most owned games and is not a staleness signal.
@@ -5388,6 +5394,10 @@ export function getUnreleasedCount(userId: string): number {
  * 3x the twice-daily Steam API budget for +346 rows that were never stale.
  * Previously this scoped to isWishlisted only, so an OWNED (non-wishlisted)
  * game with a stale-false isReleased flag was never re-checked.
+ * Watchlist-only games are also checked ONLY when isReleased is explicitly
+ * false. getGamesForPriceSync leaves those out and the metadata refresh does
+ * not cover the watchlist, so this check is what gets them priced after launch.
+ * Watchlisted games with a NULL status are priced already and stay out.
  */
 export function getGamesForReleaseCheck(): Array<{ id: number; steamAppId: number; title: string }> {
   const db = getDb();
@@ -5405,6 +5415,7 @@ export function getGamesForReleaseCheck(): Array<{ id: number; steamAppId: numbe
         or(
           eq(userGames.isWishlisted, true),
           and(eq(userGames.isOwned, true), eq(games.isReleased, false)),
+          and(eq(userGames.isWatchlisted, true), eq(games.isReleased, false)),
         ),
       )
     )
@@ -6749,9 +6760,10 @@ export function getRecentPlayed(userId: string, limit = 10): ActivityEvent[] {
  * a price equal to or lower than this one. Filters out games sitting at a
  * previously-known ATL — those are not news.
  *
- * One event per game: its newest qualifying day, and the lowest snapshot id when
- * several stores qualify that day. Newest events first; games tied on the date
- * go by highest game id.
+ * One event per game: its newest qualifying day, and the cheapest store when
+ * several qualify that day (equal prices: the lowest snapshot id). The text prints
+ * dollars, so a low in another currency is never picked; a missing currency counts
+ * as USD. Newest events first; games tied on the date go by highest game id.
  */
 export function getRecentAtlEvents(
   userId: string,
@@ -6772,8 +6784,9 @@ export function getRecentAtlEvents(
           WHERE ps_new.game_id = g.id
             AND ps_new.is_historical_low = 1
             AND ps_new.snapshot_date >= date('now', '-' || ${daysBack} || ' days')
+            AND COALESCE(ps_new.currency, 'USD') = 'USD'
             AND ${noEarlierRowAtOrUnderSql(sql`ps_new.game_id`, sql`ps_new.snapshot_date`, sql`ps_new.price_current`)}
-          ORDER BY ps_new.snapshot_date DESC, ps_new.id ASC
+          ORDER BY ps_new.snapshot_date DESC, ps_new.price_current ASC, ps_new.id ASC
           LIMIT 1
         ) AS snapshot_id
       FROM user_games ug
