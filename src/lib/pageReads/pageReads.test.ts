@@ -131,7 +131,12 @@ function isClientModule(source: ts.SourceFile): boolean {
   return false;
 }
 
-/** Whether a file exports this name as its own variable or function, not as one passed on from another module. */
+/**
+ * Whether a file declares this name itself, as an exported variable or function.
+ * A listed name that is only re-exported is not declared, so its file is followed.
+ * What a declared one contains is trusted and not looked at: a read added inside
+ * readDashboard passes, and so does `export const readDashboard = imported`.
+ */
 function declaresExport(file: string, name: string, sources: Sources): boolean {
   const source = ts.createSourceFile(file, sources.get(file) ?? '', ts.ScriptTarget.Latest);
   return source.statements.some((statement) => {

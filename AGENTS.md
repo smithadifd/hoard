@@ -239,11 +239,12 @@ Deploys stay from `main` by `scripts/deploy.sh`, unchanged: a release or tag dep
   other files Next renders around them, through server modules. It fails when one reaches the database
   client, `queries.ts` or a SQLite driver another way. The exports it accepts from the two lists, and
   the exceptions such as the session lookup, are named there one by one. It does not see:
-  - what lies behind a `'use client'` module or a package, other than a SQLite driver;
+  - what an accepted export contains, such as a read added inside `readDashboard` but not to its list;
+  - what lies behind a `'use client'` module, or behind a package that is not itself a SQLite driver;
   - a page calling the app's own API over HTTP;
   - code outside the page tree that no page imports, such as `src/proxy.ts` and `src/instrumentation.ts`;
   - a module loader reached by a string key, such as `process['getBuiltinModule']`;
-  - page and layout files in a route group (`src/app/(name)/`), unless the group is inside a slot.
+  - pages, layouts and similar files in a route group (`src/app/(name)/`), unless the group is inside a slot.
 - **`proxy.ts`, not `middleware.ts`.** Next 16 renamed it (same API, Node runtime). Auth, rate
   limiting, CSP nonce, and demo blocking all live there.
 - **Clients are server-only.** Never import a `src/lib/{source}/client.ts` from a `'use client'`
