@@ -12,6 +12,16 @@ const FRONT_PAGE = 'src/app/page.tsx';
 const LIBRARY_PAGE = 'src/app/library/page.tsx';
 const DATABASE = ['src/lib/db/index.ts', 'src/lib/db/queries.ts'];
 
+/** Packages that open a database file themselves, with whatever path follows the name. */
+const DRIVER = /^(better-sqlite3|(node:)?sqlite|drizzle-orm\/better-sqlite3)(\/|$)/;
+
+/**
+ * The two pages and every file Next renders around them, by its naming
+ * convention. A folder that starts with @ is a slot, rendered beside the page.
+ */
+const ENTRY =
+  /^src\/app\/(library\/)?(@[^/]+\/(.+\/)?)?(page|default|layout|template|loading|error|global-error|not-found|forbidden|unauthorized)\.[jt]sx?$/;
+
 /** What a page may take from src/lib/pageReads. Any other export there is followed like the rest. */
 const LISTED = ['DASHBOARD_READS', 'readDashboard', 'LIBRARY_READS', 'LIBRARY_PAGE_SIZE', 'libraryFilters'];
 
@@ -21,6 +31,8 @@ const LISTED = ['DASHBOARD_READS', 'readDashboard', 'LIBRARY_READS', 'LIBRARY_PA
  * one name only, and one that matches nothing fails the test.
  */
 const EXCEPTIONS: Record<string, string> = {
+  'src/app/layout.tsx -> src/lib/auth-helpers.ts#getSession':
+    'The session lookup needs the cookies of a request, which the check does not have.',
   'src/app/page.tsx -> src/lib/auth-helpers.ts#getSession':
     'The session lookup needs the cookies of a request, which the check does not have.',
   'src/app/library/page.tsx -> src/lib/auth-helpers.ts#getSession':
@@ -91,7 +103,7 @@ function importsOf(source: ts.SourceFile): Import[] {
         node.arguments.forEach((argument) => visit(argument));
         return;
       }
-    } else if (ts.isIdentifier(node) && ['require', 'createRequire'].includes(node.text)) {
+    } else if (ts.isIdentifier(node) && ['require', 'createRequire', 'getBuiltinModule'].includes(node.text)) {
       // Not called by its own name here, so what it loads cannot be told.
       add(undefined, ['*']);
     }
@@ -126,11 +138,11 @@ function isPackage(path: string): boolean {
 }
 
 /**
- * Follows the imports of a page through its server modules. Returns each way to
+ * Follows the imports of a file through its server modules. Returns each way to
  * the database that is neither listed nor an exception, each import that cannot
  * be followed, and the exceptions it met.
  */
-function followImports(page: string, sources: Sources, exceptions: Record<string, string> = {}) {
+function followImports(entry: string, sources: Sources, exceptions: Record<string, string> = {}) {
   const problems: string[] = [];
   const usedExceptions = new Set<string>();
   const seen = new Set<string>();
@@ -147,6 +159,10 @@ function followImports(page: string, sources: Sources, exceptions: Record<string
     for (const { path, names } of importsOf(source)) {
       if (path === null) {
         problems.push(`${chain}: loads a module whose path is not written out`);
+        continue;
+      }
+      if (DRIVER.test(path)) {
+        problems.push(`${chain} -> ${path} (${names.join(', ')})`);
         continue;
       }
       if (isPackage(path)) continue;
@@ -169,8 +185,12 @@ function followImports(page: string, sources: Sources, exceptions: Record<string
     }
   };
 
-  visit(page, page);
+  visit(entry, entry);
   return { problems, usedExceptions: [...usedExceptions] };
+}
+
+function entryFiles(sources: Sources): string[] {
+  return [...sources.keys()].filter((file) => ENTRY.test(file)).sort();
 }
 
 // A read made anywhere else is one the check after a deploy never times. If this
@@ -188,10 +208,39 @@ describe('the pages read the database only through their shared list', () => {
     expect(used.sort()).toEqual(Object.keys(LIBRARY_READS).sort());
   });
 
+  it('the root layout and any other file around them', () => {
+    const around = entryFiles(sources).filter((file) => file !== FRONT_PAGE && file !== LIBRARY_PAGE);
+    expect(around).toContain('src/app/layout.tsx');
+    expect(around.flatMap((file) => followImports(file, sources, EXCEPTIONS).problems)).toEqual([]);
+  });
+
   it('every exception is still needed', () => {
-    const used = [FRONT_PAGE, LIBRARY_PAGE].flatMap((page) => followImports(page, sources, EXCEPTIONS).usedExceptions);
+    const used = entryFiles(sources).flatMap((file) => followImports(file, sources, EXCEPTIONS).usedExceptions);
     expect(used.sort()).toEqual(Object.keys(EXCEPTIONS).sort());
   });
+});
+
+it('starts at the pages and at every file Next renders around them, and at no other', () => {
+  const around = [
+    'src/app/@panel/default.tsx',
+    'src/app/@panel/recent/page.tsx',
+    'src/app/error.tsx',
+    'src/app/layout.tsx',
+    'src/app/library/@panel/page.tsx',
+    'src/app/library/layout.tsx',
+    'src/app/library/loading.js',
+    'src/app/library/page.tsx',
+    'src/app/not-found.tsx',
+    'src/app/page.tsx',
+    'src/app/template.tsx',
+  ];
+  const others = [
+    'src/app/layout.test.tsx',
+    'src/app/library/pending-prices/page.tsx',
+    'src/app/settings/layout.tsx',
+    'src/components/layout.tsx',
+  ];
+  expect(entryFiles(new Map([...others, ...around].map((file) => [file, ''])))).toEqual(around);
 });
 
 describe('following the imports of a page', () => {
@@ -231,6 +280,19 @@ describe('following the imports of a page', () => {
     ]);
   });
 
+  it.each([
+    ['better-sqlite3', `import Database from 'better-sqlite3';`, 'default'],
+    ['better-sqlite3/lib/database', `const open = () => import('better-sqlite3/lib/database');`, '*'],
+    ['node:sqlite', `const { DatabaseSync } = require('node:sqlite');`, '*'],
+    ['sqlite', `export * from 'sqlite';`, '*'],
+    ['drizzle-orm/better-sqlite3', `import { drizzle } from "drizzle-orm/better-sqlite3";`, 'drizzle'],
+    ['drizzle-orm/better-sqlite3/driver', `import { drizzle } from 'drizzle-orm/better-sqlite3/driver';`, 'drizzle'],
+  ])('finds a database opened with %s behind a server module', (driver, reads, names) => {
+    expect(follow(`import '@/lib/reads';`, { 'src/lib/reads.ts': reads }).problems).toEqual([
+      `${FRONT_PAGE} -> src/lib/reads.ts -> ${driver} (${names})`,
+    ]);
+  });
+
   it('finds the database behind a module that re-exports it', () => {
     const others = { 'src/lib/reads.ts': `export { read } from './db/queries';` };
     expect(follow(`import { read } from '@/lib/reads';`, others).problems).toEqual([
@@ -256,6 +318,7 @@ describe('following the imports of a page', () => {
     ['export type', `export type { Row } from '@/lib/db/queries';`],
     ['a type taken from an import', `type Row = import('@/lib/db/queries').Row;`],
     ['import type with require', `import type queries = require('@/lib/db/queries');`],
+    ['a type from the driver', `import type Database from 'better-sqlite3';`],
   ])('does not count %s', (_form, page) => {
     expect(follow(page).problems).toEqual([]);
   });
@@ -289,12 +352,13 @@ describe('following the imports of a page', () => {
     ['a computed require', `const load = (name: string) => require('@/lib/' + name);`],
     ['require under another name', `const load = require;`],
     ['createRequire', `const load = nodeModule.createRequire(import.meta.url);`],
+    ['getBuiltinModule', `const sqlite = process.getBuiltinModule('node:sqlite');`],
   ])('fails on %s', (_form, page) => {
     expect(follow(page).problems).toEqual([`${FRONT_PAGE}: loads a module whose path is not written out`]);
   });
 
   it('passes over packages and files that are not code', () => {
-    const page = `import Link from 'next/link';\nimport { join } from 'node:path';\nimport './page.css';`;
+    const page = `import Link from 'next/link';\nimport { sql } from 'drizzle-orm';\nimport { join } from 'node:path';\nimport './page.css';`;
     expect(follow(page, { 'src/app/page.css': `import '@/lib/db/queries';` }).problems).toEqual([]);
   });
 
