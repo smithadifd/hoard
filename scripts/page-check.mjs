@@ -23,7 +23,7 @@ const MAX_LIMIT_MS = 60000;
 const KILL_GRACE_MS = 2000;
 
 // The lines src/lib/pageCheck.ts describes. Anything else is malformed.
-const REPORT_LINE = /^(?:start [\w.]+|done [\w.]+ \d+\.\d|fail [\w.]+ [\w.]+|skip|end)$/;
+const REPORT_LINE = /^(?:start [\w.]+|done [\w.]+ \d{1,9}\.\d|fail [\w.]+ [\w.]+|skip|end)$/;
 
 /** Reads PAGE_CHECK_LIMIT_MS. A value that is not a usable limit is an error. */
 export function parseLimitMs(raw) {

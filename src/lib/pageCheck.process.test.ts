@@ -181,6 +181,7 @@ describe('a report that is not whole', () => {
     { fault: 'a done with NaN', lines: ['start Zanzibar.Quest', 'done Zanzibar.Quest NaN', 'end'] },
     { fault: 'a done with a word', lines: ['start page.one', 'done page.one Zanzibar', 'end'] },
     { fault: 'a done with a huge number', lines: ['start Zanzibar.Quest', 'done Zanzibar.Quest 1e999', 'end'] },
+    { fault: 'a done with ten digits before the point', lines: ['start Zanzibar.Quest', `done Zanzibar.Quest ${'9'.repeat(10)}.0`, 'end'] },
     { fault: 'a done with a negative number', lines: ['start Zanzibar.Quest', 'done Zanzibar.Quest -5.0', 'end'] },
     { fault: 'a done without a decimal', lines: ['start Zanzibar.Quest', 'done Zanzibar.Quest 5', 'end'] },
     { fault: 'a done with two decimals', lines: ['start Zanzibar.Quest', 'done Zanzibar.Quest 5.25', 'end'] },
@@ -205,8 +206,8 @@ describe('a report that is not whole', () => {
     expect(output).not.toMatch(/Zanzibar|Quest/i);
   }, 40_000);
 
-  it('fails a well-formed time too large to add up as over the limit', async () => {
-    const { passed, output } = await runReport(['start page.one', `done page.one ${'9'.repeat(400)}.0`, 'end']);
+  it('fails a time with nine digits before the point as over the limit, not as malformed', async () => {
+    const { passed, output } = await runReport(['start page.one', `done page.one ${'9'.repeat(9)}.0`, 'end']);
     expect(passed).toBe(false);
     expect(output).toContain('over the limit of 30000 ms.');
   }, 40_000);
