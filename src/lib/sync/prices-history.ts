@@ -20,12 +20,17 @@ import {
 } from '../db/queries';
 import type { ITADHistoryEntry } from '../itad/types';
 import { BASE_CURRENCY } from './types';
+import { relinkItadId } from './itad-relink';
 
 export interface BackfillResult {
   gameId: number;
+  /** Everything the last request returned: `inserted + skipped + unusable`. */
   events: number;
   inserted: number;
+  /** Not added: there was already a price from that store and day, maybe a different one. */
   skipped: number;
+  /** Dropped by `mapHistoryToSnapshots`: no price, shop or date, or not in USD. */
+  unusable: number;
   syncLogId: number;
 }
 
@@ -52,16 +57,32 @@ export async function backfillPriceHistory(
 
   try {
     const client = getITADClient();
-    const events = await client.getPriceHistory(game.itadGameId, {
+    let events = await client.getPriceHistory(game.itadGameId, {
       since: options.since,
     });
+
+    // A stored id with no history may be dead: look the game up once.
+    if (events.length === 0) {
+      const lookup = await client.lookupBySteamAppId(game.steamAppId);
+      const newId = relinkItadId({ ...game, itadGameId: game.itadGameId }, lookup?.game?.id);
+      if (newId) {
+        events = await client.getPriceHistory(newId, { since: options.since });
+      }
+    }
 
     const rows = mapHistoryToSnapshots(gameId, events);
     const { inserted, skipped } = bulkInsertPriceSnapshots(rows);
 
     completeSyncLog(syncLogId, 'success', inserted, undefined, events.length, 0, getAndResetItadApiCalls());
 
-    return { gameId, events: events.length, inserted, skipped, syncLogId };
+    return {
+      gameId,
+      events: events.length,
+      inserted,
+      skipped,
+      unusable: events.length - rows.length,
+      syncLogId,
+    };
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown error';
     completeSyncLog(syncLogId, 'error', 0, message, undefined, undefined, getAndResetItadApiCalls());
