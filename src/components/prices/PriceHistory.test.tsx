@@ -29,7 +29,7 @@ const COULD_NOT_FETCH = 'Could not fetch price history from IsThereAnyDeal.';
 const NOT_LINKED = 'This game is not linked to IsThereAnyDeal, so there is no price history to show.';
 const NO_HISTORY = 'IsThereAnyDeal has no price history for this game yet.';
 const EMPTY_MESSAGES = [FETCHING, COULD_NOT_FETCH, NOT_LINKED, NO_HISTORY];
-const JUST_STARTED = 'Price tracking just started for this game.';
+const ONE_DAY = 'Hoard has prices from only one day for this game.';
 const READ_FAILED = 'Failed to load price history';
 const NOT_LATEST = 'Could not load the latest prices.';
 
@@ -235,13 +235,13 @@ describe.each([
     await settle();
     expect(emptyMessages()).toEqual([message]);
     expect(buttons()).toEqual(shownButtons);
-    expect(screen.queryByText(JUST_STARTED)).toBeNull();
+    expect(screen.queryByText(ONE_DAY)).toBeNull();
   });
 });
 
 describe('the buttons', () => {
-  const nothingAdded: Reply = () => Response.json({ data: { gameId: 1, events: 0, inserted: 0, skipped: 0 } });
-  const twoAdded: Reply = () => Response.json({ data: { gameId: 1, events: 2, inserted: 2, skipped: 0 } });
+  const nothingAdded: Reply = () => Response.json({ data: { gameId: 1, events: 0, inserted: 0, skipped: 0, unusable: 0 } });
+  const twoAdded: Reply = () => Response.json({ data: { gameId: 1, events: 2, inserted: 2, skipped: 0, unusable: 0 } });
 
   it.each<[string, Reply, Reply, string, string]>([
     ['Try again', failure(500), nothingAdded, NO_HISTORY, 'Check again'],
@@ -295,13 +295,144 @@ describe('the buttons', () => {
   });
 });
 
-it('keeps the tracking-just-started text and its backfill control for exactly one day of prices', async () => {
+it('says so when there is exactly one day of prices, without claiming that tracking just started', async () => {
   reads = [prices('2026-12-01')];
   render(chartPage());
   await settle();
-  expect(screen.getByText(JUST_STARTED)).toBeTruthy();
+  expect(screen.getByText(ONE_DAY)).toBeTruthy();
+  expect(screen.queryByText(/just started/i)).toBeNull();
   expect(buttons()).toEqual(['Backfill from ITAD']);
   expect(emptyMessages()).toEqual([]);
+});
+
+describe('what the backfill button says after a press', () => {
+  const pulled = (inserted: number, skipped: number, unusable: number): Reply => () =>
+    Response.json({
+      data: { gameId: 1, events: inserted + skipped + unusable, inserted, skipped, unusable },
+    });
+  const oneDay = prices('2026-12-01');
+  const twoDays = prices('2026-12-02', '2026-12-01');
+  const SAME_DAY = /from the same day/;
+  const NOTHING_AT_ALL = 'IsThereAnyDeal returned no price history for this game.';
+  const NOTHING_IN_PERIOD = 'IsThereAnyDeal returned no price history for the chosen period.';
+  const chooseDepth = (value: string) =>
+    fireEvent.change(screen.getByLabelText('Backfill depth'), { target: { value } });
+
+  describe.each<[string, Reply, string]>([
+    ['one day of prices', oneDay, 'Backfill from ITAD'],
+    ['a drawn chart', twoDays, 'Refresh from ITAD'],
+  ])('under %s', (_view, read, button) => {
+    it.each<[string, Reply, string]>([
+      ['nothing was returned', pulled(0, 0, 0), NOTHING_AT_ALL],
+      ['nothing could be used', pulled(0, 0, 12), 'IsThereAnyDeal returned 12 price changes, but none that Hoard can use.'],
+      ['the one price could not be used', pulled(0, 0, 1), 'IsThereAnyDeal returned 1 price change, but Hoard cannot use it.'],
+      ['every store and day already had a price', pulled(0, 3, 0), 'Nothing new: for the 3 usable price changes from IsThereAnyDeal, Hoard already has a price from the same store and day.'],
+      ['the one store and day already had a price', pulled(0, 1, 0), 'Nothing new: for the 1 usable price change from IsThereAnyDeal, Hoard already has a price from the same store and day.'],
+      ['some store days already had a price and the rest was unusable', pulled(0, 3, 2), 'Nothing new: for the 3 usable price changes from IsThereAnyDeal, Hoard already has a price from the same store and day.'],
+    ])('%s', async (_case, answer, message) => {
+      manual = answer;
+      reads = [read];
+      render(chartPage());
+      await settle();
+      await press(button);
+      expect(sent(READ)).toHaveLength(2);
+      expect(screen.getByText(message)).toBeTruthy();
+      expect(buttons()).toContain(button);
+    });
+
+    it('nothing was returned for a limited period, whatever is chosen afterwards', async () => {
+      manual = pulled(0, 0, 0);
+      reads = [read];
+      render(chartPage());
+      await settle();
+      chooseDepth('1y');
+      await press(button);
+      expect(sent(MANUAL)[0][1].body).not.toBe(JSON.stringify({ since: 'all' }));
+      expect(screen.getByText(NOTHING_IN_PERIOD)).toBeTruthy();
+
+      chooseDepth('all');
+      expect(screen.getByText(NOTHING_IN_PERIOD)).toBeTruthy();
+      expect(screen.queryByText(NOTHING_AT_ALL)).toBeNull();
+    });
+  });
+
+  it.each<[string, Reply, string]>([
+    ['prices', pulled(2, 1, 0), 'Added 2 prices, all from the same day. The chart needs prices from two days.'],
+    ['one price', pulled(1, 0, 0), 'Added 1 price from the same day. The chart needs prices from two days.'],
+  ])('%s added, but the chart still has one day', async (_case, answer, message) => {
+    manual = answer;
+    reads = [oneDay];
+    render(chartPage());
+    await settle();
+    await press('Backfill from ITAD');
+    expect(sent(READ)).toHaveLength(2);
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(screen.getByText(ONE_DAY)).toBeTruthy();
+  });
+
+  it.each<[string, Reply, string]>([
+    ['prices', pulled(2, 1, 1), 'Added 2 price points (4 events scanned).'],
+    ['one price', pulled(1, 0, 0), 'Added 1 price point (1 events scanned).'],
+  ])('%s added under a drawn chart', async (_case, answer, message) => {
+    manual = answer;
+    reads = [twoDays];
+    render(chartPage());
+    await settle();
+    await press('Refresh from ITAD');
+    expect(sent(READ)).toHaveLength(2);
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(screen.queryByText(SAME_DAY)).toBeNull();
+  });
+
+  it('says nothing about the stored days while the reload after the press runs', async () => {
+    const reload = deferred<Response>();
+    manual = pulled(2, 0, 0);
+    reads = [oneDay, () => reload.promise];
+    render(chartPage());
+    await settle();
+    await press('Backfill from ITAD');
+    expect(sent(READ)).toHaveLength(2);
+    expect(screen.getByText('Added 2 price points (2 events scanned).')).toBeTruthy();
+    expect(screen.queryByText(SAME_DAY)).toBeNull();
+
+    reload.resolve(Response.json({ data: [row('2026-12-01')] }));
+    await settle();
+    expect(screen.getByText(SAME_DAY)).toBeTruthy();
+    expect(screen.queryByText(/events scanned/)).toBeNull();
+  });
+
+  it('says nothing about the stored days when the reload after the press failed', async () => {
+    manual = pulled(2, 0, 0);
+    reads = [oneDay, failure(500)];
+    render(chartPage());
+    await settle();
+    await press('Backfill from ITAD');
+    expect(sent(READ)).toHaveLength(2);
+    expect(screen.getByText(NOT_LATEST)).toBeTruthy();
+    expect(screen.getByText('Added 2 price points (2 events scanned).')).toBeTruthy();
+    expect(screen.queryByText(SAME_DAY)).toBeNull();
+  });
+
+  it('drops the message of the first press while a second press runs', async () => {
+    const second = deferred<Response>();
+    manual = pulled(0, 0, 0);
+    reads = [oneDay];
+    render(chartPage());
+    await settle();
+    await press('Backfill from ITAD');
+    expect(screen.getByText(NOTHING_AT_ALL)).toBeTruthy();
+
+    manual = () => second.promise;
+    await press('Backfill from ITAD');
+    expect(sent(MANUAL)).toHaveLength(2);
+    expect(buttons()).toEqual(['Backfilling…']);
+    expect(screen.queryByText(NOTHING_AT_ALL)).toBeNull();
+
+    second.resolve(await pulled(0, 0, 12)());
+    await settle();
+    expect(screen.getByText('IsThereAnyDeal returned 12 price changes, but none that Hoard can use.')).toBeTruthy();
+    expect(screen.queryByText(NOTHING_AT_ALL)).toBeNull();
+  });
 });
 
 describe('a failed chart read', () => {
@@ -315,7 +446,7 @@ describe('a failed chart read', () => {
     expect(screen.getByText(READ_FAILED)).toBeTruthy();
     expect(screen.queryByText(NOT_LATEST)).toBeNull();
     expect(emptyMessages()).toEqual([]);
-    expect(screen.queryByText(JUST_STARTED)).toBeNull();
+    expect(screen.queryByText(ONE_DAY)).toBeNull();
   });
 
   it('gives way to the chart when the reload succeeds', async () => {
@@ -334,7 +465,7 @@ describe('a failed chart read', () => {
 
 describe('a failed reload', () => {
   const twoDays = prices('2026-12-02', '2026-12-01');
-  const nothingNew: Reply = () => Response.json({ data: { gameId: 1, events: 2, inserted: 0, skipped: 2 } });
+  const nothingNew: Reply = () => Response.json({ data: { gameId: 1, events: 2, inserted: 0, skipped: 2, unusable: 0 } });
 
   it.each<[string, Reply]>([
     ['an error status', failureWith([])],
@@ -351,13 +482,13 @@ describe('a failed reload', () => {
     expect(sent(MANUAL)).toHaveLength(0);
   });
 
-  it('keeps the tracking-just-started view for one day of prices', async () => {
+  it('keeps the one-day view for one day of prices', async () => {
     ensure = ensured(BACKFILLED);
     reads = [prices('2026-12-01'), failure(500)];
     render(chartPage());
     await settle();
     expect(sent(READ)).toHaveLength(2);
-    expect(screen.getByText(JUST_STARTED)).toBeTruthy();
+    expect(screen.getByText(ONE_DAY)).toBeTruthy();
     expect(buttons()).toEqual(['Backfill from ITAD']);
     expect(screen.getByText(NOT_LATEST)).toBeTruthy();
     expect(screen.queryByText(READ_FAILED)).toBeNull();

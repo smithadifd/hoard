@@ -86,7 +86,7 @@ describe('POST /api/games/:id/prices/ensure-history', () => {
       releaseDate: null, earliestSnapshotDate: null,
     });
     mockLookup.mockResolvedValue({ found: true, game: { id: 'tf2' } });
-    mockBackfill.mockResolvedValue({ gameId: 1, events: 12, inserted: 10, skipped: 2, syncLogId: 1 });
+    mockBackfill.mockResolvedValue({ gameId: 1, events: 12, inserted: 10, skipped: 2, unusable: 0, syncLogId: 1 });
 
     const res = await post('1');
     const body = await res.json();
@@ -136,7 +136,7 @@ describe('POST /api/games/:id/prices/ensure-history', () => {
       priceHistoryBackfilledAt: null, priceHistoryMissCount: 0,
       releaseDate: null, earliestSnapshotDate: null, ...over,
     });
-    const result = { gameId: 1, events: 2, inserted: 2, skipped: 0, syncLogId: 1 };
+    const result = { gameId: 1, events: 2, inserted: 2, skipped: 0, unusable: 0, syncLogId: 1 };
     const recent = () => new Date(Date.now() - 86_400_000);
 
     async function reply(row: State) {
