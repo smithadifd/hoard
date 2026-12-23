@@ -27,7 +27,9 @@ import { AddToWishlistCTA } from '@/components/games/AddToWishlistCTA';
 import { SteamPlaytimeAutoFetch } from '@/components/games/SteamPlaytimeAutoFetch';
 import { PlaytimeSourceToggle } from '@/components/games/PlaytimeSourceToggle';
 import { PlaytimeComparison } from '@/components/games/PlaytimeComparison';
+import { readMissReason } from '@/lib/sync/price-check-reasons';
 import { resolveBackTarget } from '@/lib/utils/backNav';
+import { isDemoMode } from '@/lib/demo';
 
 export const dynamic = 'force-dynamic';
 
@@ -430,6 +432,10 @@ export default async function GameDetailPage({
             reviewLastUpdated={game.reviewLastUpdated}
             hltbLastUpdated={game.hltbLastUpdated}
             priceLastUpdated={game.priceLastUpdated}
+            followed={game.isWishlisted || game.isWatchlisted}
+            heldUnreleased={game.isReleased === false}
+            demoMode={isDemoMode()}
+            missReason={readMissReason(game.id, game.priceLastUpdated)}
           />
         </div>
 
