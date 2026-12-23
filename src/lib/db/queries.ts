@@ -2977,7 +2977,15 @@ export function bulkUpdateGameItadIds(updates: Array<{ steamAppId: number; itadG
   const runUpdates = sqlite.transaction(() => {
     for (const { steamAppId, itadGameId } of updates) {
       db.update(games)
-        .set({ itadGameId, updatedAt: now })
+        .set({
+          itadGameId,
+          updatedAt: now,
+          // The history stamp and miss count belong to the link they were made with, so
+          // replacing a link clears both. SET reads the row as it was before this update;
+          // a first link (old value NULL) leaves them alone.
+          priceHistoryBackfilledAt: sql`CASE WHEN ${games.itadGameId} <> ${itadGameId} THEN NULL ELSE ${games.priceHistoryBackfilledAt} END`,
+          priceHistoryMissCount: sql`CASE WHEN ${games.itadGameId} <> ${itadGameId} THEN 0 ELSE ${games.priceHistoryMissCount} END`,
+        })
         .where(eq(games.steamAppId, steamAppId))
         .run();
     }

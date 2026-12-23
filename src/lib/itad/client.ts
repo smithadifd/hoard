@@ -133,11 +133,13 @@ export class ITADClient {
    * Uses individual GET requests (ITAD lookup/v1 is GET-only, no batch).
    * Returns a Map of steamAppId → ITAD game ID (string).
    * An aborted `signal` stops before the next request; the ids found so far are returned.
+   * A `titles` map, when given, is filled with ITAD's title for each game found.
    */
   async lookupBySteamAppIds(
     appIds: number[],
     onProgress?: (done: number, total: number) => void,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    titles?: Map<number, string>
   ): Promise<Map<number, string>> {
     const results = new Map<number, string>();
     if (appIds.length === 0) return results;
@@ -153,6 +155,7 @@ export class ITADClient {
 
         if (data?.found && data.game?.id) {
           results.set(appId, data.game.id);
+          if (data.game.title) titles?.set(appId, data.game.title);
         }
       } catch (error) {
         // A bad or revoked key fails every lookup; surface it instead of

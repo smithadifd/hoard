@@ -80,7 +80,7 @@ A too-small re-sample keeps the old median but retries after 2 days (30 days aft
 
 **Batch size:** `BATCH_SIZE = 200` — both `getOverview` and `getPricesV3` send up to 200 ITAD game IDs per POST request. A library of 600 wishlisted games sends 3 POST requests with a 500 ms pause between them.
 
-**ID resolution:** Steam App IDs and ITAD game IDs are different namespaces. The sync pipeline resolves them once (stored as `itadGameId` on the game row) and only re-resolves games that are missing the mapping. The lookup endpoint is GET-only, so this step is always serial.
+**ID resolution:** Steam App IDs and ITAD game IDs are different namespaces. The sync pipeline resolves them once (stored as `itadGameId` on the game row) and looks a game up again only when the mapping is missing or the stored ID stops returning anything. The lookup endpoint is GET-only, so this step is always serial. Replacing a stored ID also clears the game's history stamp and miss count, so the next history job, or opening the game page, fetches the history of the new entry. If IsThereAnyDeal's title for the new entry differs from Hoard's, the `[ItadRelink]` log line shows both; the title in Hoard does not change.
 
 **Price sync scope:** runs against all wishlisted and watchlisted games on every scheduled run. There's no staleness guard — if a game is on your wishlist or watchlist, it gets a fresh price snapshot every cycle.
 

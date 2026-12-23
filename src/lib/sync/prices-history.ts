@@ -64,7 +64,11 @@ export async function backfillPriceHistory(
     // A stored id with no history may be dead: look the game up once.
     if (events.length === 0) {
       const lookup = await client.lookupBySteamAppId(game.steamAppId);
-      const newId = relinkItadId({ ...game, itadGameId: game.itadGameId }, lookup?.game?.id);
+      const newId = relinkItadId(
+        { ...game, itadGameId: game.itadGameId },
+        lookup?.game?.id,
+        lookup?.game?.title,
+      );
       if (newId) {
         events = await client.getPriceHistory(newId, { since: options.since });
       }
