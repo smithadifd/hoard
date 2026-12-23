@@ -20,6 +20,15 @@ import type { GameFilters } from '@/types';
 
 type PageRead = readonly [name: string, read: (userId: string) => unknown];
 
+// The process that started this one kills it at the limit, but cannot when it is
+// itself killed outright (SIGKILL, out of memory). So each step first asks
+// whether the parent is still the one this process started under: an orphan is
+// handed to another. process.ppid is read anew each time and needs no event
+// loop, which the synchronous reads do not give back.
+// Known limit: the question is only asked between reads. A single query that
+// never ends runs on after the parent is gone.
+const PARENT_AT_START = process.ppid;
+
 const defaultLibraryFilters = libraryFilters({});
 
 export const PAGE_READS: readonly PageRead[] = [
@@ -70,6 +79,7 @@ export function runPageCheck(
   let takeWriteAttempt = () => false;
 
   function step<T>(name: string, read: () => T): { value: T } | null {
+    if (process.ppid !== PARENT_AT_START) return null;
     report(`start ${name}`);
     const startedAt = performance.now();
     let failure: string | null = null;

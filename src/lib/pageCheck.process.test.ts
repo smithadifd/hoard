@@ -6,28 +6,88 @@
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ensureSchema } from '@/lib/db';
 import { buildPageCheckWorker } from '../../scripts/build-page-check.mjs';
 import { DEFAULT_LIMIT_MS, parseLimitMs, runCheck } from '../../scripts/page-check.mjs';
 
 const ROOT = process.cwd();
+// Where the packages are, for a bundle that runs outside the repository.
+const MODULES = dirname(dirname(createRequire(import.meta.url).resolve('better-sqlite3/package.json')));
 // For runs that must finish. Generous, so a busy machine does not fail them.
 const AMPLE_MS = 30_000;
 
 let directory: string;
+// The ids of the processes these tests started that could stay behind.
+let startedFile: string;
 let cases = 0;
 
 beforeAll(() => {
   directory = mkdtempSync(join(tmpdir(), 'hoard-page-check-process-'));
+  startedFile = join(directory, 'started.pids');
+  writeFileSync(startedFile, '');
 });
 
 afterAll(() => {
+  endStarted();
   rmSync(directory, { recursive: true, force: true });
 });
+
+/**
+ * Whether `pid` is running and still one of these tests' processes: its command
+ * names their folder. An id can be handed to another program after a process ends.
+ */
+function isOurs(pid: number): boolean {
+  try {
+    const command = execFileSync('ps', ['-ww', '-o', 'command=', '-p', String(pid)], { encoding: 'utf8' });
+    return command.includes(directory + sep);
+  } catch {
+    return false;
+  }
+}
+
+/** Ends every process these tests started that is still running. */
+function endStarted(): void {
+  for (const pid of readFileSync(startedFile, 'utf8').split('\n').map(Number)) {
+    if (pid > 0 && isOurs(pid)) process.kill(pid, 'SIGKILL');
+  }
+}
+
+/** Waits until `condition` holds, for at most `ms`. Returns whether it did. */
+async function until(condition: () => boolean, ms: number): Promise<boolean> {
+  const end = Date.now() + ms;
+  while (!condition()) {
+    if (Date.now() > end) return false;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return true;
+}
+
+/** The text of a file a process writes to, empty while it is not there yet. */
+const written = (path: string) => (existsSync(path) ? readFileSync(path, 'utf8') : '');
+
+/**
+ * Starts `workerPath` under a parent of its own, which a test can kill. The
+ * report goes to a file, so losing the parent does not close a pipe the worker
+ * writes to: only the worker's own check can end it.
+ */
+function startUnderParent(workerPath: string, env: Record<string, string> = {}) {
+  const path = join(directory, `parent-${cases++}.cjs`);
+  const report = `${path}.report`;
+  writeFileSync(path, `
+    const { spawn } = require('node:child_process');
+    const report = require('node:fs').openSync(${JSON.stringify(report)}, 'w');
+    spawn(process.execPath, [${JSON.stringify(workerPath)}], { stdio: ['ignore', 'ignore', 'ignore', report] });
+  `);
+  const parent: ChildProcess = spawn(process.execPath, [path], { stdio: 'ignore', env: { ...process.env, ...env } });
+  appendFileSync(startedFile, `${parent.pid}\n`);
+  return { parent, report };
+}
 
 async function run(workerPath: string, limitMs: number, env: Record<string, string> = {}) {
   const lines: string[] = [];
@@ -40,12 +100,23 @@ async function run(workerPath: string, limitMs: number, env: Record<string, stri
   return { passed, output: lines.join('\n') };
 }
 
-/** Writes a query script that runs `body`, with report() writing to the report pipe. */
+/**
+ * Writes a query script that runs `body`, with report() writing to the report
+ * pipe. spin() is a read that does not return while the parent lives. It also
+ * ends by itself after 30 seconds, whatever else fails.
+ */
 function madeUpWorker(body: string): string {
   const path = join(directory, `worker-${cases++}.cjs`);
   writeFileSync(path, `
     const fs = require('node:fs');
+    const parent = process.ppid;
+    fs.appendFileSync(${JSON.stringify(startedFile)}, process.pid + '\\n');
     const report = (line) => fs.writeSync(3, line + '\\n');
+    const spin = () => {
+      const end = Date.now() + 30000;
+      while (process.ppid === parent && Date.now() < end);
+      process.exit(1);
+    };
     ${body}
   `);
   return path;
@@ -67,7 +138,7 @@ describe('the limit', () => {
       fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
       report('start dashboard.stats'); report('done dashboard.stats 1.0');
       report('start dashboard.dealsActive');
-      for (;;);
+      spin();
     `);
     const startedAt = Date.now();
     const { passed, output } = await run(worker, 2000);
@@ -79,7 +150,7 @@ describe('the limit', () => {
   }, 20_000);
 
   it('stops a script that hangs before its first read', async () => {
-    const { passed, output } = await run(madeUpWorker('for (;;);'), 500);
+    const { passed, output } = await run(madeUpWorker('spin();'), 500);
     expect(passed).toBe(false);
     expect(output).toBe('Page check failed: over the limit of 500 ms. It was stopped.');
   }, 20_000);
@@ -103,6 +174,93 @@ describe('the limit', () => {
       expect(() => parseLimitMs(bad), bad).toThrow('PAGE_CHECK_LIMIT_MS must be');
     }
   });
+});
+
+describe('a worker whose parent is gone', () => {
+  it('a busy test worker ends within five seconds of its parent being killed', async () => {
+    const pidFile = join(directory, 'orphan.pid');
+    const { parent } = startUnderParent(madeUpWorker(`
+      fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+      spin();
+    `));
+    try {
+      expect(await until(() => Number(written(pidFile)) > 0, 20_000)).toBe(true);
+      const pid = Number(written(pidFile));
+      expect(isOurs(pid)).toBe(true);
+      parent.kill('SIGKILL');
+      expect(await until(() => !isOurs(pid), 5000)).toBe(true);
+    } finally {
+      parent.kill('SIGKILL');
+    }
+  }, 40_000);
+
+  it('the page check starts no further read, and ends', async () => {
+    const database = join(directory, 'orphan.db');
+    const db = new Database(database);
+    db.exec("CREATE TABLE user (id TEXT PRIMARY KEY); INSERT INTO user VALUES ('user-1')");
+    db.close();
+
+    // The real check with a made-up list: the first read lasts until `go` exists.
+    const trace = join(directory, 'orphan.trace');
+    const go = join(directory, 'orphan.go');
+    const entry = join(directory, 'orphan-entry.ts');
+    writeFileSync(entry, `
+      import { appendFileSync, existsSync, writeSync } from 'node:fs';
+      import { runPageCheck } from ${JSON.stringify(join(ROOT, 'src/lib/pageCheck'))};
+
+      const note = (line: string) => appendFileSync(${JSON.stringify(trace)}, line + '\\n');
+      appendFileSync(${JSON.stringify(startedFile)}, process.pid + '\\n');
+      process.on('exit', (code) => note('exit ' + code));
+      const passed = runPageCheck(${JSON.stringify(database)}, (line) => writeSync(3, line + '\\n'), [
+        ['page.one', () => {
+          note('one ' + process.pid);
+          const end = Date.now() + 30000;
+          while (!existsSync(${JSON.stringify(go)}) && Date.now() < end);
+        }],
+        ['page.two', () => note('two')],
+      ]);
+      process.exit(passed ? 0 : 1);
+    `);
+    const worker = join(directory, 'orphan-worker.cjs');
+    await buildPageCheckWorker(worker, entry);
+
+    const { parent, report } = startUnderParent(worker, { DATABASE_URL: database, NODE_PATH: MODULES });
+    try {
+      expect(await until(() => written(trace).endsWith('\n'), 20_000)).toBe(true);
+      const pid = Number(written(trace).split(/\s/)[1]);
+      expect(isOurs(pid)).toBe(true);
+      parent.kill('SIGKILL');
+      expect(await until(() => parent.signalCode !== null, 5000)).toBe(true);
+      writeFileSync(go, '');
+      expect(await until(() => !isOurs(pid), 5000)).toBe(true);
+      expect(written(trace)).toBe(`one ${pid}\nexit 1\n`);
+      expect(written(report)).toContain('done page.one');
+      expect(written(report)).not.toContain('page.two');
+    } finally {
+      parent.kill('SIGKILL');
+    }
+  }, 60_000);
+
+  it('the clean-up ends a worker that a failed test left, and nothing that is not ours', async () => {
+    const pidFile = join(directory, 'left.pid');
+    const left = spawn(process.execPath, [madeUpWorker(`
+      fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+      spin();
+    `)], { stdio: 'ignore' });
+    // Stands for another program that was given the id of an ended worker.
+    const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });
+    try {
+      appendFileSync(startedFile, `${other.pid}\n`);
+      expect(await until(() => Number(written(pidFile)) > 0, 20_000)).toBe(true);
+      endStarted();
+      expect(await until(() => left.signalCode !== null, 5000)).toBe(true);
+      expect(left.signalCode).toBe('SIGKILL');
+      expect(await until(() => other.signalCode !== null, 500)).toBe(false);
+    } finally {
+      left.kill('SIGKILL');
+      other.kill('SIGKILL');
+    }
+  }, 40_000);
 });
 
 describe('a script that does not finish cleanly', () => {
@@ -264,7 +422,7 @@ describe('the bundled queries on a migrated database', () => {
 
   // The bundle leaves better-sqlite3 to be found beside it, as in the image.
   const runBundle = (databaseUrl: string) =>
-    run(worker, AMPLE_MS, { DATABASE_URL: databaseUrl, NODE_PATH: join(ROOT, 'node_modules') });
+    run(worker, AMPLE_MS, { DATABASE_URL: databaseUrl, NODE_PATH: MODULES });
 
   it('passes, times both pages and prints no library or account data', async () => {
     const { passed, output } = await runBundle(filled);
