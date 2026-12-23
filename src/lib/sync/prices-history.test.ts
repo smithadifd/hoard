@@ -147,6 +147,7 @@ describe('backfillPriceHistory', () => {
   it('fetches history, inserts snapshots, and completes the sync log', async () => {
     mockGetGameItadInfo.mockReturnValue({
       id: 5,
+      steamAppId: 4242,
       itadGameId: 'itad-uuid-123',
       title: 'Hades',
     });
@@ -190,6 +191,7 @@ describe('backfillPriceHistory', () => {
   it('throws when the game has no ITAD link yet', async () => {
     mockGetGameItadInfo.mockReturnValue({
       id: 7,
+      steamAppId: 4343,
       itadGameId: null,
       title: 'Unmapped Game',
     });
@@ -201,6 +203,7 @@ describe('backfillPriceHistory', () => {
   it('marks the sync log as error when the ITAD call fails', async () => {
     mockGetGameItadInfo.mockReturnValue({
       id: 5,
+      steamAppId: 4242,
       itadGameId: 'itad-uuid-123',
       title: 'Hades',
     });
