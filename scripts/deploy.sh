@@ -10,7 +10,7 @@ set -euo pipefail
 # via SSH. Builds the Docker image on that host and
 # restarts the container.
 #
-# Required settings (environment or .deploy.env):
+# Required settings (environment or .deploy.env; the environment wins):
 #   - DEPLOY_REMOTE       SSH host or alias to deploy to
 #   - DEPLOY_REMOTE_PATH  project directory on that host
 #
@@ -29,10 +29,53 @@ info()  { echo -e "${GREEN}[INFO]${NC} $1"; }
 warn()  { echo -e "${YELLOW}[WARN]${NC} $1"; }
 error() { echo -e "${RED}[ERROR]${NC} $1"; }
 
-# Configuration — set via environment or .deploy.env
+# Configuration — set via environment or .deploy.env. A value given in the
+# environment wins; an empty one counts as not given.
+#
+# This lists every DEPLOY_ setting the script reads. Add a new one here too, or
+# .deploy.env will replace the value given for it in the command.
+KNOWN_SETTINGS=(
+    DEPLOY_REMOTE
+    DEPLOY_REMOTE_PATH
+    DEPLOY_DOCKER_PATH
+    DEPLOY_REPO_URL
+    DEPLOY_COMPOSE_FILE
+    DEPLOY_APP_PORT
+    DEPLOY_PAGE_CHECK_LIMIT_MS
+)
+COMMAND_VALUES=()
+TARGET_DIFFERS=()
+
 if [ -f "$(dirname "$0")/../.deploy.env" ]; then
+    for setting in "${KNOWN_SETTINGS[@]}"; do
+        COMMAND_VALUES+=("${!setting:-}")
+    done
+
     # shellcheck disable=SC1091
     source "$(dirname "$0")/../.deploy.env"
+
+    # The file is shell code and may have replaced any of them: put them back.
+    for i in "${!KNOWN_SETTINGS[@]}"; do
+        setting="${KNOWN_SETTINGS[$i]}"
+        command_value="${COMMAND_VALUES[$i]}"
+        if [ -z "$command_value" ] || [ "${!setting:-}" = "$command_value" ]; then
+            continue
+        fi
+        case "$setting" in
+            DEPLOY_REMOTE | DEPLOY_REMOTE_PATH)
+                if [ -n "${!setting:-}" ]; then
+                    TARGET_DIFFERS+=("$setting")
+                fi
+                ;;
+        esac
+        # A readonly value cannot be replaced, and trying to ends the shell. Try it
+        # in a subshell first, so that this script can say why it stops.
+        if ! (printf -v "$setting" '%s' "$command_value" && [ "${!setting}" = "$command_value" ]) 2>/dev/null; then
+            error "$setting from the command cannot replace the value in .deploy.env. Is it readonly there? Nothing was deployed."
+            exit 1
+        fi
+        printf -v "$setting" '%s' "$command_value"
+    done
 fi
 
 # There is no default target: a guessed one could deploy to the wrong machine.
@@ -297,6 +340,13 @@ main() {
     echo "  Path: $REMOTE_PATH"
     echo "========================================="
     echo ""
+
+    # Names the setting only, never the value in the file. The + form is needed
+    # because bash 3.2 calls an empty array unbound under set -u.
+    local differs
+    for differs in ${TARGET_DIFFERS[@]+"${TARGET_DIFFERS[@]}"}; do
+        warn "$differs: the value from the command is used, not the different one in .deploy.env."
+    done
 
     preflight
     deploy
