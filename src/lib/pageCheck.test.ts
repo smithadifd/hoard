@@ -31,7 +31,7 @@ afterEach(() => {
   rmSync(directory, { recursive: true, force: true });
 });
 
-type Reads = NonNullable<Parameters<typeof import('./pageCheck').runPageCheck>[2]>;
+type Reads = NonNullable<Parameters<typeof import('./pageCheck').runPageCheck>[3]>;
 
 async function check(reads: Reads, databaseUrl = file) {
   const { runPageCheck } = await import('./pageCheck');
