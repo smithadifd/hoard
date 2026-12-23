@@ -1,6 +1,6 @@
 ---
 title: Upgrading
-description: Schema migrations, dependency upgrades, and Synology redeploy for Hoard.
+description: Schema migrations, dependency upgrades, and redeploys for Hoard.
 ---
 
 Hoard upgrades come in three flavors: app code (new features, bug fixes), schema changes (new tables or columns in `src/lib/db/schema.ts`), and dependency bumps. Container startup applies committed migrations before serving requests. Dependency bumps should go through CI before deployment.
@@ -17,20 +17,44 @@ For a routine update — a new feature, a bug fix, anything that doesn't touch `
 ./scripts/deploy.sh
 ```
 
-Run this from your dev machine with the repo on `main` and no uncommitted changes. The script:
+First tell the script where to deploy. Create a `.deploy.env` file in the project root (it is gitignored), or set the same variables in the environment:
 
-1. Checks you're on `main` and local matches `origin/main` (warns if not, asks to confirm)
-2. SSHs into the NAS (`ssh synology`)
-3. Pulls the latest commits from GitHub (`git reset --hard origin/main`)
-4. Verifies `.env.production` exists at `/volume3/docker/hoard/.env.production`
-5. Creates a pre-deploy backup via the running container
-6. Runs `docker-compose -f docker-compose.prod.yml --env-file .env.production build`
-7. Restarts with `docker-compose -f docker-compose.prod.yml --env-file .env.production up -d`
-8. Polls `GET /api/health` until the container responds healthy
+```bash
+# Required: there is no default, and the script stops if either is missing
+DEPLOY_REMOTE=your-server              # SSH host or alias
+DEPLOY_REMOTE_PATH=/path/to/hoard      # project directory on that host
+```
 
-The Synology NAS runs Docker Compose v1 — the script already uses the hyphenated `docker-compose` CLI. Don't change it to `docker compose`.
+`.deploy.env` can also set `DEPLOY_COMPOSE_FILE`, `DEPLOY_APP_PORT`, `DEPLOY_REPO_URL` and `DEPLOY_DOCKER_PATH`. The last one is a shell line run on the host first, so that `docker` and `docker-compose` are found; by default it adds `/usr/local/bin` to the `PATH`. **On a Synology** the default is enough when `docker` and `docker-compose` are in `/usr/local/bin`. It used to add `/usr/syno/bin` as well. The script itself runs nothing from there, so if you never set this variable, you only need to set it when one of the two commands is not found:
 
-If you need to override the remote, path, or compose file, create a `.deploy.env` file in the project root. The script sources it if present.
+```bash
+DEPLOY_DOCKER_PATH='export PATH=/usr/local/bin:/usr/syno/bin:$PATH'
+```
+
+Run the script from your dev machine with the repo on `main` and no uncommitted changes. It:
+
+1. Prints the target host and path
+2. Checks you're on `main` and local matches `origin/main` (warns if not, asks to confirm)
+3. SSHs into the deploy host
+4. Pulls the latest commits from GitHub (`git reset --hard origin/main`)
+5. Verifies `.env.production` exists in the project directory on that host
+6. Creates a pre-deploy backup via the running container
+7. Runs `docker-compose -f docker-compose.prod.yml --env-file .env.production build`
+8. Restarts with `docker-compose -f docker-compose.prod.yml --env-file .env.production up -d`
+9. Polls the app until it answers, and reports what `GET /api/health` says
+10. Runs the [page check](#the-page-check) inside the new container
+
+The script uses the hyphenated `docker-compose` command, so the deploy host needs it on the `PATH`.
+
+### The page check
+
+The health check has no login, so all it sees is the redirect to the login page: a version whose front page hangs can still pass it. The page check closes that gap. It runs the database queries that fill the front page and the library once, on your real data, through a read-only connection and in a process of its own beside the app. It leaves out the lookup of your login session, which needs a logged-in browser. It prints how long each query took, and nothing from your library or account.
+
+All queries together get 5 seconds; a query that is still running then is stopped. Starting the check has a limit of its own of the same length, so the whole check can take up to twice the limit, plus up to 2 seconds if the stopped process is slow to exit. To change the limit, set `DEPLOY_PAGE_CHECK_LIMIT_MS` in `.deploy.env`, in milliseconds, from 1 to 60000.
+
+If a query fails or the limit is passed, the deploy ends with an error. When one query failed or was stopped, the output names it. When every query finished but together they took too long, it gives the total, with the time of each query above it. When the check ran out of time while starting, it names no query. **Nothing is rolled back: the new version is still running.** Look at the container logs, then fix the problem or follow [Rollback](#rollback). Before the first account exists there is nothing to read, so the check says it was skipped and the deploy goes on.
+
+The page check does not render pages, load them in a browser or log in, and it covers only those two pages with their default filters. It does not time what a page requests from the app's own API, or work done outside the pages, such as the login check before each request and the scheduled tasks. Open the front page yourself once after every deploy.
 
 ### Older games keep their estimates
 
@@ -75,13 +99,13 @@ For minor and patch bumps that CI accepts, this is quick. For major version upgr
 
 ## Docker image updates
 
-Hoard doesn't use a pre-built registry image. The deploy script builds the image from source directly on the NAS using the `docker/Dockerfile` in the repo. There's nothing to `docker pull`. Getting the latest image means pulling the latest code and rebuilding, which is what `./scripts/deploy.sh` does.
+Hoard doesn't use a pre-built registry image. The deploy script builds the image from source directly on the deploy host using the `docker/Dockerfile` in the repo. There's nothing to `docker pull`. Getting the latest image means pulling the latest code and rebuilding, which is what `./scripts/deploy.sh` does.
 
 If you ever switch to a registry-based workflow, this section is where that process would live.
 
 ## Rollback
 
-**Code rollback**: Revert the offending commit on `main`, push, run `./scripts/deploy.sh`. The deploy script always builds from `origin/main`, so whatever is on `main` is what lands on the NAS.
+**Code rollback**: Revert the offending commit on `main`, push, run `./scripts/deploy.sh`. The deploy script always builds from `origin/main`, so whatever is on `main` is what lands on the deploy host.
 
 ```bash
 git revert <commit-hash>
@@ -93,9 +117,10 @@ git push origin main
 
 ## Post-upgrade checks
 
-Once the deploy script reports success and the health check passes, confirm the app is healthy:
+Once the deploy script reports success, confirm the app is healthy:
 
-- **Health endpoint** — `GET /api/health` returns `{ "status": "healthy" }` when the database is reachable, the scheduler has registered tasks, and no sync rows are stuck. The deploy script checks this automatically; you can also hit it directly: `http://your-nas:3001/api/health`.
+- **Front page** — Log in and open it once. No automatic check does this.
+- **Health endpoint** — `GET /api/health` returns `{ "status": "healthy" }` when the database is reachable, the scheduler has registered tasks, and no sync rows are stuck. The deploy script checks this automatically; you can also hit it directly: `http://your-server:3001/api/health`.
 - **Steam sync** — Go to Settings → Sync and trigger a manual library sync. If it completes without error, the database, Steam API key, and scheduler are all working.
 - **Cron tasks** — The sync log on the Settings page shows the last run time for each task. Confirm the timestamps are recent and no tasks show a failed status.
 - **Discord webhook** — If you use deal or ops alerts, go to Settings and use the "Test webhook" button to confirm the webhook URL is still valid and the container can reach Discord.

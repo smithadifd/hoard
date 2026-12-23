@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { SteamClient } from './client';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { SteamClient, getAndResetSteamApiCalls } from './client';
 
 vi.mock('../config', () => ({
   getEffectiveConfig: () => ({
@@ -166,52 +166,212 @@ describe('SteamClient', () => {
     });
   });
 
-  describe('getAppDetails retry', () => {
-    const rainbowSix = {
-      '2379390': {
-        success: true,
-        data: { name: 'Tom Clancy\u2019s Rainbow Six\u00AE Extraction', type: 'game' },
-      },
-    };
-    const flake = { '2379390': { success: false } };
+  describe('app details over time', () => {
+    const APP_ID = 2379390;
+    type Answer = (signal: AbortSignal) => Response | Promise<Response>;
 
-    it('retries a transient success=false and returns the game', async () => {
-      const fetchSpy = vi.spyOn(global, 'fetch')
-        .mockResolvedValueOnce(new Response(JSON.stringify(flake), { status: 200 }))
-        .mockResolvedValueOnce(new Response(JSON.stringify(rainbowSix), { status: 200 }));
+    const status = (code: number): Answer => () => new Response(null, { status: code });
+    const body = (text: string): Answer => () => new Response(text, { status: 200 });
+    const game = body(JSON.stringify({ [APP_ID]: { success: true, data: { name: 'Extraction', type: 'game' } } }));
+    const flake = body(JSON.stringify({ [APP_ID]: { success: false } }));
+    const noData = body(JSON.stringify({ [APP_ID]: { success: true } }));
+    const networkError: Answer = () => Promise.reject(new Error('Network error'));
+    const after = (ms: number, answer: Answer): Answer => (signal) =>
+      new Promise((resolve) => setTimeout(() => resolve(answer(signal)), ms));
 
-      const result = await client.getAppDetails(2379390, { retries: 2, retryDelayMs: 1 });
-      expect(result?.name).toBe('Tom Clancy\u2019s Rainbow Six\u00AE Extraction');
-      expect(fetchSpy).toHaveBeenCalledTimes(2);
+    // Like the real fetch, these stay open until their signal is aborted.
+    const hangs: Answer = (signal) =>
+      new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(new Error('aborted')));
+      });
+    const bodyHangs: Answer = (signal) =>
+      new Response(
+        new ReadableStream({
+          start(stream) {
+            signal.addEventListener('abort', () => stream.error(new Error('aborted')));
+          },
+        }),
+        { status: 200 },
+      );
+
+    /** Answers each request in turn; the last answer repeats. */
+    function steamAnswers(...answers: Answer[]) {
+      let call = 0;
+      return vi.spyOn(global, 'fetch').mockImplementation(async (_url, init) => {
+        const answer = answers[Math.min(call++, answers.length - 1)];
+        return answer(init!.signal!);
+      });
+    }
+
+    /** Starts a call and records its result, so a test can see when it ends. */
+    function track<T>(promise: Promise<T>): { result?: T } {
+      const tracked: { result?: T } = {};
+      void promise.then((result) => {
+        tracked.result = result;
+      });
+      return tracked;
+    }
+
+    const advance = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     });
 
-    it('retries HTTP 429 and 5xx but not other HTTP errors', async () => {
-      const fetchSpy = vi.spyOn(global, 'fetch')
-        .mockResolvedValueOnce(new Response(null, { status: 429 }))
-        .mockResolvedValueOnce(new Response(null, { status: 503 }))
-        .mockResolvedValueOnce(new Response(JSON.stringify(rainbowSix), { status: 200 }));
-      expect((await client.getAppDetails(2379390, { retries: 2, retryDelayMs: 1 }))?.name).toContain('Extraction');
-      expect(fetchSpy).toHaveBeenCalledTimes(3);
-
-      fetchSpy.mockReset().mockResolvedValue(new Response(null, { status: 404 }));
-      expect(await client.getAppDetails(2379390, { retries: 2, retryDelayMs: 1 })).toBeNull();
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    afterEach(() => {
+      vi.useRealTimers();
     });
 
-    it('gives up after the bounded number of retries', async () => {
-      const fetchSpy = vi.spyOn(global, 'fetch')
-        .mockImplementation(async () => new Response(JSON.stringify(flake), { status: 200 }));
+    describe('lookupAppDetails', () => {
+      it('asks again after 750 ms and 1500 ms, and returns the game', async () => {
+        const fetchSpy = steamAnswers(flake, flake, game);
+        const lookup = track(client.lookupAppDetails(APP_ID));
 
-      expect(await client.getAppDetails(2379390, { retries: 2, retryDelayMs: 1 })).toBeNull();
-      expect(fetchSpy).toHaveBeenCalledTimes(3);
+        await advance(749);
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        await advance(1);
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+        await advance(1499);
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+        await advance(1);
+        expect(fetchSpy).toHaveBeenCalledTimes(3);
+        expect(lookup.result).toEqual({ status: 'found', data: { name: 'Extraction', type: 'game' } });
+      });
+
+      it('reports success=false on every try as not returned, after three tries', async () => {
+        const fetchSpy = steamAnswers(flake);
+        const lookup = track(client.lookupAppDetails(APP_ID));
+
+        await advance(60_000);
+        expect(lookup.result).toEqual({ status: 'not-returned' });
+        expect(fetchSpy).toHaveBeenCalledTimes(3);
+      });
+
+      it.each([
+        ['HTTP 429', status(429)],
+        ['HTTP 403', status(403)],
+        ['HTTP 500', status(500)],
+        ['HTTP 503', status(503)],
+        ['an HTML page', body('<html>Rate limited</html>')],
+        ['a network error', networkError],
+      ])('reports %s on every try as no answer, after three tries', async (_name, answer) => {
+        const fetchSpy = steamAnswers(answer);
+        const lookup = track(client.lookupAppDetails(APP_ID));
+
+        await advance(60_000);
+        expect(lookup.result).toEqual({ status: 'no-answer' });
+        expect(fetchSpy).toHaveBeenCalledTimes(3);
+      });
+
+      it.each([
+        ['HTTP 400', status(400)],
+        ['HTTP 404', status(404)],
+        ['a success without data', noData],
+      ])('takes %s as a clear no and does not ask again', async (_name, answer) => {
+        const fetchSpy = steamAnswers(answer);
+        const lookup = track(client.lookupAppDetails(APP_ID));
+
+        await advance(60_000);
+        expect(lookup.result).toEqual({ status: 'not-found' });
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+      });
+
+      it.each([
+        ['success=false', [status(503), status(503), flake], 'not-returned'],
+        ['a throttle', [flake, flake, status(429)], 'no-answer'],
+        ['a clear no', [flake, status(404)], 'not-found'],
+      ])('lets the last try decide when it is %s', async (_name, answers, expected) => {
+        steamAnswers(...answers);
+        const lookup = track(client.lookupAppDetails(APP_ID));
+
+        await advance(60_000);
+        expect(lookup.result).toEqual({ status: expected });
+      });
+
+      it.each([
+        ['request', hangs],
+        ['response body', bodyHangs],
+      ])('ends a hanging %s at 10 seconds and does not ask again', async (_name, answer) => {
+        const fetchSpy = steamAnswers(answer);
+        const lookup = track(client.lookupAppDetails(APP_ID));
+
+        await advance(9_999);
+        expect(lookup.result).toBeUndefined();
+        await advance(1);
+        expect(lookup.result).toEqual({ status: 'no-answer' });
+        await advance(60_000);
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+      });
+
+      it('counts a slow first answer against the same 10 seconds', async () => {
+        const fetchSpy = steamAnswers(after(6_000, flake), hangs);
+        const lookup = track(client.lookupAppDetails(APP_ID));
+
+        await advance(9_999);
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+        expect(lookup.result).toBeUndefined();
+        await advance(1);
+        expect(lookup.result).toEqual({ status: 'no-answer' });
+      });
+
+      it('ends at once when the next pause would pass the limit', async () => {
+        const fetchSpy = steamAnswers(after(9_500, flake), game);
+        const lookup = track(client.lookupAppDetails(APP_ID));
+
+        await advance(9_500);
+        expect(lookup.result).toEqual({ status: 'not-returned' });
+        await advance(60_000);
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+      });
+
+      it('leaves no timer behind once it has an answer', async () => {
+        steamAnswers(game);
+        const lookup = track(client.lookupAppDetails(APP_ID));
+
+        await advance(0);
+        expect(lookup.result?.status).toBe('found');
+        expect(vi.getTimerCount()).toBe(0);
+      });
+
+      it('counts every try as a Steam API call', async () => {
+        steamAnswers(flake);
+        getAndResetSteamApiCalls();
+        track(client.lookupAppDetails(APP_ID));
+
+        await advance(60_000);
+        expect(getAndResetSteamApiCalls()).toBe(3);
+      });
     });
 
-    it('makes a single attempt by default', async () => {
-      const fetchSpy = vi.spyOn(global, 'fetch')
-        .mockImplementation(async () => new Response(JSON.stringify(flake), { status: 200 }));
+    describe('getAppDetails', () => {
+      it.each([
+        ['HTTP 429', status(429), 'HTTP 429'],
+        ['HTTP 403', status(403), 'HTTP 403'],
+        ['HTTP 404', status(404), 'HTTP 404'],
+        ['success=false', flake, 'success=false'],
+        ['an HTML page', body('<html>Busy</html>'), 'JSON parse failed, response starts with: <html>Busy</html>'],
+        ['a network error', networkError, 'fetch error: Network error'],
+      ])('returns null after one attempt and logs one line on %s', async (_name, answer, line) => {
+        const fetchSpy = steamAnswers(answer);
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+        const details = track(client.getAppDetails(APP_ID));
 
-      expect(await client.getAppDetails(2379390)).toBeNull();
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
+        await advance(60_000);
+        expect(details.result).toBeNull();
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        expect(logSpy.mock.calls).toEqual([[`[Steam] getAppDetails(${APP_ID}): ${line}`]]);
+      });
+
+      it('still gives a request 30 seconds', async () => {
+        const fetchSpy = steamAnswers(hangs);
+        const details = track(client.getAppDetails(APP_ID));
+
+        await advance(29_999);
+        expect(details.result).toBeUndefined();
+        await advance(1);
+        expect(details.result).toBeNull();
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+      });
     });
   });
 

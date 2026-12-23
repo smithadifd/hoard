@@ -1,15 +1,13 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { Wallet, DollarSign, Sparkles, ChevronRight, Scale } from 'lucide-react';
-import { getEnrichedGames, getValueReceivedOverview, getPendingPricePaidSuggestionsIfEnabled } from '@/lib/db/queries';
 import type { ValueReceivedOverview } from '@/lib/db/queries';
 import { getSession } from '@/lib/auth-helpers';
 import { InfiniteGameGrid } from '@/components/games/InfiniteGameGrid';
 import { GameListFilters } from '@/components/filters/GameListFilters';
 import ValueReceivedChart from '@/components/dashboard/ValueReceivedChart';
 import { ValueSummaryCard } from '@/components/dashboard/ValueSummaryCard';
-import { parseGameFiltersFromParams } from '@/lib/utils/filters';
-import type { GameFilters } from '@/types';
+import { LIBRARY_PAGE_SIZE, LIBRARY_READS, libraryFilters } from '@/lib/pageReads/library';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,34 +21,22 @@ export default async function LibraryPage({ searchParams }: LibraryPageProps) {
 
   const params = await searchParams;
 
-  const filters: GameFilters = {
-    view: 'library',
-    // Lead with realized value — the library's answer to the wishlist's deal score.
-    // Any explicit ?sortBy in the URL (set by the filter controls) overrides this default.
-    sortBy: 'valueReceived',
-    sortOrder: 'desc',
-    ...parseGameFiltersFromParams(params),
-  };
+  const filters = libraryFilters(params);
 
-  const pageSize = 24;
-  const { games, total } = getEnrichedGames(filters, 1, pageSize, session.user.id);
+  // Every read of this page lives in LIBRARY_READS, which the check after a
+  // deploy also runs.
+  const { games, total } = LIBRARY_READS.games(session.user.id, filters);
 
-  // Filter-aware: pass the Library's own filters so these cards describe the
-  // filtered set on screen, not the whole owned library (the Dashboard's cards
-  // call getValueReceivedOverview with no filters and stay library-wide).
   let valueOverview: ValueReceivedOverview | null = null;
   try {
-    valueOverview = getValueReceivedOverview(session.user.id, filters);
+    valueOverview = LIBRARY_READS.valueOverview(session.user.id, filters);
   } catch {
     // DB not ready yet — fall back to the grid without the value rollup.
   }
 
-  // Gated on the price_paid_suggestions_enabled setting: when the feature is
-  // turned off, this returns 0 even if suggestion rows still exist in the DB, so
-  // the banner (and the page it links to) stay hidden.
   let pendingSuggestionCount = 0;
   try {
-    pendingSuggestionCount = getPendingPricePaidSuggestionsIfEnabled(session.user.id).length;
+    pendingSuggestionCount = LIBRARY_READS.pendingPrices(session.user.id).length;
   } catch {
     // DB not ready yet — banner just won't show.
   }
@@ -110,7 +96,7 @@ export default async function LibraryPage({ searchParams }: LibraryPageProps) {
         initialGames={games}
         initialTotal={total}
         filters={filters}
-        pageSize={pageSize}
+        pageSize={LIBRARY_PAGE_SIZE}
         from="library"
         emptyMessage="No games found. Sync your Steam library from Settings to get started."
       />

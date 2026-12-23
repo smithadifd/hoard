@@ -1,5 +1,5 @@
 # Production Docker Compose for Hoard
-# Designed for deployment on Synology NAS
+# Runs on the deploy host; scripts/deploy.sh builds and starts it there
 #
 # Usage:
 #   docker-compose -f docker-compose.prod.yml --env-file .env.production up -d

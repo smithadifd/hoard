@@ -12,7 +12,7 @@ vi.mock('@/lib/db/index', async () => ({
 vi.mock('@/lib/auth-helpers', () => ({ requireUserIdFromRequest: async () => 'default' }));
 vi.mock('@/lib/onboarding/milestones', () => ({ milestones: {} }));
 const { steam } = vi.hoisted(() => ({
-  steam: { getAppDetails: vi.fn(), getReviewSummary: vi.fn(), readReviewPlaytimes: vi.fn() },
+  steam: { lookupAppDetails: vi.fn(), getAppDetails: vi.fn(), getReviewSummary: vi.fn(), readReviewPlaytimes: vi.fn() },
 }));
 vi.mock('@/lib/steam/client', () => ({ getSteamClient: () => steam }));
 
@@ -36,6 +36,7 @@ function seed() {
 beforeEach(() => {
   db = createTestDb();
   vi.clearAllMocks();
+  steam.lookupAppDetails.mockResolvedValue({ status: 'not-found' });
   steam.getAppDetails.mockResolvedValue(null);
   steam.getReviewSummary.mockResolvedValue(null);
   steam.readReviewPlaytimes.mockResolvedValue({ status: 'complete', playtimes: Array.from({ length: 40 }, () => 300) });
@@ -68,7 +69,10 @@ describe('cached and manual story time persistence', () => {
   });
 
   it('keeps a new lookup unknown after Steam refresh instead of inventing story hours', async () => {
-    steam.getAppDetails.mockResolvedValue({ name: 'New game', release_date: { coming_soon: false, date: 'Jan 1, 2020' } });
+    const data = { name: 'New game', release_date: { coming_soon: false, date: 'Jan 1, 2020' } };
+    // The lookup and the refresh read Steam through different methods.
+    steam.lookupAppDetails.mockResolvedValue({ status: 'found', data });
+    steam.getAppDetails.mockResolvedValue(data);
     const body = await (await lookup(request({ steamAppId: 2 }))).json();
     const id = body.data.id;
     await refresh(request({}), params(id));

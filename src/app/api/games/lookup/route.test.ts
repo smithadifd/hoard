@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { POST } from './route';
 
 // Mock auth helper
@@ -31,13 +31,16 @@ vi.mock('@/lib/db/index', () => ({
 }));
 
 // Mock Steam client
-const mockGetAppDetails = vi.fn();
-vi.mock('@/lib/steam/client', () => ({
+const mockLookupAppDetails = vi.fn();
+vi.mock('@/lib/config', () => ({ getEffectiveConfig: vi.fn() }));
+vi.mock('@/lib/steam/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/steam/client')>()),
   getSteamClient: vi.fn(() => ({
-    getAppDetails: mockGetAppDetails,
+    lookupAppDetails: mockLookupAppDetails,
   })),
 }));
 
+import { SteamClient } from '@/lib/steam/client';
 import { requireUserIdFromRequest } from '@/lib/auth-helpers';
 const mockRequireAuth = vi.mocked(requireUserIdFromRequest);
 
@@ -80,31 +83,24 @@ describe('POST /api/games/lookup', () => {
     expect(res.status).toBe(200);
     expect(body.data.id).toBe(42);
     // Should NOT call Steam API
-    expect(mockGetAppDetails).not.toHaveBeenCalled();
+    expect(mockLookupAppDetails).not.toHaveBeenCalled();
     // Should update lastViewedAt
     expect(mockUpdate).toHaveBeenCalled();
   });
 
-  it('returns 404 when Steam returns null for unknown appId', async () => {
-    mockGet.mockReturnValue(null); // not in DB
-    mockGetAppDetails.mockResolvedValue(null);
-
-    const res = await POST(makeRequest({ steamAppId: 99999 }));
-    expect(res.status).toBe(404);
-    const body = await res.json();
-    expect(body.error).toContain('not found');
-  });
-
   it('inserts new game with source=lookup when appId not in DB', async () => {
     mockGet.mockReturnValue(null); // not in DB
-    mockGetAppDetails.mockResolvedValue({
-      name: 'Test Game',
-      header_image: 'https://example.com/header.jpg',
-      capsule_image: 'https://example.com/capsule.jpg',
-      short_description: 'A test game',
-      release_date: { date: '1 Jan, 2020', coming_soon: false },
-      developers: ['Test Dev'],
-      publishers: ['Test Pub'],
+    mockLookupAppDetails.mockResolvedValue({
+      status: 'found',
+      data: {
+        name: 'Test Game',
+        header_image: 'https://example.com/header.jpg',
+        capsule_image: 'https://example.com/capsule.jpg',
+        short_description: 'A test game',
+        release_date: { date: '1 Jan, 2020', coming_soon: false },
+        developers: ['Test Dev'],
+        publishers: ['Test Pub'],
+      },
     });
     mockReturningGet.mockReturnValue({ id: 123 });
 
@@ -125,16 +121,77 @@ describe('POST /api/games/lookup', () => {
     );
   });
 
-  it('asks Steam with retries so a transient success=false does not 404', async () => {
-    mockGet.mockReturnValue(null);
-    mockGetAppDetails.mockResolvedValue({ name: 'NieR:Automata\u2122' });
-    mockReturningGet.mockReturnValue({ id: 7 });
+  describe('with the real Steam client', () => {
+    const APP_ID = 524220;
+    const NO_ANSWER = 'Steam is not answering right now. Try again in a minute.';
+    const NOT_RETURNED =
+      'Steam did not return this game. It may be busy, or the game may no longer be in its store. Try again in a minute.';
+    const NOT_FOUND = 'Game not found on Steam';
 
-    const res = await POST(makeRequest({ steamAppId: 524220 }));
+    const status = (code: number) => async () => new Response(null, { status: code });
+    const steamBody = (text: string) => async () => new Response(text, { status: 200 });
+    const flake = steamBody(JSON.stringify({ [APP_ID]: { success: false } }));
+    const fetchMock = vi.fn<typeof fetch>();
 
-    expect(res.status).toBe(200);
-    expect(mockGetAppDetails).toHaveBeenCalledWith(524220, expect.objectContaining({ retries: expect.any(Number) }));
-    const opts = mockGetAppDetails.mock.calls.at(-1)![1] as { retries: number };
-    expect(opts.retries).toBeGreaterThanOrEqual(1);
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      fetchMock.mockReset();
+      vi.stubGlobal('fetch', fetchMock);
+      mockGet.mockReturnValue(null); // not in DB
+      mockLookupAppDetails.mockImplementation((appId: number) => new SteamClient().lookupAppDetails(appId));
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+
+    async function lookUp(): Promise<{ status: number; body: unknown }> {
+      const pending = POST(makeRequest({ steamAppId: APP_ID }));
+      // The lookup's clock starts only once the request body has been read.
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+      await vi.advanceTimersByTimeAsync(10_000);
+      const res = await pending;
+      return { status: res.status, body: await res.json() };
+    }
+
+    it.each<[string, typeof fetch, number, string]>([
+      ['HTTP 429', status(429), 503, NO_ANSWER],
+      ['HTTP 403', status(403), 503, NO_ANSWER],
+      ['HTTP 502', status(502), 503, NO_ANSWER],
+      ['a page that is not JSON', steamBody('<html>Busy</html>'), 503, NO_ANSWER],
+      ['a network error', async () => { throw new Error('Network error'); }, 503, NO_ANSWER],
+      [
+        'a time-out',
+        (_url, init) =>
+          new Promise((_, reject) => {
+            init!.signal!.addEventListener('abort', () => reject(new Error('aborted')));
+          }),
+        503,
+        NO_ANSWER,
+      ],
+      ['success=false', flake, 503, NOT_RETURNED],
+      ['HTTP 404', status(404), 404, NOT_FOUND],
+      ['a success without data', steamBody(JSON.stringify({ [APP_ID]: { success: true } })), 404, NOT_FOUND],
+    ])('answers %s with its own status and message, and stores nothing', async (_name, answer, code, message) => {
+      fetchMock.mockImplementation(answer);
+
+      expect(await lookUp()).toEqual({ status: code, body: { error: message } });
+      expect(mockInsert).not.toHaveBeenCalled();
+      expect(mockUpdate).not.toHaveBeenCalled();
+    });
+
+    it('stores the game when Steam returns it after two success=false answers', async () => {
+      fetchMock
+        .mockImplementationOnce(flake)
+        .mockImplementationOnce(flake)
+        .mockImplementationOnce(
+          steamBody(JSON.stringify({ [APP_ID]: { success: true, data: { name: 'NieR:Automata\u2122' } } })),
+        );
+      mockReturningGet.mockReturnValue({ id: 7 });
+
+      expect(await lookUp()).toEqual({ status: 200, body: { data: { id: 7 } } });
+      expect(mockInsertValues).toHaveBeenCalledWith(expect.objectContaining({ title: 'NieR:Automata\u2122' }));
+    });
   });
 });
