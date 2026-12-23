@@ -62,9 +62,9 @@ The `snapshot-prune` and `health-summary` tasks have hardcoded schedules and no 
 `syncPrices` (`price-check`) calls two tasks inline after it finishes:
 
 1. `checkPriceAlerts` from `src/lib/sync/alerts.ts` — evaluates active watchlist entries and auto-ATL candidates against the fresh snapshots, then sends Discord notifications
-2. `checkReleaseStatus` from `src/lib/sync/releases.ts` — checks unreleased wishlist games against the Steam Store API to detect newly released titles
+2. `checkReleaseStatus` from `src/lib/sync/releases.ts` — checks unreleased wishlist and watchlist games (and owned games marked unreleased) against the Steam Store API to detect newly released titles
 
-These two run inside the price-check's own execution, not as separate scheduled tasks. If either fails, the error is logged but does not fail the price-check itself.
+These two run inside the price-check's own execution, not as separate scheduled tasks. If either fails, the error is logged but does not fail the price-check itself. The release check also runs when there was nothing to price, because a game held as unreleased is not priced until this check marks it released. The alert check does not run then, since no new price was stored.
 
 ```mermaid
 sequenceDiagram

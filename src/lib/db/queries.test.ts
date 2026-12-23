@@ -2793,8 +2793,8 @@ describe('release queries', () => {
 
       // Wishlisted only, isReleased = NULL — pre-existing behavior, must
       // still work: unlike the owned leg, the wishlisted leg has no
-      // isReleased gate because wishlist.ts is the only writer of isReleased
-      // for newly-tracked games, so NULL there means "not yet synced," not
+      // isReleased = false gate. The wishlist sync sets isReleased when it
+      // imports a game, so NULL there means "not yet synced," not
       // "steady-state noise."
       const wishlistedUnknown = seedGame(testDb, { steamAppId: 250, title: 'Wishlisted Unknown' });
       seedUserGame(testDb, wishlistedUnknown, { isOwned: false, isWishlisted: true });

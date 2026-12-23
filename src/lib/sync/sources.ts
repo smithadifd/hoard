@@ -109,7 +109,7 @@ export const SYNC_SOURCES: SyncSourceDef[] = [
   {
     key: 'release_check',
     label: 'Release Status',
-    description: 'Detects newly-released wishlist games and fires Discord notifications',
+    description: 'Detects newly released wishlist and watchlist games and fires Discord notifications',
     service: 'steam',
     taskName: null,
     supportsManualRun: false,
