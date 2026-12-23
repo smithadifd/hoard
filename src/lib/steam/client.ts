@@ -87,11 +87,18 @@ const LOOKUP_PAUSE_MS = 750;
 const LOOKUP_LIMIT_MS = 10_000;
 
 export class SteamClient {
+  /**
+   * One request with one time limit over the headers and the body. A successful
+   * body is read here, before the timer is cleared, and handed on from memory.
+   * An error body is not read: callers only use its status.
+   */
   private async fetchWithTimeout(url: string, timeoutMs = 30_000): Promise<Response> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      return await this.fetchWithSignal(url, controller.signal);
+      const response = await this.fetchWithSignal(url, controller.signal);
+      if (!response.ok) return response;
+      return new Response(await response.arrayBuffer(), response);
     } finally {
       clearTimeout(timer);
     }
@@ -232,8 +239,8 @@ export class SteamClient {
   }
 
   /**
-   * One appdetails request. With `signal`, the caller owns the time limit and it
-   * covers reading the body too; without it, the usual request timeout applies.
+   * One appdetails request. With `signal`, the caller owns the time limit;
+   * without it, the usual request timeout applies. Both cover reading the body.
    */
   private async readAppDetails(appId: number, signal?: AbortSignal): Promise<AppDetailsResult> {
     const url = `${STEAM_STORE_API}/appdetails?appids=${appId}&l=english`;
