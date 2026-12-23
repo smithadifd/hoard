@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { and, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import * as schema from './schema';
 import { priceSnapshots } from './schema';
@@ -62,14 +62,19 @@ function dealsCountPerPriceRow(): number | undefined {
     .get()?.count;
 }
 
-/** The nested-MAX form getRecentAtlEvents used before; kept only as the reference answer. */
+/**
+ * The nested-MAX form getRecentAtlEvents used before; kept only as the reference answer.
+ * SQL finds every low of a game's newest day; the store, order and limit are chosen here
+ * in plain code, so a fault in the function's ORDER BY is not repeated in the reference.
+ */
 function recentAtlEventsPerPriceRow(daysBack = 14, limit = 10) {
   const rows = testDb.all(sql`
-    SELECT g.id AS gameId, g.title AS title, ps.price_current AS price, ps.discount_percent AS discount, ps.snapshot_date AS date
+    SELECT g.id AS gameId, g.title AS title, ps.id AS id, ps.price_current AS price, ps.discount_percent AS discount, ps.snapshot_date AS date
     FROM price_snapshots ps
     JOIN games g ON g.id = ps.game_id
     JOIN user_games ug ON ug.game_id = g.id AND ug.user_id = 'default'
     WHERE ps.is_historical_low = 1
+      AND (ps.currency IS NULL OR ps.currency = 'USD')
       AND ps.snapshot_date >= date('now', '-' || ${daysBack} || ' days')
       AND (ug.is_owned = 1 OR (ug.is_wishlisted = 1 AND ug.wishlist_removed_at IS NULL))
       AND ${noEarlierRowAtOrUnderSql(sql`ps.game_id`, sql`ps.snapshot_date`, sql`ps.price_current`)}
@@ -77,14 +82,21 @@ function recentAtlEventsPerPriceRow(daysBack = 14, limit = 10) {
         SELECT MAX(ps_latest.snapshot_date) FROM price_snapshots ps_latest
         WHERE ps_latest.game_id = ps.game_id
           AND ps_latest.is_historical_low = 1
+          AND (ps_latest.currency IS NULL OR ps_latest.currency = 'USD')
           AND ps_latest.snapshot_date >= date('now', '-' || ${daysBack} || ' days')
           AND ${noEarlierRowAtOrUnderSql(sql`ps_latest.game_id`, sql`ps_latest.snapshot_date`, sql`ps_latest.price_current`)}
       )
-    GROUP BY g.id
-    ORDER BY ps.snapshot_date DESC
-    LIMIT ${limit}
-  `) as Array<{ gameId: number; title: string; price: number; discount: number; date: string }>;
-  return rows.map(({ gameId, title, price, discount, date }) => ({
+  `) as Array<{ gameId: number; title: string; id: number; price: number; discount: number; date: string }>;
+
+  const cheapest = new Map<number, (typeof rows)[number]>();
+  for (const row of rows) {
+    const best = cheapest.get(row.gameId);
+    if (!best || row.price < best.price || (row.price === best.price && row.id < best.id)) {
+      cheapest.set(row.gameId, row);
+    }
+  }
+  const newestFirst = [...cheapest.values()].sort((a, b) => b.date.localeCompare(a.date) || b.gameId - a.gameId);
+  return newestFirst.slice(0, limit).map(({ gameId, title, price, discount, date }) => ({
     type: 'new_atl',
     gameId,
     title,
@@ -414,7 +426,7 @@ describe('getRecentAtlEvents returns the same events as the per-price-row form',
     const dearerFirst = game('Two stores on one day, dearer row first');
     low(dearerFirst, 2, 'steam', 12, 40);
     low(dearerFirst, 2, 'gog', 10, 50);
-    expectEvent(dearerFirst, 2, '$12.00 (-40%)');
+    expectEvent(dearerFirst, 2, '$10.00 (-50%)');
 
     const cheaperFirst = game('Two stores on one day, cheaper row first');
     low(cheaperFirst, 2, 'gog', 10, 50);
@@ -426,6 +438,12 @@ describe('getRecentAtlEvents returns the same events as the per-price-row form',
     low(equalPrices, 2, 'gog', 10, 52);
     low(equalPrices, 2, 'steam', 10, 53);
     expectEvent(equalPrices, 2, '$10.00 (-51%)');
+
+    // Only a giveaway can be an older, cheaper low: any other cheaper row stops the newer one being a new low.
+    const cheaperOlderDay = game('An older day is cheaper than the newest day');
+    low(cheaperOlderDay, 5, 'epic', 0, 100);
+    low(cheaperOlderDay, 2, 'steam', 10, 50);
+    expectEvent(cheaperOlderDay, 2, '$10.00 (-50%)');
 
     const oneStoreQualifies = game('Only the second store of the day is a new low');
     low(oneStoreQualifies, 30, 'steam', 10, 50);
@@ -457,12 +475,31 @@ describe('getRecentAtlEvents returns the same events as the per-price-row form',
     const foreignLow = game('The low itself is in another currency');
     low(foreignLow, 3, 'steam', 10, 50);
     low(foreignLow, 2, 'gog', 8, 60, { currency: 'EUR' });
-    expectEvent(foreignLow, 2, '$8.00 (-60%)');
+    expectEvent(foreignLow, 3, '$10.00 (-50%)');
+
+    const foreignSameDay = game('A cheaper low in another currency on the same day');
+    low(foreignSameDay, 2, 'gog', 8, 60, { currency: 'EUR' });
+    low(foreignSameDay, 2, 'steam', 10, 50);
+    expectEvent(foreignSameDay, 2, '$10.00 (-50%)');
+
+    low(game('Only a low in another currency'), 2, 'gog', 8, 60, { currency: 'EUR' });
+
+    const noCurrency = game('The low has no currency');
+    const noCurrencyRow = low(noCurrency, 2, 'steam', 10, 50);
+    // The seed helper turns a null currency into USD, so clear it afterwards.
+    testDb.update(priceSnapshots).set({ currency: null }).where(eq(priceSnapshots.id, noCurrencyRow)).run();
+    expectEvent(noCurrency, 2, '$10.00 (-50%)');
 
     const observations = game('NULL observation first, then a stamped one');
     low(observations, 2, 'steam', 10, 50, { observedAt: null });
     low(observations, 2, 'gog', 9, 55, { observedAt: `${ago(2)}T12:00:00.000Z` });
-    expectEvent(observations, 2, '$10.00 (-50%)');
+    expectEvent(observations, 2, '$9.00 (-55%)');
+
+    // The observation time plays no part here, unlike in the latest-price order.
+    const cheaperUnstamped = game('Cheaper row without an observation time');
+    low(cheaperUnstamped, 2, 'steam', 10, 50, { observedAt: `${ago(2)}T12:00:00.000Z` });
+    low(cheaperUnstamped, 2, 'gog', 9, 55, { observedAt: null });
+    expectEvent(cheaperUnstamped, 2, '$9.00 (-55%)');
 
     const wishlisted = game('Wishlisted', { isWishlisted: true });
     low(wishlisted, 2, 'steam', 10, 50);
@@ -485,7 +522,7 @@ describe('getRecentAtlEvents returns the same events as the per-price-row form',
     return expected;
   }
 
-  it('one event per game, from the first stored row of its newest qualifying day', () => {
+  it('one event per game, from the cheapest store of its newest qualifying day', () => {
     const expected = seedCases();
     const events = getRecentAtlEvents('default', 14, 100);
     expect(events).toEqual(recentAtlEventsPerPriceRow(14, 100));
