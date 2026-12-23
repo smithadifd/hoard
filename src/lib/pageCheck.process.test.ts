@@ -6,7 +6,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -72,7 +72,8 @@ async function until(condition: () => boolean, ms: number): Promise<boolean> {
 const written = (path: string) => (existsSync(path) ? readFileSync(path, 'utf8') : '');
 
 /**
- * Starts `workerPath` under a parent of its own, which a test can kill. The
+ * Starts `workerPath` under a parent of its own, which a test can kill, and
+ * passes it that parent's id, as scripts/page-check.mjs does. The
  * report goes to a file, so losing the parent does not close a pipe the worker
  * writes to: only the worker's own check can end it.
  */
@@ -82,7 +83,7 @@ function startUnderParent(workerPath: string, env: Record<string, string> = {}) 
   writeFileSync(path, `
     const { spawn } = require('node:child_process');
     const report = require('node:fs').openSync(${JSON.stringify(report)}, 'w');
-    spawn(process.execPath, [${JSON.stringify(workerPath)}], { stdio: ['ignore', 'ignore', 'ignore', report] });
+    spawn(process.execPath, [${JSON.stringify(workerPath)}, String(process.pid)], { stdio: ['ignore', 'ignore', 'ignore', report] });
   `);
   const parent: ChildProcess = spawn(process.execPath, [path], { stdio: 'ignore', env: { ...process.env, ...env } });
   appendFileSync(startedFile, `${parent.pid}\n`);
@@ -103,9 +104,9 @@ async function run(workerPath: string, limitMs: number, env: Record<string, stri
 /**
  * Writes a query script that runs `body`, with report() writing to the report
  * pipe. spin() is a read that does not return while the parent lives. It also
- * ends by itself after 30 seconds, whatever else fails.
+ * ends by itself after `spinMs`, whatever else fails.
  */
-function madeUpWorker(body: string): string {
+function madeUpWorker(body: string, spinMs = 30_000): string {
   const path = join(directory, `worker-${cases++}.cjs`);
   writeFileSync(path, `
     const fs = require('node:fs');
@@ -113,7 +114,7 @@ function madeUpWorker(body: string): string {
     fs.appendFileSync(${JSON.stringify(startedFile)}, process.pid + '\\n');
     const report = (line) => fs.writeSync(3, line + '\\n');
     const spin = () => {
-      const end = Date.now() + 30000;
+      const end = Date.now() + ${spinMs};
       while (process.ppid === parent && Date.now() < end);
       process.exit(1);
     };
@@ -211,7 +212,7 @@ describe('a worker whose parent is gone', () => {
       const note = (line: string) => appendFileSync(${JSON.stringify(trace)}, line + '\\n');
       appendFileSync(${JSON.stringify(startedFile)}, process.pid + '\\n');
       process.on('exit', (code) => note('exit ' + code));
-      const passed = runPageCheck(${JSON.stringify(database)}, (line) => writeSync(3, line + '\\n'), [
+      const passed = runPageCheck(${JSON.stringify(database)}, (line) => writeSync(3, line + '\\n'), process.argv[2], [
         ['page.one', () => {
           note('one ' + process.pid);
           const end = Date.now() + 30000;
@@ -240,6 +241,90 @@ describe('a worker whose parent is gone', () => {
       parent.kill('SIGKILL');
     }
   }, 60_000);
+
+  it('a busy test worker ends by its own deadline while its parent lives', async () => {
+    const worker = spawn(process.execPath, [madeUpWorker('spin();', 500)], { stdio: 'ignore' });
+    try {
+      appendFileSync(startedFile, `${worker.pid}\n`);
+      expect(await until(() => worker.exitCode !== null, 10_000)).toBe(true);
+      expect(worker.exitCode).toBe(1);
+    } finally {
+      worker.kill('SIGKILL');
+    }
+  }, 40_000);
+
+  describe('the bundled query script', () => {
+    let worker: string;
+    let env: Record<string, string>;
+
+    beforeAll(async () => {
+      worker = join(directory, 'gone-worker.cjs');
+      await buildPageCheckWorker(worker);
+      const database = join(directory, 'gone.db');
+      const db = new Database(database);
+      db.exec("CREATE TABLE user (id TEXT PRIMARY KEY); INSERT INTO user VALUES ('user-1')");
+      db.close();
+      env = { DATABASE_URL: database, NODE_PATH: MODULES };
+    }, 60_000);
+
+    it('reads nothing when its parent is killed before it has loaded', async () => {
+      // Holds the process before the bundle is loaded, until `go` exists.
+      const trace = join(directory, 'early.trace');
+      const go = join(directory, 'early.go');
+      const held = join(directory, 'early-held.cjs');
+      writeFileSync(held, `
+        const fs = require('node:fs');
+        fs.appendFileSync(${JSON.stringify(startedFile)}, process.pid + '\\n');
+        const note = (line) => fs.appendFileSync(${JSON.stringify(trace)}, line + '\\n');
+        process.on('exit', (code) => note('exit ' + code));
+        note('held ' + process.pid);
+        const end = Date.now() + 30000;
+        while (!fs.existsSync(${JSON.stringify(go)}) && Date.now() < end);
+        require(${JSON.stringify(worker)});
+      `);
+
+      const { parent, report } = startUnderParent(held, env);
+      try {
+        expect(await until(() => written(trace).endsWith('\n'), 20_000)).toBe(true);
+        const pid = Number(written(trace).split(/\s/)[1]);
+        expect(isOurs(pid)).toBe(true);
+        parent.kill('SIGKILL');
+        expect(await until(() => parent.signalCode !== null, 5000)).toBe(true);
+        writeFileSync(go, '');
+        expect(await until(() => !isOurs(pid), 10_000)).toBe(true);
+        expect(written(trace)).toBe(`held ${pid}\nexit 1\n`);
+        expect(written(report)).toBe('');
+      } finally {
+        parent.kill('SIGKILL');
+      }
+    }, 60_000);
+
+    /** Runs the script as a child of this process, with `args`. */
+    const start = (args: string[]) => {
+      const { status, output } = spawnSync(process.execPath, [worker, ...args], {
+        stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
+        env: { ...process.env, ...env },
+        encoding: 'utf8',
+        timeout: 20_000,
+      });
+      return { status, report: output[3] };
+    };
+
+    it('reads when it is given the id of its parent', () => {
+      expect(start([String(process.pid)]).report).toContain('done account');
+    }, 40_000);
+
+    it.each<{ fault: string; args: string[] }>([
+      { fault: 'no id', args: [] },
+      { fault: 'an empty id', args: [''] },
+      { fault: 'a word', args: ['parent'] },
+      { fault: 'zero', args: ['0'] },
+      { fault: 'a negative number', args: [`-${process.pid}`] },
+      { fault: 'its parent id with more text', args: [`${process.pid}x`] },
+    ])('reads nothing and fails when given $fault', ({ args }) => {
+      expect(start(args)).toEqual({ status: 1, report: '' });
+    }, 40_000);
+  });
 
   it('the clean-up ends a worker that a failed test left, and nothing that is not ours', async () => {
     const pidFile = join(directory, 'left.pid');

@@ -44,7 +44,8 @@ export function runCheck({ workerPath, limitMs, print, env = process.env }) {
   return new Promise((resolve) => {
     // The report arrives on its own pipe. The worker's other output is dropped,
     // because an error message can hold library data.
-    const worker = spawn(process.execPath, ['--max-old-space-size=128', workerPath], {
+    // The worker is given this process's id, to tell when it has lost its parent.
+    const worker = spawn(process.execPath, ['--max-old-space-size=128', workerPath, String(process.pid)], {
       stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
       env,
     });
