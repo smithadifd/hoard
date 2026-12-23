@@ -169,7 +169,8 @@ fs.closeSync(descriptor);
 esac
 DOCKER_STUB
 chmod +x "$BIN_DIR/sqlite3" "$BIN_DIR/docker"
-for tool in bash cut date du find mkdir node rm wc; do
+# cp is here so that a script which copies the database could do so.
+for tool in bash cp cut date du find mkdir node rm wc; do
   tool_path=$(command -v "$tool") || fail "required test tool is unavailable: $tool"
   ln -s "$tool_path" "$NO_SQLITE_BIN/$tool"
   ln -s "$tool_path" "$NO_CHECKSUM_BIN/$tool"
@@ -389,4 +390,83 @@ RETENTION_REMAINING=$(cd "$RETENTION_BACKUPS" && find . -type f ! -name 'hoard_2
   fail "retention should count deleted databases only; output: $(<"$RETENTION_OUTPUT")"
 pass "retention deletes old backups with their sidecars and old orphan sidecars"
 
-pass "10 backup script cases"
+# A WAL-mode database as a process that has not closed it leaves it: Alpha and
+# Bravo are in the main file, Charlie is committed only in the -wal.
+WAL_DB="$SCRATCH/wal-host.db"
+node -e '
+const Database = require("better-sqlite3");
+const fs = require("fs");
+const [live, target] = process.argv.slice(1);
+const database = new Database(live);
+database.pragma("journal_mode = WAL");
+database.exec("CREATE TABLE games (id INTEGER PRIMARY KEY, title TEXT NOT NULL)");
+const insert = database.prepare("INSERT INTO games (title) VALUES (?)");
+insert.run("Alpha");
+insert.run("Bravo");
+database.pragma("wal_checkpoint(TRUNCATE)");
+database.pragma("wal_autocheckpoint = 0");
+insert.run("Charlie");
+for (const suffix of ["", "-wal", "-shm"]) fs.copyFileSync(`${live}${suffix}`, `${target}${suffix}`);
+database.close();
+' "$SCRATCH/wal-live.db" "$WAL_DB"
+cp "$WAL_DB" "$SCRATCH/wal-main-file-only.db"
+MAIN_FILE_ROWS=$(node -e '
+const Database = require("better-sqlite3");
+const database = new Database(process.argv[1]);
+process.stdout.write(String(database.prepare("SELECT COUNT(*) FROM games").pluck().get()));
+database.close();
+' "$SCRATCH/wal-main-file-only.db")
+[ "$MAIN_FILE_ROWS" = "2" ] || fail "fixture: the main file alone should hold 2 rows, got: $MAIN_FILE_ROWS"
+
+REFUSED_BACKUPS="$SCRATCH/refused-backups"
+REFUSED_OUTPUT="$SCRATCH/refused-output.txt"
+REFUSED_STATUS=0
+PATH="$NO_SQLITE_BIN" \
+  DATABASE_URL="$WAL_DB" \
+  BACKUP_RETENTION_DAYS=0 \
+  DOCKER_LOG="$SCRATCH/refused-docker.log" \
+  bash "$BACKUP_SCRIPT" "$REFUSED_BACKUPS" > "$REFUSED_OUTPUT" 2>&1 || REFUSED_STATUS=$?
+REFUSED_MESSAGE=$(<"$REFUSED_OUTPUT")
+[ "$REFUSED_STATUS" = "1" ] ||
+  fail "host backup without sqlite3 should exit 1, got $REFUSED_STATUS; output: $REFUSED_MESSAGE"
+[[ "$REFUSED_MESSAGE" == *"needs the sqlite3 command on the host, and it was not found; nothing was written"* ]] ||
+  fail "host backup without sqlite3 should name the missing command; output: $REFUSED_MESSAGE"
+[ ! -e "$REFUSED_BACKUPS" ] ||
+  fail "host backup without sqlite3 should create no backup folder or file"
+pass "host database without sqlite3 is refused with nothing written"
+
+KEPT_BACKUPS="$SCRATCH/kept-backups"
+KEPT_OUTPUT="$SCRATCH/kept-output.txt"
+mkdir -p "$KEPT_BACKUPS"
+printf 'old backup\n' > "$KEPT_BACKUPS/hoard_old.db"
+touch -t 202001010000 "$KEPT_BACKUPS/hoard_old.db"
+KEPT_STATUS=0
+PATH="$NO_SQLITE_BIN" \
+  DATABASE_URL="$WAL_DB" \
+  BACKUP_RETENTION_DAYS=1 \
+  DOCKER_LOG="$SCRATCH/kept-docker.log" \
+  bash "$BACKUP_SCRIPT" "$KEPT_BACKUPS" > "$KEPT_OUTPUT" 2>&1 || KEPT_STATUS=$?
+[ -f "$KEPT_BACKUPS/hoard_old.db" ] ||
+  fail "a refused host backup should delete no old backup; output: $(<"$KEPT_OUTPUT")"
+[ "$KEPT_STATUS" = "1" ] ||
+  fail "host backup without sqlite3 and an old backup should exit 1, got $KEPT_STATUS; output: $(<"$KEPT_OUTPUT")"
+pass "a refused host backup keeps an old backup past the retention time"
+
+# The real sqlite3 takes this one, so the online backup itself is exercised.
+REAL_SQLITE=$(command -v sqlite3) || fail "real sqlite3 is absent: the online backup cannot be tested"
+REAL_SQLITE_BIN="$SCRATCH/real-sqlite-bin"
+mkdir -p "$REAL_SQLITE_BIN"
+ln -s "$REAL_SQLITE" "$REAL_SQLITE_BIN/sqlite3"
+ONLINE_BACKUPS="$SCRATCH/online-backups"
+ONLINE_OUTPUT="$SCRATCH/online-output.txt"
+if ! PATH="$REAL_SQLITE_BIN:$PATH" \
+  DATABASE_URL="$WAL_DB" \
+  BACKUP_RETENTION_DAYS=0 \
+  bash "$BACKUP_SCRIPT" "$ONLINE_BACKUPS" > "$ONLINE_OUTPUT" 2>&1; then
+  fail "host WAL backup with sqlite3 should succeed; output: $(<"$ONLINE_OUTPUT")"
+fi
+ONLINE_BACKUP=$(single_backup "$ONLINE_BACKUPS")
+assert_backup "$ONLINE_BACKUP"
+pass "host backup holds a row committed only in the -wal"
+
+pass "13 backup script cases"
