@@ -301,6 +301,25 @@ describe('focus after a button that can disappear', () => {
     expect(document.activeElement).toBe(button('Show all'));
   });
 
+  it('Clear with a pointer goes to the list area, never to a checkbox', () => {
+    open(rows(3));
+    const list = screen.getByTestId('basis-list');
+    fireEvent.click(checkbox(2));
+    expect(press('Clear', 1)).toEqual([{ preventScroll: true }]);
+    expect(document.activeElement).toBe(list);
+    expect(document.activeElement?.matches('input')).toBe(false);
+    // Focusable from code only, and without an outline.
+    expect(list.tabIndex).toBe(-1);
+    expect(list.classList.contains('focus:outline-none')).toBe(true);
+
+    // The same with the button of the empty box in place of the rows.
+    fireEvent.click(checkbox(2));
+    searchFor('no such game');
+    expect(press('Clear', 1)).toEqual([{ preventScroll: true }]);
+    expect(button('Show all')).toBeTruthy();
+    expect(document.activeElement).toBe(list);
+  });
+
   it('Show 50 more goes to the first new row, whether or not the button stays', () => {
     open(rows(120));
     press('Show 50 more');

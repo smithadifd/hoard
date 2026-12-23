@@ -31,8 +31,8 @@ interface NamedGame {
 
 /** Where focus goes after a press on a button that can disappear. */
 interface FocusRequest {
-  /** Position in the list of the row to focus. */
-  index: number;
+  /** Position in the list of the row to focus, or null for the list area itself. */
+  index: number | null;
   preventScroll: boolean;
 }
 
@@ -286,19 +286,22 @@ export function BasisSwitchPreview({ initialPreview }: { initialPreview: BasisPr
   const noticeRef = useRef<HTMLDivElement>(null);
   const loadErrorRef = useRef<HTMLDivElement>(null);
   const hadPreviewRef = useRef(initialPreview !== null);
+  const listAreaRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const emptyButtonRef = useRef<HTMLButtonElement>(null);
-  const searchRef = useRef<HTMLInputElement>(null);
 
   // Every press makes a new request, so this runs once per press and never for another
   // render. It stays above the other focus effects: the last one to run keeps the focus.
   useEffect(() => {
     if (!focusRequest) return;
     const { index, preventScroll } = focusRequest;
+    if (index === null) {
+      listAreaRef.current?.focus({ preventScroll });
+      return;
+    }
     // The checkbox comes first in its row. A disabled one cannot take focus; the title link can.
     const inRow = listRef.current?.children[index]?.querySelector<HTMLElement>('input:not(:disabled), a[href]');
-    const target = inRow ?? emptyButtonRef.current ?? searchRef.current;
-    target?.focus({ preventScroll });
+    (inRow ?? emptyButtonRef.current)?.focus({ preventScroll });
   }, [focusRequest]);
   useEffect(() => {
     if (reviewing) panelHeadingRef.current?.focus();
@@ -366,7 +369,13 @@ export function BasisSwitchPreview({ initialPreview }: { initialPreview: BasisPr
   const clearSelection = (event: MouseEvent) => {
     setSelected(new Set());
     setReviewing(false);
-    focusRowAfter(event, 0);
+    if (event.detail > 0) {
+      // The first row can be far off screen for a pointer user, and Space would then select
+      // a game unseen. From the list area Space only scrolls, and Tab goes to its first control.
+      setFocusRequest({ index: null, preventScroll: true });
+    } else {
+      focusRowAfter(event, 0);
+    }
   };
 
   const showMore = (event: MouseEvent) => {
@@ -564,7 +573,6 @@ export function BasisSwitchPreview({ initialPreview }: { initialPreview: BasisPr
           <span className="sr-only">Search titles</span>
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <input
-            ref={searchRef}
             type="search"
             value={search}
             onChange={(e) => showFiltered({ search: e.target.value })}
@@ -597,7 +605,12 @@ export function BasisSwitchPreview({ initialPreview }: { initialPreview: BasisPr
 
       {/* The action bar is fixed above the tab bar on small screens; the bottom
           padding keeps the last row clear of it. */}
-      <div data-testid="basis-list" className="space-y-4 pb-36 lg:pb-0">
+      <div
+        ref={listAreaRef}
+        tabIndex={-1}
+        data-testid="basis-list"
+        className="space-y-4 pb-36 focus:outline-none lg:pb-0"
+      >
         {matching.length > 0 ? (
           <ul ref={listRef} className="space-y-3">
             {matching.slice(0, visibleCount).map((row) => (
