@@ -4,8 +4,9 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SearchDialog } from './SearchDialog';
 
+const push = vi.hoisted(() => vi.fn());
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push }),
 }));
 
 vi.mock('next/image', () => ({
@@ -30,8 +31,8 @@ function routeFetch(lookup: { ok: boolean; body: unknown } = { ok: false, body: 
   });
 }
 
-function ui(open: boolean) {
-  return createElement(SearchDialog, { open, onOpenChange: () => undefined });
+function ui(open: boolean, onOpenChange: (open: boolean) => void = () => undefined) {
+  return createElement(SearchDialog, { open, onOpenChange });
 }
 
 const input = () => screen.getByPlaceholderText('Search your library and Steam...') as HTMLInputElement;
@@ -46,12 +47,52 @@ async function typeQuery(value: string) {
 beforeEach(() => {
   vi.useFakeTimers();
   fetchMock.mockReset();
+  push.mockReset();
   vi.stubGlobal('fetch', fetchMock);
 });
 
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+describe('SearchDialog failed lookup', () => {
+  const message = 'Steam is not answering right now. Try again in a minute.';
+
+  async function clickSteamHit() {
+    await act(async () => {
+      fireEvent.click(screen.getByText('Steam Hit'));
+    });
+  }
+
+  it('shows the message it is given and stays open', async () => {
+    const onOpenChange = vi.fn();
+    routeFetch({ ok: false, body: { error: message } });
+    render(ui(true, onOpenChange));
+    await typeQuery('ha');
+    await clickSteamHit();
+
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(screen.getByText('Steam Hit')).toBeTruthy();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it('opens the game when the same result is clicked again at once', async () => {
+    const onOpenChange = vi.fn();
+    routeFetch({ ok: false, body: { error: message } });
+    render(ui(true, onOpenChange));
+    await typeQuery('ha');
+    await clickSteamHit();
+    expect(screen.getByText(message)).toBeTruthy();
+
+    routeFetch({ ok: true, body: { data: { id: 7 } } });
+    await clickSteamHit();
+
+    expect(screen.queryByText(message)).toBeNull();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(push).toHaveBeenCalledWith('/games/7');
+  });
 });
 
 describe('SearchDialog state reset', () => {

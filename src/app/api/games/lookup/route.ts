@@ -3,7 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import { getDb } from '@/lib/db/index';
 import { games } from '@/lib/db/schema';
 import { getSteamClient } from '@/lib/steam/client';
-import { apiSuccess, apiError, apiNotFound, apiValidationError, withAuth } from '@/lib/utils/api';
+import { apiSuccess, apiError, apiValidationError, withAuth } from '@/lib/utils/api';
 import { formatZodError } from '@/lib/validations';
 
 const lookupBodySchema = z.object({
@@ -14,6 +14,8 @@ const lookupBodySchema = z.object({
  * POST /api/games/lookup
  * Look up a Steam game by appId and upsert it into the games table with source='lookup'.
  * Returns { data: { id } } — the caller can then navigate to /games/:id.
+ * Returns 503 when Steam gives no answer or does not return the game, and 404
+ * only when Steam clearly says no. Nothing is stored in either case.
  */
 export async function POST(request: Request) {
   return withAuth(request, async () => {
@@ -51,12 +53,22 @@ export async function POST(request: Request) {
         return apiSuccess({ id: existing.id });
       }
 
-      // Fetch app details from Steam. Steam sometimes answers valid ids with
-      // success=false for a moment, so retry briefly before giving up.
-      const details = await getSteamClient().getAppDetails(steamAppId, { retries: 2 });
-      if (!details) {
-        return apiNotFound('Game not found on Steam');
+      // Say no more than Steam's answer supports: only a clear no is a 404.
+      const lookup = await getSteamClient().lookupAppDetails(steamAppId);
+      if (lookup.status === 'no-answer') {
+        return apiError('Steam is not answering right now. Try again in a minute.', 503);
       }
+      if (lookup.status === 'not-returned') {
+        return apiError(
+          'Steam did not return this game. It may be busy, or the game may no longer be in its store. Try again in a minute.',
+          503,
+        );
+      }
+      if (lookup.status === 'not-found') {
+        // apiNotFound() would append a second "not found" to this sentence.
+        return apiError('Game not found on Steam', 404);
+      }
+      const details = lookup.data;
 
       const now = new Date().toISOString();
 

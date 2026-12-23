@@ -65,16 +65,41 @@ export type ReviewPlaytimeRead =
   | { status: 'unavailable' }
   | { status: 'throttled' };
 
+/**
+ * The result of asking Steam for one game's store details.
+ * - `found`: Steam returned the game.
+ * - `no-answer`: Steam could not be read (429, 403, 5xx, a body that is not
+ *   JSON, a network error, or a time-out).
+ * - `not-returned`: Steam answered `success: false`. It does so both when it
+ *   throttles and for an id it does not have, and the two look the same.
+ * - `not-found`: a clear no (any other 4xx, or a success without data).
+ */
+export type AppDetailsResult =
+  | { status: 'found'; data: SteamAppDetails['data'] }
+  | { status: 'no-answer' }
+  | { status: 'not-returned' }
+  | { status: 'not-found' };
+
+// An interactive lookup: how often to ask, the pause after the first try (it
+// grows with each further one), and the longest a person waits in all.
+const LOOKUP_ATTEMPTS = 3;
+const LOOKUP_PAUSE_MS = 750;
+const LOOKUP_LIMIT_MS = 10_000;
+
 export class SteamClient {
   private async fetchWithTimeout(url: string, timeoutMs = 30_000): Promise<Response> {
-    apiCallCount++;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      return await fetch(url, { signal: controller.signal });
+      return await this.fetchWithSignal(url, controller.signal);
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  private async fetchWithSignal(url: string, signal: AbortSignal): Promise<Response> {
+    apiCallCount++;
+    return fetch(url, { signal });
   }
 
   /**
@@ -166,37 +191,61 @@ export class SteamClient {
    * Get detailed app info from the Steam Store API.
    * Includes price, description, categories, etc.
    *
-   * Steam intermittently answers valid app ids with HTTP 200
-   * `{"<id>":{"success":false}}` (or 429/5xx/an HTML throttle page). Callers
-   * that need an answer right now (e.g. an interactive lookup) can pass
-   * `retries` to re-ask a bounded number of times; the default is a single
-   * attempt so batch sync jobs keep their current pacing.
+   * Makes a single attempt and returns null on any failure, so batch sync jobs
+   * keep their pacing. When a person is waiting and needs to know why there is
+   * no game, use {@link lookupAppDetails}.
    */
-  async getAppDetails(
-    appId: number,
-    options: { retries?: number; retryDelayMs?: number } = {},
-  ): Promise<SteamAppDetails['data'] | null> {
-    const retries = Math.max(0, options.retries ?? 0);
-    const delayMs = options.retryDelayMs ?? 750;
+  async getAppDetails(appId: number): Promise<SteamAppDetails['data'] | null> {
+    const result = await this.readAppDetails(appId);
+    return result.status === 'found' ? result.data : null;
+  }
 
-    for (let attempt = 0; ; attempt++) {
-      const result = await this.getAppDetailsOnce(appId);
-      if (result.data) return result.data;
-      if (!result.transient || attempt >= retries) return null;
-      await new Promise((resolve) => setTimeout(resolve, delayMs * (attempt + 1)));
+  /**
+   * Get app details for a person who is waiting on the answer. Steam
+   * intermittently answers valid app ids with `success: false`, a 429/5xx or an
+   * HTML throttle page, so anything short of a clear answer is asked again after
+   * a short pause. When the tries end differently, the last one decides.
+   *
+   * The whole lookup, pauses and body reads included, ends within
+   * LOOKUP_LIMIT_MS. A request still open at the limit is aborted and counts as
+   * no answer.
+   */
+  async lookupAppDetails(appId: number): Promise<AppDetailsResult> {
+    const endsAt = Date.now() + LOOKUP_LIMIT_MS;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), LOOKUP_LIMIT_MS);
+
+    try {
+      for (let attempt = 1; ; attempt++) {
+        const result = await this.readAppDetails(appId, controller.signal);
+        if (result.status === 'found' || result.status === 'not-found') return result;
+
+        // No pause fits once the limit is reached, so this also keeps a
+        // timed-out request from being retried.
+        const pauseMs = LOOKUP_PAUSE_MS * attempt;
+        if (attempt >= LOOKUP_ATTEMPTS || Date.now() + pauseMs >= endsAt) return result;
+        await new Promise((resolve) => setTimeout(resolve, pauseMs));
+      }
+    } finally {
+      clearTimeout(timer);
     }
   }
 
-  private async getAppDetailsOnce(
-    appId: number,
-  ): Promise<{ data: SteamAppDetails['data'] | null; transient: boolean }> {
+  /**
+   * One appdetails request. With `signal`, the caller owns the time limit and it
+   * covers reading the body too; without it, the usual request timeout applies.
+   */
+  private async readAppDetails(appId: number, signal?: AbortSignal): Promise<AppDetailsResult> {
     const url = `${STEAM_STORE_API}/appdetails?appids=${appId}&l=english`;
 
     try {
-      const response = await this.fetchWithTimeout(url);
+      const response = await (signal ? this.fetchWithSignal(url, signal) : this.fetchWithTimeout(url));
       if (!response.ok) {
         console.log(`[Steam] getAppDetails(${appId}): HTTP ${response.status}`);
-        return { data: null, transient: response.status === 429 || response.status >= 500 };
+        // Steam throttles with 403 as well as 429; other 4xx answers are final.
+        const isClearNo =
+          response.status >= 400 && response.status < 500 && response.status !== 403 && response.status !== 429;
+        return { status: isClearNo ? 'not-found' : 'no-answer' };
       }
 
       const text = await response.text();
@@ -206,17 +255,17 @@ export class SteamClient {
 
         if (!appData?.success) {
           console.log(`[Steam] getAppDetails(${appId}): success=false`);
-          return { data: null, transient: true };
+          return { status: 'not-returned' };
         }
 
-        return { data: appData.data, transient: false };
+        return appData.data ? { status: 'found', data: appData.data } : { status: 'not-found' };
       } catch {
         console.log(`[Steam] getAppDetails(${appId}): JSON parse failed, response starts with: ${text.substring(0, 100)}`);
-        return { data: null, transient: true };
+        return { status: 'no-answer' };
       }
     } catch (err) {
       console.log(`[Steam] getAppDetails(${appId}): fetch error: ${err instanceof Error ? err.message : err}`);
-      return { data: null, transient: true };
+      return { status: 'no-answer' };
     }
   }
 
