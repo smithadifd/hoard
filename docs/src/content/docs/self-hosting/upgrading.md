@@ -25,7 +25,7 @@ DEPLOY_REMOTE=your-server              # SSH host or alias
 DEPLOY_REMOTE_PATH=/path/to/hoard      # project directory on that host
 ```
 
-`.deploy.env` can also set `DEPLOY_COMPOSE_FILE`, `DEPLOY_APP_PORT`, `DEPLOY_REPO_URL` and `DEPLOY_DOCKER_PATH`. The last one is a shell line run on the host first, so that `docker` and `docker-compose` are found; by default it adds `/usr/local/bin` to the `PATH`. **On a Synology**, set it to include the Synology tools as well:
+`.deploy.env` can also set `DEPLOY_COMPOSE_FILE`, `DEPLOY_APP_PORT`, `DEPLOY_REPO_URL` and `DEPLOY_DOCKER_PATH`. The last one is a shell line run on the host first, so that `docker` and `docker-compose` are found; by default it adds `/usr/local/bin` to the `PATH`. **On a Synology** the default is enough when `docker` and `docker-compose` are in `/usr/local/bin`. It used to add `/usr/syno/bin` as well. The script itself runs nothing from there, so if you never set this you only need to if one of the two commands is not found:
 
 ```bash
 DEPLOY_DOCKER_PATH='export PATH=/usr/local/bin:/usr/syno/bin:$PATH'
@@ -48,11 +48,11 @@ The script uses the hyphenated `docker-compose` command, so the deploy host need
 
 ### The page check
 
-The health check has no login, so all it sees is the redirect to the login page: a version whose front page hangs can still pass it. The page check closes that gap. It runs every database query behind the front page and the library once, on your real data, through a read-only connection and in a process of its own beside the app. It prints how long each query took, and nothing from your library or account.
+The health check has no login, so all it sees is the redirect to the login page: a version whose front page hangs can still pass it. The page check closes that gap. It runs the database queries that fill the front page and the library once, on your real data, through a read-only connection and in a process of its own beside the app. It leaves out the lookup of your login session, which needs a logged-in browser. It prints how long each query took, and nothing from your library or account.
 
-All queries together get 5 seconds; a query that is still running then is stopped. Starting the check has a limit of its own of the same length, so the whole check can take up to twice the limit. To change the limit, set `DEPLOY_PAGE_CHECK_LIMIT_MS` in `.deploy.env`, in milliseconds, from 1 to 60000.
+All queries together get 5 seconds; a query that is still running then is stopped. Starting the check has a limit of its own of the same length, so the whole check can take up to twice the limit, plus up to 2 seconds if the stopped process is slow to exit. To change the limit, set `DEPLOY_PAGE_CHECK_LIMIT_MS` in `.deploy.env`, in milliseconds, from 1 to 60000.
 
-If a query fails or the limit is passed, the deploy ends with an error that names the query. **Nothing is rolled back: the new version is still running.** Look at the container logs, then fix the problem or follow [Rollback](#rollback). Before the first account exists there is nothing to read, so the check says it was skipped and the deploy goes on.
+If a query fails or the limit is passed, the deploy ends with an error. When one query failed or was stopped, the output names it. When every query finished but together they took too long, it gives the total, with the time of each query above it. When the check ran out of time while starting, it names no query. **Nothing is rolled back: the new version is still running.** Look at the container logs, then fix the problem or follow [Rollback](#rollback). Before the first account exists there is nothing to read, so the check says it was skipped and the deploy goes on.
 
 The page check does not render pages, load them in a browser or log in, and it covers only those two pages with their default filters. Open the front page yourself once after every deploy.
 
