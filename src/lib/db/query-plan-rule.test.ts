@@ -1,0 +1,376 @@
+/**
+ * The rule: no query that a main page runs may repeat a price lookup for every
+ * price row. The driver is synchronous, so such a query blocks the whole app
+ * once a game has a long price history, while on small test data it is fast and
+ * returns the right rows.
+ *
+ * The reads really run here, the SQL they send is captured, and SQLite's plan
+ * for each statement is checked. Nothing is timed. Without ANALYZE statistics,
+ * which the app never collects, SQLite plans from the tables, the indexes and
+ * the statement alone, so few price rows give the plan that many would give.
+ *
+ * It does not see: a loop in TypeScript that sends one statement per price row;
+ * a statement behind a condition that the made-up data does not meet, such as a
+ * filter value that is not in VARIANTS; a server component below a page that
+ * reads the database itself; pages and API routes other than those named here.
+ */
+import { readFileSync, readdirSync } from 'node:fs';
+import Database from 'better-sqlite3';
+import { sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import BacklogPage from '@/app/backlog/page';
+import DealsPage from '@/app/deals/page';
+import GameDetailPage from '@/app/games/[id]/page';
+import WishlistPage from '@/app/wishlist/page';
+import { libraryFilters } from '@/lib/pageReads/library';
+import type { GameFilters } from '@/types';
+import { ensureSchema } from './index';
+import * as queries from './queries';
+import * as schema from './schema';
+import { priceSnapshots } from './schema';
+import { seedGame, seedGenre, seedPriceSnapshot, seedUserGame } from './test-helpers';
+import type { TestDb } from './test-helpers';
+
+let testDb: TestDb;
+let statements: Array<{ query: string; params: unknown[] }> = [];
+
+vi.mock('./index', async (importOriginal) => ({ ...(await importOriginal<object>()), getDb: () => testDb }));
+// The real functions, but each one remembers whether it was called.
+vi.mock('./queries', { spy: true });
+vi.mock('@/lib/auth-helpers', () => ({ getSession: async () => ({ user: { id: 'default' } }) }));
+
+// ---------------------------------------------------------------------------
+// The rule
+// ---------------------------------------------------------------------------
+
+interface PlanStep {
+  detail: string;
+  children: PlanStep[];
+}
+
+function planOf(query: string, params: unknown[]): PlanStep {
+  const rows = testDb.$client.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...params) as Array<{
+    id: number;
+    parent: number;
+    detail: string;
+  }>;
+  const root: PlanStep = { detail: 'QUERY', children: [] };
+  const steps = new Map([[0, root]]);
+  for (const { id, parent, detail } of rows) {
+    const step: PlanStep = { detail, children: [] };
+    steps.set(id, step);
+    const above = steps.get(parent);
+    if (!above) throw new Error(`Plan step without a parent: ${detail}`);
+    above.children.push(step);
+  }
+  return root;
+}
+
+const RERUN = /^CORRELATED /;
+const RUN_ONCE = /^(REUSE )?(SCALAR|LIST) SUBQUERY/;
+const ONE_ROW = /USING INTEGER PRIMARY KEY \(rowid=\?\)/;
+
+/**
+ * Each price lookup in a statement that runs again for every price row another
+ * step reads, as `<lookup> per row of <that step>`, with a count when a statement
+ * has the same one several times.
+ *
+ * A subquery that uses a value from around it is CORRELATED in the plan: it runs
+ * again for each row of the steps beside it, whichever of them the value comes
+ * from. A join does the same with its inner table, and SQLite may turn an EXISTS
+ * into one. A row found by its id is a single row, not a scan, unless the ids
+ * come from a list that itself holds price rows.
+ *
+ * The plan does not say which step beside a subquery its value comes from. So a
+ * lookup that uses only the game is reported too when price rows are read beside it.
+ */
+function repeatedPriceLookups(query: string, params: unknown[] = []): string[] {
+  // The plan names a table by its alias. A keyword that follows the table name is taken too; no step has that name.
+  const names = new Set(['price_snapshots']);
+  for (const [, alias] of query.matchAll(/\bprice_snapshots"?\s+(?:as\s+)?"?(\w+)/gi)) names.add(alias);
+
+  const readsPrices = ({ detail }: PlanStep) => names.has(/^(?:SCAN|SEARCH) (\S+)/.exec(detail)?.[1] ?? '');
+  const isScan = (step: PlanStep) => readsPrices(step) && !ONE_ROW.test(step.detail);
+  /** The step that gives this one many price rows: itself, or one inside the list it builds. */
+  const priceRows = (step: PlanStep): PlanStep | undefined => {
+    if (isScan(step)) return step;
+    if (RERUN.test(step.detail) || RUN_ONCE.test(step.detail)) return undefined;
+    return firstOf(step.children, priceRows);
+  };
+
+  const found: string[] = [];
+  const visit = (step: PlanStep, above: PlanStep[], repeatedBy: PlanStep | undefined): void => {
+    const beside = above.at(-1)?.children.filter((other) => other !== step) ?? [];
+    let driver = repeatedBy;
+    if (RUN_ONCE.test(step.detail)) driver = undefined;
+    if (RERUN.test(step.detail)) {
+      const byId = beside.some((other) => readsPrices(other) && ONE_ROW.test(other.detail));
+      driver =
+        firstOf(beside, priceRows) ??
+        (byId ? firstOf(beside, (other) => (/LIST SUBQUERY/.test(other.detail) ? firstOf(other.children, priceRows) : undefined)) : undefined) ??
+        driver;
+    }
+    if (readsPrices(step)) {
+      const outer = isScan(step) ? beside.slice(0, above.at(-1)?.children.indexOf(step)).find(isScan) : undefined;
+      const by = driver ?? outer;
+      if (by) found.push(`${brief(step)} per row of ${brief(by)}`);
+    }
+    for (const child of step.children) visit(child, [...above, step], driver);
+  };
+  visit(planOf(query, params), [], undefined);
+  return [...new Set(found)].sort().map((lookup) => {
+    const times = found.filter((other) => other === lookup).length;
+    return times > 1 ? `${lookup}, ${times} times` : lookup;
+  });
+}
+
+/** `SEARCH ps USING INDEX some_idx (game_id=?)` as `ps (game_id=?)`. */
+function brief({ detail }: PlanStep): string {
+  const table = detail.split(' ')[1];
+  return `${table} ${/\(.*\)$/.exec(detail)?.[0] ?? '(every row)'}`;
+}
+
+function firstOf<T, R>(items: T[], pick: (item: T) => R | undefined): R | undefined {
+  for (const item of items) {
+    const picked = pick(item);
+    if (picked !== undefined) return picked;
+  }
+  return undefined;
+}
+
+// ---------------------------------------------------------------------------
+// The reads
+// ---------------------------------------------------------------------------
+
+type Params = Record<string, string>;
+
+/** Every sort. A new one that is missing here fails the type check. */
+const SORTS: Record<NonNullable<GameFilters['sortBy']>, true> = {
+  title: true, playtime: true, review: true, price: true, dealScore: true, hltbMain: true, releaseDate: true,
+  lastPlayed: true, atlHitDate: true, discount: true, belowAvgPercent: true, valueWaiting: true, pricePaid: true,
+  completionRatio: true, realizedDollarsPerHour: true, valueReceived: true,
+};
+
+/** The URL parameters the list pages are opened with, one at a time. */
+const VARIANTS: Params[] = [
+  {},
+  ...Object.keys(SORTS).map((sortBy) => ({ sortBy })),
+  { maxPrice: '20' },
+  { onSale: 'true' },
+  { search: 'Game' },
+  { minHours: '1', maxHours: '50' },
+  { coop: 'false', earlyAccess: 'false', rated: 'false' },
+  { coop: 'true', earlyAccess: 'true', rated: 'true' },
+  { genres: 'Puzzle' },
+  { minReview: '1', minInterest: '1' },
+  { valueReceivedTier: 'unrealized' },
+  ...['unplayed', 'underplayed', 'backlog', 'play-again'].map((playtime) => ({ playtime })),
+  { showAll: 'true', showUnreleased: 'true', showMissing: 'true' },
+];
+
+/** The pages that have no list in src/lib/pageReads: the page itself runs, with these parameters. */
+const PAGES: Record<string, { file: string; open: () => Promise<unknown> }> = {
+  wishlist: {
+    file: 'src/app/wishlist/page.tsx',
+    open: () => each(VARIANTS, (params) => WishlistPage({ searchParams: Promise.resolve(params) })),
+  },
+  deals: {
+    file: 'src/app/deals/page.tsx',
+    open: () => each([{}, { days: '90' }], (params) => DealsPage({ searchParams: Promise.resolve(params) })),
+  },
+  backlog: {
+    file: 'src/app/backlog/page.tsx',
+    open: () => each(VARIANTS, (params) => BacklogPage({ searchParams: Promise.resolve(params) })),
+  },
+  game: {
+    file: 'src/app/games/[id]/page.tsx',
+    open: () => GameDetailPage({ params: Promise.resolve({ id: '1' }), searchParams: Promise.resolve({}) }),
+  },
+};
+
+/** What the browser asks for as soon as one of these pages is open. */
+const FETCHED: Record<string, () => unknown> = {
+  'game: getPriceHistory': () => queries.getPriceHistory(1, 5000),
+  'game: getGameBackfillState': () => queries.getGameBackfillState(1),
+  'backlog: getUpNextQueue': () => queries.getUpNextQueue('default'),
+};
+
+async function each(variants: Params[], open: (params: Params) => Promise<unknown>): Promise<void> {
+  for (const params of variants) await open(params);
+}
+
+type ListedRead = (userId: string, filters: GameFilters) => unknown;
+
+/** Every read of every list in src/lib/pageReads, including a list or a file added later. */
+async function listedReads(): Promise<Array<[name: string, read: ListedRead]>> {
+  const files = readdirSync('src/lib/pageReads').filter((file) => !file.includes('.test.'));
+  const reads: Array<[string, ListedRead]> = [];
+  for (const file of files) {
+    const exported = (await import(`../pageReads/${file.replace(/\.ts$/, '')}.ts`)) as Record<string, unknown>;
+    for (const list of Object.values(exported)) {
+      if (typeof list !== 'object' || list === null) continue;
+      for (const [name, read] of Object.entries(list)) reads.push([`${file} ${name}`, read as ListedRead]);
+    }
+  }
+  return reads;
+}
+
+const PRIOR_LOW = 'ps_prior (game_id=? AND snapshot_date<?)';
+const LOW_IN_WINDOW = 'ps_atl (game_id=? AND snapshot_date>?)';
+
+/**
+ * Reads that do repeat a price lookup, each exact step with the reason it is
+ * accepted. Any other step fails, and so does an entry that no longer matches.
+ */
+const EXCEPTIONS: Record<string, Record<string, string>> = {
+  'dashboard.ts recentAtls': {
+    [`${PRIOR_LOW} per row of ps_new (game_id=? AND snapshot_date>?), 2 times`]:
+      'The new-low check (newLowSql) of the rows flagged as a low in the last days, not of the whole history.',
+  },
+  deals: {
+    [`${PRIOR_LOW} per row of ${LOW_IN_WINDOW}, 2 times`]:
+      'The new-low check of the rows flagged as a low in the chosen days, not of the whole history.',
+    [`${PRIOR_LOW} per row of ${LOW_IN_WINDOW}, 4 times`]:
+      'The same check in the statement that also sorts by the date of the low.',
+    [`${PRIOR_LOW} per row of ps (game_id=?), 2 times`]:
+      'The date of the low. MAX walks from the newest day and stops at the first new low, which the filter put in the chosen days.',
+    [`ps (game_id=?) per row of ${LOW_IN_WINDOW}, 2 times`]:
+      'Not repeated: it uses only the game, and the EXISTS beside it gives each game at most once. The plan cannot tell.',
+  },
+  'game: getPriceHistory': {
+    'ps2 (game_id=? AND snapshot_date=?) per row of ps (game_id=?)':
+      'The cheapest store of the day: it reads the rows of one game on one day, found by the index.',
+  },
+};
+
+/** Runs the reads and returns the lookups that break the rule, and how many price statements were checked. */
+async function check(run: () => unknown): Promise<{ steps: string[]; priceStatements: number }> {
+  statements = [];
+  await run();
+  const sent = new Map(statements.map((statement) => [statement.query, statement]));
+  const priceReads = [...sent.values()].filter(({ query }) => query.includes('price_snapshots'));
+  const steps = priceReads.flatMap(({ query, params }) => repeatedPriceLookups(query, params));
+  return { steps: [...new Set(steps)].sort(), priceStatements: priceReads.length };
+}
+
+const accepted = (name: string) => Object.keys(EXCEPTIONS[name] ?? {}).sort();
+
+// ---------------------------------------------------------------------------
+
+/** Production's tables and indexes: every migration in order, then what the app adds when it opens the file. */
+function productionDatabase(): Database.Database {
+  const client = new Database(':memory:');
+  const journal = JSON.parse(readFileSync('drizzle/meta/_journal.json', 'utf8')) as { entries: { tag: string }[] };
+  for (const { tag } of journal.entries) client.exec(readFileSync(`drizzle/${tag}.sql`, 'utf8'));
+  ensureSchema(client);
+  return client;
+}
+
+beforeAll(() => {
+  testDb = drizzle(productionDatabase(), {
+    schema,
+    logger: { logQuery: (query, params) => void statements.push({ query, params }) },
+  });
+  const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+  // More than one page of games, on every list: half owned, half wishlisted.
+  for (let n = 1; n <= 60; n++) {
+    const id = seedGame(testDb, {
+      steamAppId: n, title: `Game ${n}`, reviewScore: 80, reviewCount: 100, hltbMain: 10, isReleased: true,
+    });
+    seedUserGame(testDb, id, { isOwned: n % 2 === 1, isWishlisted: n % 2 === 0, personalInterest: 4 });
+    seedGenre(testDb, id, 'Puzzle');
+    seedPriceSnapshot(testDb, id, { priceCurrent: 40, discountPercent: 0, snapshotDate: ago(40) });
+    seedPriceSnapshot(testDb, id, { priceCurrent: 10, historicalLowPrice: 10, isHistoricalLow: true, snapshotDate: ago(1) });
+  }
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+describe('no price lookup runs again for every price row', () => {
+  it('in the lists of src/lib/pageReads', async () => {
+    const broken: Record<string, string[]> = {};
+    const expected: Record<string, string[]> = {};
+    const reads = await listedReads();
+    for (const [name, read] of reads) {
+      const { steps } = await check(() => VARIANTS.forEach((params) => read('default', libraryFilters(params))));
+      expect(statements, `${name} sent no statement`).not.toHaveLength(0);
+      if (steps.length > 0) broken[name] = steps;
+      if (accepted(name).length > 0) expected[name] = accepted(name);
+    }
+    expect(broken).toEqual(expected);
+    // The front page and the library are among them.
+    expect(reads.map(([name]) => name)).toEqual(
+      expect.arrayContaining(['dashboard.ts dealsActive', 'dashboard.ts recentAtls', 'library.ts games']),
+    );
+  });
+
+  it.each(Object.entries(PAGES))('on the page: %s', async (name, { file, open }) => {
+    const { steps, priceStatements } = await check(open);
+    expect(steps).toEqual(accepted(name));
+    expect(priceStatements).toBeGreaterThan(0);
+
+    // A query function the page imports but did not call here is one nobody checked.
+    const imports = /import \{([^}]*)\} from '@\/lib\/db\/queries'/.exec(readFileSync(file, 'utf8'))?.[1] ?? '';
+    const names = imports.split(',').map((part) => part.trim()).filter((part) => part && !part.startsWith('type '));
+    expect(names).not.toHaveLength(0);
+    const called = Object.entries(queries).filter(([, read]) => vi.isMockFunction(read) && read.mock.calls.length > 0);
+    expect(called.map(([read]) => read)).toEqual(expect.arrayContaining(names));
+  });
+
+  it.each(Object.entries(FETCHED))('fetched once the page is open: %s', async (name, read) => {
+    const { steps, priceStatements } = await check(read);
+    expect(steps).toEqual(accepted(name));
+    if (name.startsWith('game')) expect(priceStatements).toBeGreaterThan(0);
+  });
+
+  it('every exception belongs to a read that is checked here', async () => {
+    const names = [...(await listedReads()).map(([name]) => name), ...Object.keys(PAGES), ...Object.keys(FETCHED)];
+    expect(names).toEqual(expect.arrayContaining(Object.keys(EXCEPTIONS)));
+  });
+
+  it('the plans are made without ANALYZE statistics, as in production', () => {
+    expect(testDb.all(sql`SELECT name FROM sqlite_master WHERE name LIKE 'sqlite_stat%'`)).toEqual([]);
+  });
+});
+
+describe('the rule', () => {
+  const lookups = (statement: SQL) => {
+    statements = [];
+    testDb.all(statement);
+    return statements.flatMap(({ query, params }) => repeatedPriceLookups(query, params));
+  };
+  const pick = (game: SQL) => queries.latestSnapshotIdSql(game);
+
+  it.each<[string, SQL]>([
+    ['the slow latest-price filter', sql`SELECT * FROM ${priceSnapshots} WHERE ${priceSnapshots.id} = ${pick(sql`${priceSnapshots.gameId}`)}`],
+    ['the same, for a list of games', sql`SELECT * FROM price_snapshots p WHERE p.game_id IN (1, 2) AND p.id = ${pick(sql`p.game_id`)}`],
+    ['a lookup in the columns', sql`SELECT (SELECT MIN(x.price_current) FROM price_snapshots AS x WHERE x.game_id = p.game_id) FROM price_snapshots AS p`],
+    ['a pick per game that is merged into the price join', sql`WITH cur AS NOT MATERIALIZED (SELECT g.id AS game_id, ${pick(sql`g.id`)} AS current_id FROM games g)
+      SELECT cur.current_id, p.id FROM cur JOIN price_snapshots p ON p.game_id = cur.game_id`],
+    ['a lookup two subqueries down', sql`SELECT (SELECT (SELECT MIN(x.price_current) FROM price_snapshots x WHERE x.game_id = g.id) FROM games g WHERE g.id = p.game_id) FROM price_snapshots p`],
+    ['price rows from a list built first', sql`WITH p AS MATERIALIZED (SELECT * FROM price_snapshots) SELECT ${pick(sql`p.game_id`)} FROM p`],
+    ['price rows found by a list of their ids', sql`SELECT (SELECT MIN(x.price_current) FROM price_snapshots x WHERE x.game_id = p.game_id) FROM price_snapshots p
+      WHERE p.id IN (SELECT y.id FROM price_snapshots y WHERE y.discount_percent > 0)`],
+    ['a join of price rows with price rows', sql`SELECT COUNT(*) FROM price_snapshots p JOIN price_snapshots x ON x.game_id = p.game_id AND x.snapshot_date < p.snapshot_date`],
+  ])('finds %s', (_what, statement) => {
+    expect(lookups(statement)).toHaveLength(1);
+  });
+
+  it.each<[string, SQL]>([
+    ['one pick per game in a list', sql`SELECT * FROM price_snapshots p WHERE p.id IN (SELECT ${pick(sql`g.id`)} FROM games g)`],
+    ['one pick per game in a join', sql`SELECT * FROM games g JOIN price_snapshots p ON p.id = ${pick(sql`g.id`)}`],
+    ['one pick per game, built before the price join', sql`WITH cur AS MATERIALIZED (SELECT g.id AS game_id, ${pick(sql`g.id`)} AS current_id FROM games g)
+      SELECT cur.current_id, p.id FROM cur JOIN price_snapshots p ON p.game_id = cur.game_id`],
+    ['the row of one pick per game, in the columns', sql`SELECT (SELECT p.price_current FROM price_snapshots p WHERE p.id = ${pick(sql`g.id`)}) FROM games g`],
+    ['a lookup of the game by its key for each price row', sql`SELECT p.id FROM price_snapshots p WHERE ${queries.currentLinkSql(sql`p`)}`],
+    ['a price lookup that runs once', sql`SELECT * FROM price_snapshots p WHERE p.price_current > (SELECT AVG(x.price_current) FROM price_snapshots x)`],
+    ['a join with the newest day of each game', sql`SELECT p.id FROM (SELECT game_id, MAX(snapshot_date) AS day FROM price_snapshots GROUP BY game_id) n
+      JOIN price_snapshots p ON p.game_id = n.game_id AND p.snapshot_date = n.day`],
+  ])('accepts %s', (_what, statement) => {
+    expect(lookups(statement)).toEqual([]);
+  });
+});
