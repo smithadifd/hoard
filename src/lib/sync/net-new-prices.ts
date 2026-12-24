@@ -50,7 +50,13 @@ export async function fetchNetNewPrices(gameIds: number[]): Promise<{ snapshotte
   // Step 1: resolve any missing ITAD ids and persist them.
   const needLookup = gamesToFetch.filter((g) => !g.itadGameId);
   if (needLookup.length > 0) {
-    const resolved = await client.lookupBySteamAppIds(needLookup.map((g) => g.steamAppId));
+    let failedCount = 0;
+    const resolved = await client.lookupBySteamAppIds(
+      needLookup.map((g) => g.steamAppId), undefined, undefined, undefined, () => failedCount++,
+    );
+    if (failedCount > 0) {
+      console.log(`[NetNewPrices] ${failedCount} of ${needLookup.length} ITAD lookups failed`);
+    }
     const updates: Array<{ steamAppId: number; itadGameId: string }> = [];
     for (const [steamAppId, itadGameId] of resolved) {
       updates.push({ steamAppId, itadGameId });

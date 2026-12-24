@@ -179,7 +179,9 @@ describe('syncPrices', () => {
     await syncPrices();
 
     // Should only look up games without ITAD IDs
-    expect(mockClient.lookupBySteamAppIds).toHaveBeenCalledWith([440], expect.any(Function));
+    expect(mockClient.lookupBySteamAppIds).toHaveBeenCalledWith(
+      [440], expect.any(Function), undefined, undefined, expect.any(Function),
+    );
     expect(mockBulkUpdateItadIds).toHaveBeenCalledWith([{ steamAppId: 440, itadGameId: 'tf2' }]);
   });
 
@@ -432,6 +434,40 @@ describe('syncPrices', () => {
 
     // itadToGame will be empty, so early return
     expect(result.stats).toEqual({ attempted: 0, succeeded: 0, failed: 0, skipped: 0 });
+  });
+
+  /** Every lookup of `failing` fails; ITAD knows no other game either. */
+  const failLookupsOf = (...failing: number[]) => makeMockITADClient({
+    lookupBySteamAppIds: vi.fn(async (ids: number[], _progress, _signal, _titles, onFailedLookup?: (id: number) => void) => {
+      for (const id of ids) if (failing.includes(id)) onFailedLookup?.(id);
+      return new Map();
+    }),
+    getOverview: vi.fn(async (ids: string[]) => ids.map((id) => makeOverview(id, 9.99, 19.99))),
+  });
+
+  it('logs partial when every lookup failed and no game has a link', async () => {
+    mockGetGamesForPriceSync.mockReturnValue([makeGame(1, 440, 'Unlinked A'), makeGame(2, 441, 'Unlinked B')]);
+    mockGetITADClient.mockReturnValue(failLookupsOf(440, 441));
+
+    const result = await syncPrices();
+
+    expect(result.stats).toEqual({ attempted: 2, succeeded: 0, failed: 2, skipped: 0 });
+    expect(mockCompleteSyncLog).toHaveBeenCalledExactlyOnceWith(42, 'partial', 0, undefined, 2, 2, 0);
+  });
+
+  it.each([
+    ['success when as many lookups failed as games were priced', 1, 'success'],
+    ['partial when more lookups failed than games were priced', 2, 'partial'],
+  ] as const)('logs %s', async (_case, failed, status) => {
+    mockGetGamesForPriceSync.mockReturnValue([
+      makeGame(1, 440, 'Linked', 'linked-entry'), makeGame(2, 441, 'Unlinked A'), makeGame(3, 442, 'Unlinked B'),
+    ]);
+    mockGetITADClient.mockReturnValue(failLookupsOf(...[441, 442].slice(0, failed)));
+
+    const result = await syncPrices();
+
+    expect(result.stats).toEqual({ attempted: 1 + failed, succeeded: 1, failed, skipped: 0 });
+    expect(mockCompleteSyncLog).toHaveBeenCalledExactlyOnceWith(42, status, 1, undefined, 1 + failed, failed, 0);
   });
 
   it('handles deal score calculation failure gracefully', async () => {

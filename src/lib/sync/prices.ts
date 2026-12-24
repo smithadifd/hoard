@@ -29,6 +29,7 @@ import type { MissReason } from './price-check-reasons';
 /** Why a followed game got no price from a run. */
 const MISS_LABELS: Record<MissReason, string> = {
   noId: 'no id',
+  failedLookup: 'failed lookup',
   sharedId: 'shared id',
   noAnswer: 'no answer',
   noPrice: 'no usable price',
@@ -59,6 +60,11 @@ function missLine(misses: Misses): string {
 function reportMisses(misses: Misses, succeeded: number, linked: number): string {
   console.log(`[PriceSync] Without a price: ${missLine(misses)}`);
   return `Priced ${succeeded} of ${linked} linked games. Without a price: ${missCounts(misses)}.`;
+}
+
+function runStatus(succeeded: number, attempted: number): 'success' | 'partial' {
+  const successRate = attempted > 0 ? succeeded / attempted : 1;
+  return successRate < (SUCCESS_RATE_THRESHOLDS['itad_prices'] ?? 0.5) ? 'partial' : 'success';
 }
 
 /** The entry's current price, or null when it has none or it is not in USD. */
@@ -109,6 +115,7 @@ export async function syncPrices(onProgress?: ProgressCallback, signal?: AbortSi
     // Every game ends in exactly one place: priced, or one list in `misses`.
     const misses: Misses = {
       noId: [],
+      failedLookup: [],
       sharedId: [],
       noAnswer: [],
       noPrice: [],
@@ -130,13 +137,14 @@ export async function syncPrices(onProgress?: ProgressCallback, signal?: AbortSi
 
     // Step 1: Resolve missing ITAD game IDs
     const gamesNeedingLookup = gamesToSync.filter((g) => !g.itadGameId);
+    const failedLookups = new Set<number>();
     if (gamesNeedingLookup.length > 0) console.log(`[PriceSync] Resolving ${gamesNeedingLookup.length} ITAD IDs`);
     if (gamesNeedingLookup.length > 0) {
       const appIds = gamesNeedingLookup.map((g) => g.steamAppId);
       const lookupResults = await client.lookupBySteamAppIds(appIds, (done, total) => {
         // Report lookup progress as "phase 1" of the sync
         onProgress?.(done, total + gamesToSync.length);
-      });
+      }, undefined, undefined, (appId) => failedLookups.add(appId));
 
       // Persist resolved ITAD IDs
       const updates: Array<{ steamAppId: number; itadGameId: string }> = [];
@@ -157,7 +165,8 @@ export async function syncPrices(onProgress?: ProgressCallback, signal?: AbortSi
     let linked = 0;
     for (const game of gamesToSync) {
       if (!game.itadGameId) {
-        misses.noId.push(game);
+        // Only an answer from ITAD may say that it does not know the game.
+        (failedLookups.has(game.steamAppId) ? misses.failedLookup : misses.noId).push(game);
         continue;
       }
       linked++;
@@ -168,15 +177,17 @@ export async function syncPrices(onProgress?: ProgressCallback, signal?: AbortSi
 
     console.log(`[PriceSync] Fetching prices for ${itadToGame.size} games`);
 
+    // A failed lookup counts as an attempt, so an outage shows in the run's status and health.
+    const attempted = linked + misses.failedLookup.length;
+
     if (itadToGame.size === 0) {
-      completeSyncLog(syncLogId, 'success', 0, undefined, 0, 0, getAndResetItadApiCalls());
+      completeSyncLog(syncLogId, runStatus(0, attempted), 0, undefined, attempted, attempted, getAndResetItadApiCalls());
       const message = reportMisses(misses, 0, linked);
       storeReasons();
       await runReleaseCheck();
-      return { stats: { attempted: 0, succeeded: 0, failed: 0, skipped: 0 }, syncLogId, message };
+      return { stats: { attempted, succeeded: 0, failed: attempted, skipped: 0 }, syncLogId, message };
     }
 
-    const attempted = linked;
     let succeeded = 0;
     const handled = new Set<number>();
     // Stores the reply to one overview request, one outcome per requested id.
@@ -293,7 +304,11 @@ export async function syncPrices(onProgress?: ProgressCallback, signal?: AbortSi
       try {
         const appIds = unanswered.map(([, game]) => game.steamAppId);
         const titles = new Map<number, string>();
-        const found = await client.lookupBySteamAppIds(appIds, undefined, signal, titles);
+        let failedCount = 0;
+        const found = await client.lookupBySteamAppIds(appIds, undefined, signal, titles, () => failedCount++);
+        if (failedCount > 0) {
+          console.log(`[PriceSync] ${failedCount} of ${appIds.length} lookups of unanswered games failed`);
+        }
         if (!signal?.aborted) {
           for (const [oldId, game] of unanswered) {
             const newId = relinkItadId(
@@ -328,12 +343,9 @@ export async function syncPrices(onProgress?: ProgressCallback, signal?: AbortSi
       }
     }
     const skipped = misses.sharedId.length + misses.noAnswer.length + misses.noPrice.length;
-    const failed = misses.failedBatch.length + misses.notSaved.length;
+    const failed = misses.failedLookup.length + misses.failedBatch.length + misses.notSaved.length;
 
-    const successRate = attempted > 0 ? succeeded / attempted : 1;
-    const threshold = SUCCESS_RATE_THRESHOLDS['itad_prices'] ?? 0.5;
-    const logStatus = successRate < threshold ? 'partial' : 'success';
-    completeSyncLog(syncLogId, logStatus, succeeded, undefined, attempted, failed, getAndResetItadApiCalls());
+    completeSyncLog(syncLogId, runStatus(succeeded, attempted), succeeded, undefined, attempted, failed, getAndResetItadApiCalls());
     const message = reportMisses(misses, succeeded, linked);
     storeReasons();
 

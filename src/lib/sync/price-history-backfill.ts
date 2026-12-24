@@ -15,8 +15,8 @@
  *   "All available" depth.
  * - Idempotent: the (gameId, store, snapshotDate) unique index on
  *   price_snapshots silently drops duplicates, so re-runs are safe.
- * - Backoff: after PRICE_HISTORY_GIVE_UP_MISSES consecutive failures, the
- *   game is stamped so the never-backfilled pool stops picking it up; the
+ * - Backoff: after PRICE_HISTORY_GIVE_UP_MISSES consecutive failures (an ITAD
+ *   outage is not one), the game is stamped so the never-backfilled pool stops picking it up; the
  *   reach-aware retry pool revisits it once per cooldown.
  * - Concurrency: a module-level guard prevents the cron and any manual
  *   trigger from running the loop concurrently. The second caller returns
@@ -38,7 +38,7 @@ import {
   incrementPriceHistoryMissCount,
   PRICE_HISTORY_GIVE_UP_MISSES,
 } from '../db/queries';
-import { isITADAuthError, isITADServerError } from '../itad/client';
+import { isITADAuthError, isITADOutage } from '../itad/client';
 import { SUCCESS_RATE_THRESHOLDS } from './health';
 import type { SyncResult, ProgressCallback } from './types';
 
@@ -194,9 +194,9 @@ async function runBackfill(
             `[PriceHistoryBackfill] Failed for "${game.title}" (${game.id}):`,
             error,
           );
-          // An ITAD outage (5xx) says nothing about this game, so it must not
-          // push the game into miss-count backoff.
-          if (!isITADServerError(error)) incrementPriceHistoryMissCount(game.id, fetchedLink);
+          // An ITAD outage (a 5xx or a failed lookup) says nothing about this game,
+          // so it must not push the game into miss-count backoff.
+          if (!isITADOutage(error)) incrementPriceHistoryMissCount(game.id, fetchedLink);
           totalFailed++;
           onProgress?.(totalAttempted, totalAttempted + candidates.length, {
             gameName: game.title,
