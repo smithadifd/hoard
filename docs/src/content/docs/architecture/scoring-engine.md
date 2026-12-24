@@ -199,7 +199,7 @@ A backfill stamp alone does not waive continuity: it also records give-ups and e
 
 Every result also carries `trackingSince`, the earliest usable price day. Any doubt about the history gives `unknown` or `first-recorded`, never `new`.
 
-The Deals page's *New ATLs* view uses the same test for "no earlier price at or under this one" (`noEarlierRowAtOrUnderSql`), with the same usable rows, so the view and the `new` verdict agree.
+The Deals page's *New ATLs* view uses the same test (`newLowSql`), with the same usable rows, so the view and the `new` verdict agree: there is a usable price from an earlier day, and none of the earlier ones is at or under this one. Prices fetched with an IsThereAnyDeal link that was replaced since do not count, in the view or in the verdict.
 
 ### Where the verdict shows
 

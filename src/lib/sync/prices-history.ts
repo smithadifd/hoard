@@ -6,7 +6,8 @@
  * sync — this backfill fills in everything ITAD has tracked before then.
  *
  * Idempotent: relies on the unique (gameId, store, snapshotDate) index
- * added in migration 0005 to drop duplicate change events on the same day.
+ * added in migration 0005 to drop duplicate change events on the same day. Only a
+ * price of an earlier link gives way to the new one.
  */
 
 import { getEffectiveConfig } from '../config';
@@ -26,6 +27,7 @@ export interface BackfillResult {
   gameId: number;
   /** Everything the last request returned: `inserted + skipped + unusable`. */
   events: number;
+  /** Stored, on a free store and day or in place of a price of an earlier link. */
   inserted: number;
   /** Not added: there was already a price from that store and day, maybe a different one. */
   skipped: number;
