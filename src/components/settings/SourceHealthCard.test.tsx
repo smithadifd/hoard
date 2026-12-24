@@ -58,7 +58,7 @@ describe('SourceHealthCard icon', () => {
 describe('SourceHealthCard run note', () => {
   const HISTORY = 'price-history-backfill';
   const NOTE =
-    "Run fetches price history for one batch of games that still need it. Opening a game's page fetches that game's history if it is due.";
+    "Run fetches price history for one batch of games that still need it. Opening a game's page fetches that game's history too, but may skip it if Hoard already has it or has tried before.";
 
   function registered(def: SyncSourceDef): SourceEntry {
     return { ...entry(def.key, def.label), supportsManualRun: def.supportsManualRun, runNote: def.runNote };

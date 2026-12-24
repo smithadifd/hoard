@@ -73,10 +73,11 @@ export const SYNC_SOURCES: SyncSourceDef[] = [
     taskName: 'price-history-backfill',
     supportsManualRun: true,
     manualRunType: 'price-history-backfill',
-    // "Still need it" is selectBatch in price-history-backfill.ts; "due" is
-    // selfHealDisposition, which the ensure-history route asks on every page open.
+    // "Still need it" is selectBatch in price-history-backfill.ts. "May skip it" is
+    // selfHealDisposition, which the ensure-history route asks on every page open: a
+    // game tried before is sometimes due again and sometimes never.
     runNote:
-      "Run fetches price history for one batch of games that still need it. Opening a game's page fetches that game's history if it is due.",
+      "Run fetches price history for one batch of games that still need it. Opening a game's page fetches that game's history too, but may skip it if Hoard already has it or has tried before.",
   },
   {
     key: 'price-history-prime',
