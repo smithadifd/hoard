@@ -12,7 +12,13 @@
  * It does not see: a loop in TypeScript that sends one statement per price row;
  * a statement behind a condition that the made-up data does not meet, such as a
  * filter value that is not in VARIANTS; a server component below a page that
- * reads the database itself; pages and API routes other than those named here.
+ * reads the database itself; pages and API routes other than those named here;
+ * a read sent through $client, which passes the logger by. The game page is opened
+ * for one owned game, without parameters. A statement text that is sent several
+ * times is planned once, with its first parameters.
+ *
+ * It can report a harmless lookup: one by id, one that uses only the game, or one
+ * beside a list that has already been reduced to a few price rows.
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import Database from 'better-sqlite3';
@@ -71,6 +77,31 @@ function planOf(query: string, params: unknown[]): PlanStep {
 const RERUN = /^CORRELATED /;
 const RUN_ONCE = /^(REUSE )?(SCALAR|LIST) SUBQUERY/;
 const ONE_ROW = /USING INTEGER PRIMARY KEY \(rowid=\?\)/;
+/** A step that builds a list first, or row by row, and the name later steps read it by. */
+const BUILDS = /^(?:MATERIALIZE|CO-ROUTINE) (.+)$/;
+/** A step that reads a table or a built list. An alias may hold spaces. */
+const READS = /^(?:SCAN|SEARCH) (.+?)(?: EXISTS| LEFT-JOIN| USING .*| VIRTUAL TABLE .*)*$/;
+
+/** The words, quoted names and signs of a statement. Comments are matched too, so that nothing in them counts. */
+const TOKENS = /--.*|\/\*[^]*?\*\/|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|'(?:[^']|'')*'|[\w$\u0080-\uffff]+|\S/g;
+
+/** Each word of the statement that can be a name, without its quotes and in lower case; undefined for a sign. */
+function namesIn(query: string): Array<string | undefined> {
+  const tokens = (query.match(TOKENS) ?? []).filter((token) => !/^(--|\/\*)/.test(token));
+  return tokens.map((token) => {
+    if (/^["`'[]./.test(token)) return token.slice(1, -1).replace(/(["`'])\1/g, '$1').toLowerCase();
+    return /^[\w$\u0080-\uffff]/.test(token) ? token.toLowerCase() : undefined;
+  });
+}
+
+/** `name alias` and `name AS alias`, for each of these names. A keyword after a name is taken too; no step has that name. */
+function aliasesOf(names: Set<string>, query: string): Array<[name: string, alias: string]> {
+  const words = namesIn(query);
+  return words.flatMap((name, i) => {
+    const alias = words[i + 1] === 'as' ? words[i + 2] : words[i + 1];
+    return name && names.has(name) && alias ? [[name, alias] as [string, string]] : [];
+  });
+}
 
 /**
  * Each price lookup in a statement that runs again for every price row another
@@ -85,33 +116,57 @@ const ONE_ROW = /USING INTEGER PRIMARY KEY \(rowid=\?\)/;
  *
  * The plan does not say which step beside a subquery its value comes from. So a
  * lookup that uses only the game is reported too when price rows are read beside it.
+ *
+ * A list built from price rows counts as price rows itself, and so does a list
+ * built from that list. A step that reads a name nobody knows is an error, because
+ * it could be price rows.
  */
 function repeatedPriceLookups(query: string, params: unknown[] = []): string[] {
-  // The plan names a table by its alias. A keyword that follows the table name is taken too; no step has that name.
-  const names = new Set(['price_snapshots']);
-  for (const [, alias] of query.matchAll(/\bprice_snapshots"?\s+(?:as\s+)?"?(\w+)/gi)) names.add(alias);
+  const plan = planOf(query, params);
+  const lists = buildSteps(plan);
+  const tables = testDb.$client.prepare("SELECT lower(name) FROM sqlite_master WHERE type = 'table'").pluck().all() as string[];
 
-  const readsPrices = ({ detail }: PlanStep) => names.has(/^(?:SCAN|SEARCH) (\S+)/.exec(detail)?.[1] ?? '');
+  /** Every name a step may read, and whether it holds price rows. A name used twice in a statement holds them if either does. */
+  const holdsPrices = new Map<string, boolean>();
+  const learn = (name: string, prices: boolean) => void holdsPrices.set(name, prices || holdsPrices.get(name) === true);
+  for (const table of tables) learn(table, table === 'price_snapshots');
+  for (const { name } of lists) learn(name, false);
+  const aliases = aliasesOf(new Set(holdsPrices.keys()), query);
+
+  const readsPrices = ({ detail }: PlanStep): boolean => {
+    const name = READS.exec(detail)?.[1];
+    if (name === undefined) return false;
+    const prices = holdsPrices.get(name.toLowerCase());
+    if (prices === undefined) throw new Error(`The plan reads "${name}", which is no table, alias or list known here, in: ${query}`);
+    return prices;
+  };
   const isScan = (step: PlanStep) => readsPrices(step) && !ONE_ROW.test(step.detail);
   /** The step that gives this one many price rows: itself, or one inside the list it builds. */
   const priceRows = (step: PlanStep): PlanStep | undefined => {
     if (isScan(step)) return step;
     if (RERUN.test(step.detail) || RUN_ONCE.test(step.detail)) return undefined;
-    return firstOf(step.children, priceRows);
+    return priceRowsAmong(step.children);
   };
+  const priceRowsAmong = (steps: PlanStep[]): PlanStep | undefined => {
+    const byId = steps.some((step) => readsPrices(step) && ONE_ROW.test(step.detail));
+    const idLists = byId ? steps.filter(({ detail }) => /LIST SUBQUERY/.test(detail)) : [];
+    return firstOf(steps, priceRows) ?? firstOf(idLists, (list) => priceRowsAmong(list.children));
+  };
+
+  // A list can be built from another list, so repeat until no further name turns out to hold price rows.
+  const known = () => [...holdsPrices.values()].filter(Boolean).length;
+  for (let before = -1; before < known(); ) {
+    before = known();
+    for (const [name, alias] of aliases) learn(alias, holdsPrices.get(name) === true);
+    for (const { name, step } of lists) learn(name, priceRowsAmong(step.children) !== undefined);
+  }
 
   const found: string[] = [];
   const visit = (step: PlanStep, above: PlanStep[], repeatedBy: PlanStep | undefined): void => {
     const beside = above.at(-1)?.children.filter((other) => other !== step) ?? [];
     let driver = repeatedBy;
     if (RUN_ONCE.test(step.detail)) driver = undefined;
-    if (RERUN.test(step.detail)) {
-      const byId = beside.some((other) => readsPrices(other) && ONE_ROW.test(other.detail));
-      driver =
-        firstOf(beside, priceRows) ??
-        (byId ? firstOf(beside, (other) => (/LIST SUBQUERY/.test(other.detail) ? firstOf(other.children, priceRows) : undefined)) : undefined) ??
-        driver;
-    }
+    if (RERUN.test(step.detail)) driver = priceRowsAmong(beside) ?? driver;
     if (readsPrices(step)) {
       const outer = isScan(step) ? beside.slice(0, above.at(-1)?.children.indexOf(step)).find(isScan) : undefined;
       const by = driver ?? outer;
@@ -119,16 +174,22 @@ function repeatedPriceLookups(query: string, params: unknown[] = []): string[] {
     }
     for (const child of step.children) visit(child, [...above, step], driver);
   };
-  visit(planOf(query, params), [], undefined);
+  visit(plan, [], undefined);
   return [...new Set(found)].sort().map((lookup) => {
     const times = found.filter((other) => other === lookup).length;
     return times > 1 ? `${lookup}, ${times} times` : lookup;
   });
 }
 
+/** The steps that build a list, at any depth. */
+function buildSteps(step: PlanStep): Array<{ name: string; step: PlanStep }> {
+  const name = BUILDS.exec(step.detail)?.[1].toLowerCase();
+  return [...(name ? [{ name, step }] : []), ...step.children.flatMap(buildSteps)];
+}
+
 /** `SEARCH ps USING INDEX some_idx (game_id=?)` as `ps (game_id=?)`. */
 function brief({ detail }: PlanStep): string {
-  const table = detail.split(' ')[1];
+  const table = READS.exec(detail)?.[1];
   return `${table} ${/\(.*\)$/.exec(detail)?.[0] ?? '(every row)'}`;
 }
 
@@ -221,41 +282,57 @@ const PRIOR_LOW = 'ps_prior (game_id=? AND snapshot_date<?)';
 const LOW_IN_WINDOW = 'ps_atl (game_id=? AND snapshot_date>?)';
 
 /**
- * Reads that do repeat a price lookup, each exact step with the reason it is
- * accepted. Any other step fails, and so does an entry that no longer matches.
+ * Reads that do repeat a price lookup: for each of their statements that does, its
+ * exact steps with the reason each is accepted. A statement with any other set of
+ * steps fails, and so does an entry that no longer matches.
  */
-const EXCEPTIONS: Record<string, Record<string, string>> = {
-  'dashboard.ts recentAtls': {
-    [`${PRIOR_LOW} per row of ps_new (game_id=? AND snapshot_date>?), 2 times`]:
-      'The new-low check (newLowSql) of the rows flagged as a low in the last days, not of the whole history.',
-  },
-  deals: {
-    [`${PRIOR_LOW} per row of ${LOW_IN_WINDOW}, 2 times`]:
-      'The new-low check of the rows flagged as a low in the chosen days, not of the whole history.',
-    [`${PRIOR_LOW} per row of ${LOW_IN_WINDOW}, 4 times`]:
-      'The same check in the statement that also sorts by the date of the low.',
-    [`${PRIOR_LOW} per row of ps (game_id=?), 2 times`]:
-      'The date of the low. MAX walks from the newest day and stops at the first new low, which the filter put in the chosen days.',
-    [`ps (game_id=?) per row of ${LOW_IN_WINDOW}, 2 times`]:
-      'Not repeated: it uses only the game, and the EXISTS beside it gives each game at most once. The plan cannot tell.',
-  },
-  'game: getPriceHistory': {
-    'ps2 (game_id=? AND snapshot_date=?) per row of ps (game_id=?)':
-      'The cheapest store of the day: it reads the rows of one game on one day, found by the index.',
-  },
+const EXCEPTIONS: Record<string, Array<Record<string, string>>> = {
+  'dashboard.ts recentAtls': [
+    {
+      [`${PRIOR_LOW} per row of ps_new (game_id=? AND snapshot_date>?), 2 times`]:
+        'The new-low check (newLowSql) of the rows flagged as a low in the last days, not of the whole history.',
+    },
+  ],
+  deals: [
+    // The counts.
+    {
+      [`${PRIOR_LOW} per row of ${LOW_IN_WINDOW}, 2 times`]:
+        'The new-low check of the rows flagged as a low in the chosen days, not of the whole history.',
+    },
+    // The list, which also shows the date of the low and sorts by it.
+    {
+      [`${PRIOR_LOW} per row of ${LOW_IN_WINDOW}, 4 times`]: 'The same check.',
+      [`${PRIOR_LOW} per row of ps (game_id=?), 2 times`]:
+        'The date of the low. MAX walks from the newest day and stops at the first new low, which the filter put in the chosen days.',
+      [`ps (game_id=?) per row of ${LOW_IN_WINDOW}, 2 times`]:
+        'Not repeated: it uses only the game, and the EXISTS beside it gives each game at most once. The plan cannot tell, so in this one statement a lookup that does repeat, with the same alias and index, would pass in its place.',
+    },
+  ],
+  'game: getPriceHistory': [
+    {
+      'ps2 (game_id=? AND snapshot_date=?) per row of ps (game_id=?)':
+        'The cheapest store of the day: it reads the rows of one game on one day, found by the index.',
+    },
+  ],
 };
 
-/** Runs the reads and returns the lookups that break the rule, and how many price statements were checked. */
-async function check(run: () => unknown): Promise<{ steps: string[]; priceStatements: number }> {
+/**
+ * Runs the reads and checks every statement they send. Returns the lookups that
+ * break the rule, as one list for each statement that has any, and how many
+ * statements read prices.
+ */
+async function check(run: () => unknown): Promise<{ steps: string[][]; priceStatements: number }> {
   statements = [];
   await run();
-  const sent = new Map(statements.map((statement) => [statement.query, statement]));
-  const priceReads = [...sent.values()].filter(({ query }) => query.includes('price_snapshots'));
-  const steps = priceReads.flatMap(({ query, params }) => repeatedPriceLookups(query, params));
-  return { steps: [...new Set(steps)].sort(), priceStatements: priceReads.length };
+  const sent = [...new Map(statements.map((statement) => [statement.query, statement])).values()];
+  const steps = sent.map(({ query, params }) => repeatedPriceLookups(query, params)).filter((found) => found.length > 0);
+  return { steps: inOrder(steps), priceStatements: sent.filter(({ query }) => /price_snapshots/i.test(query)).length };
 }
 
-const accepted = (name: string) => Object.keys(EXCEPTIONS[name] ?? {}).sort();
+/** Each different list once, in a fixed order. */
+const inOrder = (lists: string[][]) => [...new Map(lists.map((list) => [list.join('\n'), list])).entries()].sort().map(([, list]) => list);
+
+const accepted = (name: string) => inOrder((EXCEPTIONS[name] ?? []).map((statement) => Object.keys(statement).sort()));
 
 // ---------------------------------------------------------------------------
 
@@ -292,8 +369,8 @@ beforeEach(() => {
 
 describe('no price lookup runs again for every price row', () => {
   it('in the lists of src/lib/pageReads', async () => {
-    const broken: Record<string, string[]> = {};
-    const expected: Record<string, string[]> = {};
+    const broken: Record<string, string[][]> = {};
+    const expected: Record<string, string[][]> = {};
     const reads = await listedReads();
     for (const [name, read] of reads) {
       const { steps } = await check(() => VARIANTS.forEach((params) => read('default', libraryFilters(params))));
@@ -356,6 +433,24 @@ describe('the rule', () => {
     ['price rows found by a list of their ids', sql`SELECT (SELECT MIN(x.price_current) FROM price_snapshots x WHERE x.game_id = p.game_id) FROM price_snapshots p
       WHERE p.id IN (SELECT y.id FROM price_snapshots y WHERE y.discount_percent > 0)`],
     ['a join of price rows with price rows', sql`SELECT COUNT(*) FROM price_snapshots p JOIN price_snapshots x ON x.game_id = p.game_id AND x.snapshot_date < p.snapshot_date`],
+    ['a list built from price rows, read again for each of its rows', sql`WITH history AS MATERIALIZED (SELECT * FROM price_snapshots)
+      SELECT (SELECT MIN(history.price_current) FROM history WHERE history.game_id = q.game_id) FROM history q`],
+    ['the same, under aliases of the list', sql`WITH History AS MATERIALIZED (SELECT * FROM price_snapshots)
+      SELECT (SELECT MIN(x.price_current) FROM HISTORY x WHERE x.game_id = q.game_id) FROM history AS q`],
+    ['the same, for a list built from that list', sql`WITH history AS MATERIALIZED (SELECT * FROM price_snapshots), cheap AS MATERIALIZED (SELECT * FROM history WHERE price_current < 20)
+      SELECT (SELECT MIN(x.price_current) FROM cheap x WHERE x.game_id = q.game_id) FROM cheap q`],
+    ['a list of price rows joined with itself', sql`WITH history AS MATERIALIZED (SELECT * FROM price_snapshots)
+      SELECT COUNT(*) FROM history p JOIN history x ON x.game_id = p.game_id AND x.snapshot_date < p.snapshot_date`],
+    ['a list of price rows found by their ids', sql`WITH sale AS MATERIALIZED (SELECT * FROM price_snapshots p WHERE p.id IN (SELECT y.id FROM price_snapshots y WHERE y.discount_percent > 0))
+      SELECT ${pick(sql`sale.game_id`)} FROM sale`],
+    ['an alias in brackets', sql`SELECT (SELECT MIN(x.price_current) FROM price_snapshots x WHERE x.game_id = p.game_id) FROM price_snapshots [p]`],
+    ['an alias in backticks', sql`SELECT (SELECT MIN(x.price_current) FROM price_snapshots x WHERE x.game_id = p.game_id) FROM price_snapshots AS \`p\``],
+    ['an alias in double quotes', sql`SELECT (SELECT MIN(x.price_current) FROM price_snapshots x WHERE x.game_id = "price row".game_id) FROM "price_snapshots" as "price row"`],
+    ['an alias in single quotes', sql`SELECT (SELECT MIN(x.price_current) FROM price_snapshots x WHERE x.game_id = p.game_id) FROM price_snapshots 'p'`],
+    ['an alias after a comment', sql`SELECT (SELECT MIN(x.price_current) FROM price_snapshots x WHERE x.game_id = p.game_id) FROM price_snapshots /* all */ p`],
+    // Harmless, one row per game, but the plan does not say how many rows a list is reduced to.
+    ['a join with the newest day of each game', sql`SELECT p.id FROM (SELECT game_id, MAX(snapshot_date) AS day FROM price_snapshots GROUP BY game_id) n
+      JOIN price_snapshots p ON p.game_id = n.game_id AND p.snapshot_date = n.day`],
   ])('finds %s', (_what, statement) => {
     expect(lookups(statement)).toHaveLength(1);
   });
@@ -368,9 +463,16 @@ describe('the rule', () => {
     ['the row of one pick per game, in the columns', sql`SELECT (SELECT p.price_current FROM price_snapshots p WHERE p.id = ${pick(sql`g.id`)}) FROM games g`],
     ['a lookup of the game by its key for each price row', sql`SELECT p.id FROM price_snapshots p WHERE ${queries.currentLinkSql(sql`p`)}`],
     ['a price lookup that runs once', sql`SELECT * FROM price_snapshots p WHERE p.price_current > (SELECT AVG(x.price_current) FROM price_snapshots x)`],
-    ['a join with the newest day of each game', sql`SELECT p.id FROM (SELECT game_id, MAX(snapshot_date) AS day FROM price_snapshots GROUP BY game_id) n
-      JOIN price_snapshots p ON p.game_id = n.game_id AND p.snapshot_date = n.day`],
   ])('accepts %s', (_what, statement) => {
     expect(lookups(statement)).toEqual([]);
+  });
+
+  it('checks a statement that writes the table in capitals', async () => {
+    const slow = sql`SELECT (SELECT MIN(X.price_current) FROM PRICE_SNAPSHOTS X WHERE X.game_id = P.game_id) FROM PRICE_SNAPSHOTS P`;
+    expect(await check(() => testDb.all(slow))).toEqual({ steps: [['X (game_id=?) per row of P (every row)']], priceStatements: 1 });
+  });
+
+  it('fails on a name it does not know, and says which and where', () => {
+    expect(() => lookups(sql`SELECT value FROM json_each('[1]')`)).toThrow(/reads "json_each", .* in: SELECT value FROM json_each/);
   });
 });
