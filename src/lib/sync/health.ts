@@ -6,7 +6,7 @@
  */
 
 import type { SyncStats } from './types';
-import { getRecentSyncStats, getSyncLogsSince, getSetting, setSetting, getSteamPlaytimeUserIds } from '../db/queries';
+import { getRecentSyncStats, getSyncRunsBefore, getSyncLogsSince, getSetting, setSetting, getSteamPlaytimeUserIds } from '../db/queries';
 import { getDiscordClient } from '../discord/client';
 import { emitNotification } from '../notifications/dispatch';
 
@@ -25,6 +25,17 @@ export const SUCCESS_RATE_THRESHOLDS: Record<string, number> = {
 export const MIN_ATTEMPTS_FOR_ALERT: Record<string, number> = {
   'price-history-backfill': 10,
 };
+
+// One failed IsThereAnyDeal lookup is no outage. A run of these sources with fewer
+// attempts alerts only when the run before it failed too.
+const MIN_ATTEMPTS_FOR_ONE_RUN: Record<string, number> = {
+  itad_prices: 3,
+  'price-history-backfill': 3,
+};
+
+// How many earlier runs are read to find the run before: 25 days of the price check
+// (every 12 hours by default), 50 nights of the history job.
+export const LOOK_BACK_RUNS = 50;
 
 // Sources where a skipped item is an expected outcome, not a failure: a wishlist
 // game with too few reviews has no playtime sample to take, and that says
@@ -61,10 +72,25 @@ export function syncSuccessRate(source: string, stats: Pick<SyncStats, 'attempte
 }
 
 /**
+ * Whether the last earlier run that says anything about the source failed. A completed run
+ * without attempts says nothing, nor does one still under way, which has no counts yet. A
+ * run in which the source answered ends a row of failures, whatever its status.
+ */
+function runBeforeFailed(source: string, syncLogId: number): boolean {
+  for (const run of getSyncRunsBefore(source, syncLogId, LOOK_BACK_RUNS)) {
+    const attempted = run.itemsAttempted ?? 0;
+    if ((run.itemsProcessed ?? 0) > 0 || attempted > (run.itemsFailed ?? 0)) return false;
+    if (attempted > 0 || run.status === 'error') return true;
+  }
+  return false;
+}
+
+/**
  * Evaluate sync health after a completed run.
  * If success rate is below threshold, send an amber Discord ops alert.
+ * `syncLogId` is the run's own row; the runs before it are found relative to it.
  */
-export async function evaluateSyncHealth(source: string, stats: SyncStats): Promise<void> {
+export async function evaluateSyncHealth(source: string, stats: SyncStats, syncLogId?: number): Promise<void> {
   const threshold = SUCCESS_RATE_THRESHOLDS[source];
   if (threshold === undefined || stats.attempted === 0) return;
 
@@ -76,9 +102,27 @@ export async function evaluateSyncHealth(source: string, stats: SyncStats): Prom
 
   const rate = syncSuccessRate(source, stats);
   if (rate >= threshold) return;
+  const okCount = Math.round(rate * stats.attempted);
+
+  const minForOneRun = MIN_ATTEMPTS_FOR_ONE_RUN[source] ?? 0;
+  if (stats.attempted < minForOneRun) {
+    let noAlertBecause: string | null = 'no failed run before it';
+    try {
+      if (syncLogId === undefined) throw new Error('No sync_log id');
+      if (runBeforeFailed(source, syncLogId)) noAlertBecause = null;
+    } catch {
+      noAlertBecause = 'the runs before it could not be read';
+    }
+    if (noAlertBecause) {
+      console.log(
+        `[SyncHealth] ${source}: ${okCount}/${stats.attempted} succeeded, no alert: fewer than ${minForOneRun} attempts and ${noAlertBecause}`,
+      );
+      return;
+    }
+  }
+
   const now = Date.now();
   if (inAlertCooldown(source, now)) return;
-  const okCount = Math.round(rate * stats.attempted);
 
   // Fetch recent runs for context
   const recentRuns = getRecentSyncStats(source, 5);

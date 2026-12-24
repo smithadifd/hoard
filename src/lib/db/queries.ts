@@ -2785,6 +2785,27 @@ export function getRecentSyncStats(source: string, limit: number = 5) {
     .all();
 }
 
+/**
+ * The runs of one source that started before the run with this `sync_log` id, latest first.
+ * `limit` counts rows, whatever their status, so the read stays small in a long log.
+ */
+export function getSyncRunsBefore(source: string, syncLogId: number, limit: number) {
+  const db = getDb();
+  return db
+    .select({
+      status: syncLog.status,
+      itemsProcessed: syncLog.itemsProcessed,
+      itemsAttempted: syncLog.itemsAttempted,
+      itemsFailed: syncLog.itemsFailed,
+    })
+    .from(syncLog)
+    .where(and(eq(syncLog.source, source), lt(syncLog.id, syncLogId)))
+    // Start times have a resolution of one second; the id settles a tie.
+    .orderBy(desc(syncLog.startedAt), desc(syncLog.id))
+    .limit(limit)
+    .all();
+}
+
 export function getSyncLogsSince(source: string, sinceDate: string) {
   const db = getDb();
   return db

@@ -9,6 +9,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 const evaluateSyncHealth = vi.fn().mockResolvedValue(undefined);
 const syncReviews = vi.fn();
+const syncPrices = vi.fn();
+const syncPriceHistoryBackfill = vi.fn();
 const isDraining = vi.fn().mockReturnValue(false);
 
 vi.mock('@/lib/sync/health', () => ({ evaluateSyncHealth: (...a: unknown[]) => evaluateSyncHealth(...a) }));
@@ -29,12 +31,12 @@ vi.mock('@/lib/config', () => ({
     cronBackup: '0 0 1 1 *',
   }),
 }));
-vi.mock('@/lib/sync/prices', () => ({ syncPrices: vi.fn() }));
+vi.mock('@/lib/sync/prices', () => ({ syncPrices: () => syncPrices() }));
 vi.mock('@/lib/sync/library', () => ({ syncLibrary: vi.fn() }));
 vi.mock('@/lib/sync/wishlist', () => ({ syncWishlist: vi.fn() }));
 vi.mock('@/lib/sync/reviews', () => ({ syncReviews: () => syncReviews() }));
 vi.mock('@/lib/sync/steam-playtime', () => ({ syncSteamPlaytime: vi.fn() }));
-vi.mock('@/lib/sync/price-history-backfill', () => ({ syncPriceHistoryBackfill: vi.fn() }));
+vi.mock('@/lib/sync/price-history-backfill', () => ({ syncPriceHistoryBackfill: () => syncPriceHistoryBackfill() }));
 vi.mock('@/lib/sync/metadata', () => ({ refreshMetadata: vi.fn() }));
 vi.mock('@/lib/sync/backup', () => ({ runDatabaseBackup: vi.fn() }));
 vi.mock('@/lib/notifications/dispatch', () => ({ emitNotification: vi.fn() }));
@@ -96,7 +98,23 @@ describe('instrumentation -> scheduler -> sync health', () => {
     const { runTaskNow } = await import('./index');
     await runTaskNow('review-enrichment');
 
-    expect(evaluateSyncHealth).toHaveBeenCalledWith('reviews', stats);
+    expect(evaluateSyncHealth).toHaveBeenCalledWith('reviews', stats, 1);
+  });
+
+  // The look at the run before starts from the run's own row.
+  it.each([
+    ['price-check', 'itad_prices', syncPrices],
+    ['price-history-backfill', 'price-history-backfill', syncPriceHistoryBackfill],
+  ])('passes the sync_log id of the %s run', async (task, source, job) => {
+    const stats = { attempted: 1, succeeded: 0, failed: 1, skipped: 0 };
+    job.mockResolvedValueOnce({ stats, syncLogId: 42 });
+
+    const { register } = await import('@/instrumentation');
+    await register();
+    const { runTaskNow } = await import('./index');
+    await runTaskNow(task);
+
+    expect(evaluateSyncHealth).toHaveBeenCalledExactlyOnceWith(source, stats, 42);
   });
 
   it('schedules no HLTB task and keeps the Steam reviewer-hours tasks', async () => {
