@@ -2035,9 +2035,10 @@ describe('sync log', () => {
 
 describe('price snapshots', () => {
   it('inserts and retrieves latest snapshot', () => {
-    const gameId = seedGame(testDb, { steamAppId: 440, title: 'TF2' });
+    const gameId = seedGame(testDb, { steamAppId: 440, title: 'TF2', itadGameId: 'link' });
     insertPriceSnapshot({
       gameId,
+      fetchedItadId: 'link',
       store: 'steam',
       priceCurrent: 9.99,
       priceRegular: 19.99,
@@ -2076,9 +2077,10 @@ describe('price snapshots', () => {
   });
 
   it('keeps the second same-day live write for one game and store', () => {
-    const gameId = seedGame(testDb, { steamAppId: 440, title: 'TF2' });
+    const gameId = seedGame(testDb, { steamAppId: 440, title: 'TF2', itadGameId: 'link' });
     insertPriceSnapshot({
       gameId,
+      fetchedItadId: 'link',
       store: 'steam',
       priceCurrent: 9.99,
       priceRegular: 19.99,
@@ -2099,6 +2101,7 @@ describe('price snapshots', () => {
 
     insertPriceSnapshot({
       gameId,
+      fetchedItadId: 'link',
       store: 'steam',
       priceCurrent: 4.99,
       priceRegular: 29.99,
@@ -2128,7 +2131,7 @@ describe('price snapshots', () => {
   });
 
   it('overwrites a same-day backfill row with the live write', () => {
-    const gameId = seedGame(testDb, { steamAppId: 570, title: 'Dota 2' });
+    const gameId = seedGame(testDb, { steamAppId: 570, title: 'Dota 2', itadGameId: 'link' });
     const today = new Date().toISOString().split('T')[0];
     const backfill = bulkInsertPriceSnapshots([
       {
@@ -2140,11 +2143,12 @@ describe('price snapshots', () => {
         currency: 'GBP',
         snapshotDate: today,
       },
-    ]);
+    ], 'link');
     expect(backfill).toEqual({ inserted: 1, skipped: 0 });
 
     insertPriceSnapshot({
       gameId,
+      fetchedItadId: 'link',
       store: 'steam',
       priceCurrent: 5,
       priceRegular: 25,
@@ -2170,10 +2174,11 @@ describe('price snapshots', () => {
   });
 
   it('does not let a same-day backfill overwrite a live row', () => {
-    const gameId = seedGame(testDb, { steamAppId: 730, title: 'CS2' });
+    const gameId = seedGame(testDb, { steamAppId: 730, title: 'CS2', itadGameId: 'link' });
     const today = new Date().toISOString().split('T')[0];
     insertPriceSnapshot({
       gameId,
+      fetchedItadId: 'link',
       store: 'steam',
       priceCurrent: 14.99,
       priceRegular: 19.99,
@@ -2197,7 +2202,7 @@ describe('price snapshots', () => {
         currency: 'JPY',
         snapshotDate: today,
       },
-    ]);
+    ], 'link');
     expect(backfill).toEqual({ inserted: 0, skipped: 1 });
 
     const after = testDb.select().from(schema.priceSnapshots).all();
@@ -2205,9 +2210,10 @@ describe('price snapshots', () => {
   });
 
   it('keeps same-day rows for different stores separate', () => {
-    const gameId = seedGame(testDb, { steamAppId: 620, title: 'Portal 2' });
+    const gameId = seedGame(testDb, { steamAppId: 620, title: 'Portal 2', itadGameId: 'link' });
     insertPriceSnapshot({
       gameId,
+      fetchedItadId: 'link',
       store: 'steam',
       priceCurrent: 4.99,
       priceRegular: 9.99,
@@ -2220,6 +2226,7 @@ describe('price snapshots', () => {
     });
     insertPriceSnapshot({
       gameId,
+      fetchedItadId: 'link',
       store: 'gog',
       priceCurrent: 7.49,
       priceRegular: 9.99,
@@ -3887,10 +3894,11 @@ describe('one latest price', () => {
   });
 
   it('a same-day live upsert stamps observed_at, keeps created_at, and is the latest price', () => {
-    const gameId = seedGame(testDb, { steamAppId: 503, title: 'Upsert' });
+    const gameId = seedGame(testDb, { steamAppId: 503, title: 'Upsert', itadGameId: 'link' });
     const today = new Date().toISOString().split('T')[0];
     insertPriceSnapshot({
       gameId,
+      fetchedItadId: 'link',
       store: 'steam',
       priceCurrent: 4.99,
       priceRegular: 9.99,
@@ -3912,6 +3920,7 @@ describe('one latest price', () => {
 
     insertPriceSnapshot({
       gameId,
+      fetchedItadId: 'link',
       store: 'steam',
       priceCurrent: 9.99,
       priceRegular: 9.99,
@@ -4073,7 +4082,9 @@ describe('persisted notification prices', () => {
 
   function fixture(kind: 'explicit' | 'auto', price: number) {
     vi.useFakeTimers();
-    const gameId = seedGame(testDb, { steamAppId: 999, title: 'Ordinary multi-store sync', isReleased: true });
+    const gameId = seedGame(testDb, {
+      steamAppId: 999, title: 'Ordinary multi-store sync', isReleased: true, itadGameId: 'link',
+    });
     seedUserGame(testDb, gameId, { isWatchlisted: true, isWishlisted: true });
     seedPriceSnapshot(testDb, gameId, {
       store: 'steam', snapshotDate: '2026-12-19', priceCurrent: 20,
@@ -4086,7 +4097,7 @@ describe('persisted notification prices', () => {
     function observe(store: string, currentPrice: number, hour: string) {
       vi.setSystemTime(new Date(`2026-12-20T${hour}:00:00.000Z`));
       insertPriceSnapshot({
-        gameId, store, priceCurrent: currentPrice, priceRegular: 20,
+        gameId, fetchedItadId: 'link', store, priceCurrent: currentPrice, priceRegular: 20,
         discountPercent: 100 - currentPrice * 5, isHistoricalLow: true,
         historicalLowPrice: Math.min(price, currentPrice), dealScore: 90,
       });
@@ -4132,7 +4143,7 @@ describe('persisted notification prices', () => {
       // The original row keeps its creation time on live upsert.
       vi.setSystemTime(new Date('2026-12-20T18:00:00.000Z'));
       insertPriceSnapshot({
-        gameId, store: 'steam', priceCurrent: 5, priceRegular: 20,
+        gameId, fetchedItadId: 'link', store: 'steam', priceCurrent: 5, priceRegular: 20,
         discountPercent: 75, isHistoricalLow: true, historicalLowPrice: 5, dealScore: 90,
       });
       const next = evaluate().notifications;
@@ -4501,7 +4512,7 @@ describe('same-day baseline when price history begins today', () => {
   }
 
   function seedWatchedGame(kind: Kind, steamAppId: number, title: string) {
-    const gameId = seedGame(testDb, { steamAppId, title, isReleased: true });
+    const gameId = seedGame(testDb, { steamAppId, title, isReleased: true, itadGameId: 'link' });
     seedUserGame(testDb, gameId, { isWatchlisted: true, isWishlisted: true });
     if (kind === 'explicit') {
       seedPriceAlert(testDb, gameId, { notifyOnThreshold: false, notifyOnAllTimeLow: true, targetPrice: null });
@@ -4518,7 +4529,7 @@ describe('same-day baseline when price history begins today', () => {
     function observe(store: string, currentPrice: number, hour: string) {
       vi.setSystemTime(new Date(`2026-12-21T${hour}:00:00.000Z`));
       insertPriceSnapshot({
-        gameId, store, priceCurrent: currentPrice, priceRegular: 20,
+        gameId, fetchedItadId: 'link', store, priceCurrent: currentPrice, priceRegular: 20,
         discountPercent: 100 - currentPrice * 5, isHistoricalLow: true,
         historicalLowPrice: currentPrice, dealScore: 90,
       });

@@ -2976,6 +2976,14 @@ export function bulkUpdateGameItadIds(updates: Array<{ steamAppId: number; itadG
 
   const runUpdates = sqlite.transaction(() => {
     for (const { steamAppId, itadGameId } of updates) {
+      // Replacing a link: give the game's prices that carry no link the outgoing one,
+      // before it is gone. A first link (old value NULL) and an unchanged link match no row.
+      db.run(sql`
+        UPDATE price_snapshots
+        SET fetched_itad_id = (SELECT itad_game_id FROM games WHERE id = price_snapshots.game_id)
+        WHERE fetched_itad_id IS NULL
+          AND game_id = (SELECT id FROM games WHERE steam_app_id = ${steamAppId} AND itad_game_id <> ${itadGameId})
+      `);
       db.update(games)
         .set({
           itadGameId,
@@ -3642,6 +3650,12 @@ export function getPriceHistoryRetryCandidates(
   }));
 }
 
+/** Whether `itadGameId` is still the stored link. Call inside the transaction that writes the price. */
+function isStoredLink(gameId: number, itadGameId: string): boolean {
+  const row = getDb().select({ link: games.itadGameId }).from(games).where(eq(games.id, gameId)).get();
+  return row?.link === itadGameId;
+}
+
 /**
  * Record today's live price for one store. The price check runs twice a day
  * and both writes share the UTC date, so a conflict upserts the live fields
@@ -3649,6 +3663,10 @@ export function getPriceHistoryRetryCandidates(
  * created_at are left alone. observed_at is stamped on the insert and on the
  * conflict update so the later check is the newest observation. History
  * backfill goes through bulkInsertPriceSnapshots, which leaves observed_at NULL.
+ *
+ * `fetchedItadId` is the link the price was requested with. It is stored with the
+ * price. When the game has another link by now, nothing is written and the result
+ * is 'refused'.
  */
 export function insertPriceSnapshot(data: {
   gameId: number;
@@ -3661,7 +3679,8 @@ export function insertPriceSnapshot(data: {
   isHistoricalLow: boolean;
   historicalLowPrice?: number;
   dealScore?: number;
-}): void {
+  fetchedItadId: string;
+}): 'stored' | 'refused' {
   const db = getDb();
   const now = new Date().toISOString().split('T')[0]; // YYYY-MM-DD
   const observedAt = new Date().toISOString();
@@ -3672,36 +3691,45 @@ export function insertPriceSnapshot(data: {
   const historicalLowPrice = data.historicalLowPrice ?? null;
   const dealScore = data.dealScore ?? null;
 
-  db.insert(priceSnapshots)
-    .values({
-      gameId: data.gameId,
-      store: data.store,
-      priceCurrent: data.priceCurrent,
-      priceRegular: data.priceRegular,
-      discountPercent: data.discountPercent,
-      currency,
-      url,
-      isHistoricalLow: data.isHistoricalLow,
-      historicalLowPrice,
-      dealScore,
-      snapshotDate: now,
-      observedAt,
-    })
-    .onConflictDoUpdate({
-      target: [priceSnapshots.gameId, priceSnapshots.store, priceSnapshots.snapshotDate],
-      set: {
-        priceCurrent: data.priceCurrent,
-        priceRegular: data.priceRegular,
-        discountPercent: data.discountPercent,
-        currency,
-        url,
-        isHistoricalLow: data.isHistoricalLow,
-        historicalLowPrice,
-        dealScore,
-        observedAt,
-      },
-    })
-    .run();
+  return db.transaction(
+    (): 'stored' | 'refused' => {
+      if (!isStoredLink(data.gameId, data.fetchedItadId)) return 'refused';
+      db.insert(priceSnapshots)
+        .values({
+          gameId: data.gameId,
+          store: data.store,
+          priceCurrent: data.priceCurrent,
+          priceRegular: data.priceRegular,
+          discountPercent: data.discountPercent,
+          currency,
+          url,
+          isHistoricalLow: data.isHistoricalLow,
+          historicalLowPrice,
+          dealScore,
+          snapshotDate: now,
+          observedAt,
+          fetchedItadId: data.fetchedItadId,
+        })
+        .onConflictDoUpdate({
+          target: [priceSnapshots.gameId, priceSnapshots.store, priceSnapshots.snapshotDate],
+          set: {
+            priceCurrent: data.priceCurrent,
+            priceRegular: data.priceRegular,
+            discountPercent: data.discountPercent,
+            currency,
+            url,
+            isHistoricalLow: data.isHistoricalLow,
+            historicalLowPrice,
+            dealScore,
+            observedAt,
+            fetchedItadId: data.fetchedItadId,
+          },
+        })
+        .run();
+      return 'stored';
+    },
+    { behavior: 'immediate' },
+  );
 }
 
 export interface PriceSnapshotInsert {
@@ -3719,40 +3747,54 @@ export interface PriceSnapshotInsert {
  * with the (gameId, store, snapshotDate) unique index. observed_at is left
  * NULL: backfill is not a live observation, and the latest-price rule sorts
  * NULL after any stamped observed_at. Returns inserted vs skipped.
+ *
+ * `fetchedItadId` is the link the history was requested with, stored with every
+ * row. When a game in `rows` has another link by now, nothing is written and the
+ * result is 'refused'. The check and all rows share one transaction, so a failure
+ * leaves none of them.
  */
 export function bulkInsertPriceSnapshots(
-  rows: PriceSnapshotInsert[]
-): { inserted: number; skipped: number } {
+  rows: PriceSnapshotInsert[],
+  fetchedItadId: string,
+): { inserted: number; skipped: number } | 'refused' {
   if (rows.length === 0) return { inserted: 0, skipped: 0 };
   const db = getDb();
+  const gameIds = [...new Set(rows.map((r) => r.gameId))];
 
-  let inserted = 0;
   // Chunk to keep SQLite happy with very large arrays (e.g. multi-store
   // multi-year history can run into the thousands per game).
   const CHUNK = 500;
-  for (let i = 0; i < rows.length; i += CHUNK) {
-    const chunk = rows.slice(i, i + CHUNK);
-    const result = db
-      .insert(priceSnapshots)
-      .values(
-        chunk.map((r) => ({
-          gameId: r.gameId,
-          store: r.store,
-          priceCurrent: r.priceCurrent,
-          priceRegular: r.priceRegular,
-          discountPercent: r.discountPercent,
-          currency: r.currency ?? 'USD',
-          snapshotDate: r.snapshotDate,
-        }))
-      )
-      .onConflictDoNothing({
-        target: [priceSnapshots.gameId, priceSnapshots.store, priceSnapshots.snapshotDate],
-      })
-      .run();
-    inserted += result.changes;
-  }
+  return db.transaction(
+    (): { inserted: number; skipped: number } | 'refused' => {
+      if (!gameIds.every((gameId) => isStoredLink(gameId, fetchedItadId))) return 'refused';
 
-  return { inserted, skipped: rows.length - inserted };
+      let inserted = 0;
+      for (let i = 0; i < rows.length; i += CHUNK) {
+        const chunk = rows.slice(i, i + CHUNK);
+        const result = db
+          .insert(priceSnapshots)
+          .values(
+            chunk.map((r) => ({
+              gameId: r.gameId,
+              store: r.store,
+              priceCurrent: r.priceCurrent,
+              priceRegular: r.priceRegular,
+              discountPercent: r.discountPercent,
+              currency: r.currency ?? 'USD',
+              snapshotDate: r.snapshotDate,
+              fetchedItadId,
+            }))
+          )
+          .onConflictDoNothing({
+            target: [priceSnapshots.gameId, priceSnapshots.store, priceSnapshots.snapshotDate],
+          })
+          .run();
+        inserted += result.changes;
+      }
+      return { inserted, skipped: rows.length - inserted };
+    },
+    { behavior: 'immediate' },
+  );
 }
 
 export function getGameItadInfo(

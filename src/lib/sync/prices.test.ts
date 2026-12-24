@@ -123,6 +123,7 @@ describe('syncPrices', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockCreateSyncLog.mockReturnValue(42);
+    mockInsertPriceSnapshot.mockReturnValue('stored');
     mockGetFirstUserId.mockReturnValue('user-1');
     mockGetConfig.mockReturnValue({
       itadApiKey: 'test-itad-key',
@@ -226,6 +227,7 @@ describe('syncPrices', () => {
         isHistoricalLow: false,
         historicalLowPrice: 4.99,
         dealScore: 75,
+        fetchedItadId: 'tf2',
       })
     );
     expect(result.stats.succeeded).toBe(1);
@@ -461,6 +463,7 @@ describe('syncPrices', () => {
 
     mockInsertPriceSnapshot.mockImplementation(() => {
       controller.abort();
+      return 'stored';
     });
 
     const mockClient = makeMockITADClient({

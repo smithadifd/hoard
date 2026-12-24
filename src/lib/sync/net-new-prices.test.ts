@@ -87,6 +87,7 @@ describe('fetchNetNewPrices', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockInsertSnapshot.mockReturnValue('stored');
     mockGetConfig.mockReturnValue({ itadApiKey: 'key' } as ReturnType<typeof getEffectiveConfig>);
     mockGetITADClient.mockReturnValue({ lookupBySteamAppIds, getOverview } as unknown as ReturnType<typeof getITADClient>);
     mockGetScoringConfig.mockReturnValue({ weights: {}, thresholds: {} } as ReturnType<typeof getScoringConfig>);
@@ -121,7 +122,9 @@ describe('fetchNetNewPrices', () => {
     expect(mockBulkUpdateItadIds).toHaveBeenCalledWith([{ steamAppId: 440, itadGameId: 'itad-abc' }]);
     expect(getOverview).toHaveBeenCalledWith(['itad-abc']);
     expect(mockInsertSnapshot).toHaveBeenCalledWith(
-      expect.objectContaining({ gameId: 1, priceCurrent: 9.99, priceRegular: 19.99, historicalLowPrice: 4.99 }),
+      expect.objectContaining({
+        gameId: 1, priceCurrent: 9.99, priceRegular: 19.99, historicalLowPrice: 4.99, fetchedItadId: 'itad-abc',
+      }),
     );
     expect(result).toEqual({ snapshotted: 1 });
   });

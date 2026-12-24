@@ -168,7 +168,7 @@ describe('backfillPriceHistory', () => {
     });
     expect(mockBulkInsert).toHaveBeenCalledWith([
       expect.objectContaining({ gameId: 5, store: 'Steam', snapshotDate: '2023-04-15' }),
-    ]);
+    ], 'itad-uuid-123');
     expect(mockCompleteSyncLog).toHaveBeenCalledWith(99, 'success', 1, undefined, 1, 0, 0);
     expect(result).toEqual({
       gameId: 5,
