@@ -2892,6 +2892,8 @@ export interface PriceSnapshotRow {
   snapshotDate: string;
   // Live observation time; set by getLatestPriceSnapshots for the stale-price rule.
   observedAt?: string | null;
+  // Fetched with an earlier link of the game, so it counts for nothing; set by getPriceHistory only.
+  isEarlierLink?: boolean;
 }
 
 export function getGamesForPriceSync(userId: string): Array<{
@@ -3966,10 +3968,16 @@ export function getLatestPriceSnapshots(gameIds: number[]): Map<number, PriceSna
   return result;
 }
 
+/**
+ * The chart's prices: the lowest one of each day across all stores, newest day first.
+ *
+ * The one read that also returns prices of an earlier link, marked `isEarlierLink`, and only for
+ * days before the first day with a price that counts (currentLinkSql). That day is found over all
+ * stored prices, before `limit`. Without such a day there is no price to return.
+ */
 export function getPriceHistory(gameId: number, limit: number = 90): PriceSnapshotRow[] {
   const db = getDb();
 
-  // Aggregate best (lowest) price per snapshot date across all stores, from prices of the current link
   interface RawRow {
     id: number;
     gameId: number;
@@ -3983,6 +3991,7 @@ export function getPriceHistory(gameId: number, limit: number = 90): PriceSnapsh
     historicalLowPrice: number | null;
     dealScore: number | null;
     snapshotDate: string;
+    isCurrentLink: number | null;
   }
 
   const rows = db.all(sql`
@@ -3998,14 +4007,19 @@ export function getPriceHistory(gameId: number, limit: number = 90): PriceSnapsh
       ps.is_historical_low as isHistoricalLow,
       ps.historical_low_price as historicalLowPrice,
       ps.deal_score as dealScore,
-      ps.snapshot_date as snapshotDate
+      ps.snapshot_date as snapshotDate,
+      ${currentLinkSql(sql`ps`)} as isCurrentLink
     FROM price_snapshots ps
     WHERE ps.game_id = ${gameId}
       AND ps.id = (
         SELECT ps2.id FROM price_snapshots ps2
         WHERE ps2.game_id = ${gameId}
           AND ps2.snapshot_date = ps.snapshot_date
-          AND ${currentLinkSql(sql`ps2`)}
+          AND (${currentLinkSql(sql`ps2`)}
+            OR ps2.snapshot_date < (
+              SELECT MIN(ps_first.snapshot_date) FROM price_snapshots ps_first
+              WHERE ps_first.game_id = ${gameId} AND ${currentLinkSql(sql`ps_first`)}
+            ))
         ORDER BY ps2.price_current ASC
         LIMIT 1
       )
@@ -4026,6 +4040,7 @@ export function getPriceHistory(gameId: number, limit: number = 90): PriceSnapsh
     historicalLowPrice: row.historicalLowPrice,
     dealScore: row.dealScore,
     snapshotDate: row.snapshotDate,
+    isEarlierLink: !row.isCurrentLink,
   }));
 }
 
