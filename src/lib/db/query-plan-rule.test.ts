@@ -15,10 +15,12 @@
  * reads the database itself; pages and API routes other than those named here;
  * a read sent through $client, which passes the logger by. The game page is opened
  * for one owned game, without parameters. A statement text that is sent several
- * times is planned once, with its first parameters.
+ * times is planned once, with its first parameters. In a join of price rows with
+ * price rows, it does not see the repeated side when that side is itself found by a
+ * list of ids or by an OR over two indexes.
  *
- * It can report a harmless lookup: one by id, one that uses only the game, or one
- * beside a list that has already been reduced to a few price rows.
+ * It can report a harmless lookup: one by id, one that uses only the game, or a join
+ * with a list built from price rows, such as the newest day of each game.
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import Database from 'better-sqlite3';
@@ -168,8 +170,9 @@ function repeatedPriceLookups(query: string, params: unknown[] = []): string[] {
     if (RUN_ONCE.test(step.detail)) driver = undefined;
     if (RERUN.test(step.detail)) driver = priceRowsAmong(beside) ?? driver;
     if (readsPrices(step)) {
-      const outer = isScan(step) ? beside.slice(0, above.at(-1)?.children.indexOf(step)).find(isScan) : undefined;
-      const by = driver ?? outer;
+      // The steps before this one are the outer side of its join, except those that only build a list.
+      const outer = beside.slice(0, above.at(-1)?.children.indexOf(step)).filter(({ detail }) => !BUILDS.test(detail));
+      const by = driver ?? (isScan(step) ? priceRowsAmong(outer) : undefined);
       if (by) found.push(`${brief(step)} per row of ${brief(by)}`);
     }
     for (const child of step.children) visit(child, [...above, step], driver);
@@ -443,6 +446,11 @@ describe('the rule', () => {
       SELECT COUNT(*) FROM history p JOIN history x ON x.game_id = p.game_id AND x.snapshot_date < p.snapshot_date`],
     ['a list of price rows found by their ids', sql`WITH sale AS MATERIALIZED (SELECT * FROM price_snapshots p WHERE p.id IN (SELECT y.id FROM price_snapshots y WHERE y.discount_percent > 0))
       SELECT ${pick(sql`sale.game_id`)} FROM sale`],
+    ['that list, joined with price rows', sql`WITH sale AS MATERIALIZED (SELECT * FROM price_snapshots p WHERE p.id IN (SELECT y.id FROM price_snapshots y WHERE y.discount_percent > 0))
+      SELECT COUNT(*) FROM sale CROSS JOIN price_snapshots x ON x.game_id = sale.game_id`],
+    ['a join with price rows found by a list of their ids', sql`SELECT COUNT(*) FROM price_snapshots p CROSS JOIN price_snapshots x ON x.game_id = p.game_id
+      WHERE p.id IN (SELECT y.id FROM price_snapshots y WHERE y.discount_percent > 0)`],
+    ['a join with price rows found by an OR over two indexes', sql`SELECT COUNT(*) FROM price_snapshots p CROSS JOIN price_snapshots x ON x.game_id = p.game_id WHERE p.game_id = 1 OR p.id = 5`],
     ['an alias in brackets', sql`SELECT (SELECT MIN(x.price_current) FROM price_snapshots x WHERE x.game_id = p.game_id) FROM price_snapshots [p]`],
     ['an alias in backticks', sql`SELECT (SELECT MIN(x.price_current) FROM price_snapshots x WHERE x.game_id = p.game_id) FROM price_snapshots AS \`p\``],
     ['an alias in double quotes', sql`SELECT (SELECT MIN(x.price_current) FROM price_snapshots x WHERE x.game_id = "price row".game_id) FROM "price_snapshots" as "price row"`],
@@ -463,6 +471,8 @@ describe('the rule', () => {
     ['the row of one pick per game, in the columns', sql`SELECT (SELECT p.price_current FROM price_snapshots p WHERE p.id = ${pick(sql`g.id`)}) FROM games g`],
     ['a lookup of the game by its key for each price row', sql`SELECT p.id FROM price_snapshots p WHERE ${queries.currentLinkSql(sql`p`)}`],
     ['a price lookup that runs once', sql`SELECT * FROM price_snapshots p WHERE p.price_current > (SELECT AVG(x.price_current) FROM price_snapshots x)`],
+    ['a list built from price rows, read once', sql`WITH history AS MATERIALIZED (SELECT * FROM price_snapshots) SELECT * FROM history`],
+    ['a join with the one price row found by its id', sql`SELECT COUNT(*) FROM price_snapshots p CROSS JOIN price_snapshots x ON x.game_id = p.game_id WHERE p.id = 5`],
   ])('accepts %s', (_what, statement) => {
     expect(lookups(statement)).toEqual([]);
   });
