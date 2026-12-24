@@ -15,9 +15,8 @@
  * reads the database itself; pages and API routes other than those named here;
  * a read sent through $client, which passes the logger by. The game page is opened
  * for one owned game, without parameters. A statement text that is sent several
- * times is planned once, with its first parameters. In a join of price rows with
- * price rows, it does not see the repeated side when that side is itself found by a
- * list of ids or by an OR over two indexes.
+ * times is planned once, with its first parameters. Ids that are written out or sent
+ * as parameters look like one row in the plan, however many they are.
  *
  * It can report a harmless lookup: one by id, one that uses only the game, or a join
  * with a list built from price rows, such as the newest day of each game.
@@ -79,6 +78,11 @@ function planOf(query: string, params: unknown[]): PlanStep {
 const RERUN = /^CORRELATED /;
 const RUN_ONCE = /^(REUSE )?(SCALAR|LIST) SUBQUERY/;
 const ONE_ROW = /USING INTEGER PRIMARY KEY \(rowid=\?\)/;
+/** A list of ids or other values: one built for the statement, or a table or index that serves as it stands. */
+const ID_LIST = /LIST SUBQUERY| FOR IN-OPERATOR$/;
+const ALL_PRICE_IDS = /^USING ROWID SEARCH ON TABLE price_snapshots FOR IN-OPERATOR$/i;
+/** One table read through several indexes, one below each `INDEX n`. */
+const BY_OR = /^MULTI-INDEX OR$/;
 /** A step that builds a list first, or row by row, and the name later steps read it by. */
 const BUILDS = /^(?:MATERIALIZE|CO-ROUTINE) (.+)$/;
 /** A step that reads a table or a built list. An alias may hold spaces. */
@@ -113,8 +117,10 @@ function aliasesOf(names: Set<string>, query: string): Array<[name: string, alia
  * A subquery that uses a value from around it is CORRELATED in the plan: it runs
  * again for each row of the steps beside it, whichever of them the value comes
  * from. A join does the same with its inner table, and SQLite may turn an EXISTS
- * into one. A row found by its id is a single row, not a scan, unless the ids
- * come from a list that itself holds price rows.
+ * into one. A row found by its id is a single row, unless the ids come from a list.
+ * Beside a lookup, that list must itself hold price rows: one pick per game is not
+ * many. In a lookup, any list makes it many, because all its ids are looked up
+ * again each time.
  *
  * The plan does not say which step beside a subquery its value comes from. So a
  * lookup that uses only the game is reported too when price rows are read beside it.
@@ -142,38 +148,36 @@ function repeatedPriceLookups(query: string, params: unknown[] = []): string[] {
     if (prices === undefined) throw new Error(`The plan reads "${name}", which is no table, alias or list known here, in: ${query}`);
     return prices;
   };
-  const isScan = (step: PlanStep) => readsPrices(step) && !ONE_ROW.test(step.detail);
-  /** The step that gives this one many price rows: itself, or one inside the list it builds. */
-  const priceRows = (step: PlanStep): PlanStep | undefined => {
-    if (isScan(step)) return step;
+  /** The step that gives many price rows: this one, or one inside it. `level` are the steps it stands among. */
+  const manyPrices = (step: PlanStep, level: PlanStep[], anyIds = false): PlanStep | undefined => {
     if (RERUN.test(step.detail) || RUN_ONCE.test(step.detail)) return undefined;
-    return priceRowsAmong(step.children);
+    if (!readsPrices(step)) return firstOf(step.children, (child) => manyPrices(child, step.children, anyIds));
+    if (!ONE_ROW.test(step.detail)) return step;
+    return idListsOf(step, level).some((list) => anyIds || holdsPriceIds(list)) ? step : undefined;
   };
-  const priceRowsAmong = (steps: PlanStep[]): PlanStep | undefined => {
-    const byId = steps.some((step) => readsPrices(step) && ONE_ROW.test(step.detail));
-    const idLists = byId ? steps.filter(({ detail }) => /LIST SUBQUERY/.test(detail)) : [];
-    return firstOf(steps, priceRows) ?? firstOf(idLists, (list) => priceRowsAmong(list.children));
-  };
+  const manyPricesAmong = (level: PlanStep[]) => firstOf(level, (step) => manyPrices(step, level));
+  const holdsPriceIds = (list: PlanStep) => ALL_PRICE_IDS.test(list.detail) || manyPricesAmong(list.children) !== undefined;
 
   // A list can be built from another list, so repeat until no further name turns out to hold price rows.
   const known = () => [...holdsPrices.values()].filter(Boolean).length;
   for (let before = -1; before < known(); ) {
     before = known();
     for (const [name, alias] of aliases) learn(alias, holdsPrices.get(name) === true);
-    for (const { name, step } of lists) learn(name, priceRowsAmong(step.children) !== undefined);
+    for (const { name, step } of lists) learn(name, manyPricesAmong(step.children) !== undefined);
   }
 
   const found: string[] = [];
   const visit = (step: PlanStep, above: PlanStep[], repeatedBy: PlanStep | undefined): void => {
-    const beside = above.at(-1)?.children.filter((other) => other !== step) ?? [];
+    const level = above.at(-1)?.children ?? [];
     let driver = repeatedBy;
     if (RUN_ONCE.test(step.detail)) driver = undefined;
-    if (RERUN.test(step.detail)) driver = priceRowsAmong(beside) ?? driver;
-    if (readsPrices(step)) {
+    if (RERUN.test(step.detail)) driver = manyPricesAmong(level.filter((other) => other !== step)) ?? driver;
+    if (driver && readsPrices(step)) found.push(`${brief(step)} per row of ${brief(driver)}`);
+    if (!driver && (readsPrices(step) || BY_OR.test(step.detail))) {
       // The steps before this one are the outer side of its join, except those that only build a list.
-      const outer = beside.slice(0, above.at(-1)?.children.indexOf(step)).filter(({ detail }) => !BUILDS.test(detail));
-      const by = driver ?? (isScan(step) ? priceRowsAmong(outer) : undefined);
-      if (by) found.push(`${brief(step)} per row of ${brief(by)}`);
+      const outer = manyPricesAmong(level.slice(0, level.indexOf(step)).filter(({ detail }) => !BUILDS.test(detail)));
+      const lookup = manyPrices(step, level, true);
+      if (outer && lookup) found.push(`${brief(lookup)} per row of ${brief(outer)}`);
     }
     for (const child of step.children) visit(child, [...above, step], driver);
   };
@@ -182,6 +186,20 @@ function repeatedPriceLookups(query: string, params: unknown[] = []): string[] {
     const times = found.filter((other) => other === lookup).length;
     return times > 1 ? `${lookup}, ${times} times` : lookup;
   });
+}
+
+/**
+ * The lists a step gets its ids from. They follow it, up to the next step that
+ * reads; inside an OR they come first. A list with a bloom filter only checks rows
+ * that were found another way.
+ */
+function idListsOf(step: PlanStep, level: PlanStep[]): PlanStep[] {
+  const reads = ({ detail }: PlanStep) => READS.test(detail) || BY_OR.test(detail);
+  const at = level.indexOf(step);
+  const next = level.findIndex((other, i) => i > at && reads(other));
+  const from = level.slice(0, at).some(reads) ? at : 0;
+  const lists = level.slice(from, next === -1 ? undefined : next).filter(({ detail }) => ID_LIST.test(detail));
+  return lists.filter((list) => !list.children.some(({ detail }) => detail === 'CREATE BLOOM FILTER'));
 }
 
 /** The steps that build a list, at any depth. */
@@ -451,6 +469,12 @@ describe('the rule', () => {
     ['a join with price rows found by a list of their ids', sql`SELECT COUNT(*) FROM price_snapshots p CROSS JOIN price_snapshots x ON x.game_id = p.game_id
       WHERE p.id IN (SELECT y.id FROM price_snapshots y WHERE y.discount_percent > 0)`],
     ['a join with price rows found by an OR over two indexes', sql`SELECT COUNT(*) FROM price_snapshots p CROSS JOIN price_snapshots x ON x.game_id = p.game_id WHERE p.game_id = 1 OR p.id = 5`],
+    ['a join with price rows found by the ids of the whole table', sql`SELECT COUNT(*) FROM price_snapshots p CROSS JOIN price_snapshots x ON x.game_id = p.game_id WHERE p.id IN (SELECT id FROM price_snapshots)`],
+    ['a join with price rows found by an OR with a list of ids', sql`SELECT COUNT(*) FROM price_snapshots p CROSS JOIN price_snapshots x ON x.game_id = p.game_id
+      WHERE p.id = 5 OR p.id IN (SELECT y.id FROM price_snapshots y WHERE y.discount_percent > 0)`],
+    ['a join that looks up a list of price ids again', sql`SELECT COUNT(*) FROM price_snapshots p CROSS JOIN price_snapshots x WHERE x.price_current < p.price_current AND x.id IN (SELECT y.id FROM price_snapshots y WHERE y.discount_percent > 0)`],
+    ['a join that looks up one pick per game again', sql`SELECT COUNT(*) FROM price_snapshots p CROSS JOIN price_snapshots x WHERE x.price_current < p.price_current AND x.id IN (SELECT ${pick(sql`g.id`)} FROM games g)`],
+    ['a join that looks up price rows again by an OR over two indexes', sql`SELECT COUNT(*) FROM price_snapshots p CROSS JOIN price_snapshots x WHERE x.game_id = p.game_id OR x.id = p.id + 1`],
     ['an alias in brackets', sql`SELECT (SELECT MIN(x.price_current) FROM price_snapshots x WHERE x.game_id = p.game_id) FROM price_snapshots [p]`],
     ['an alias in backticks', sql`SELECT (SELECT MIN(x.price_current) FROM price_snapshots x WHERE x.game_id = p.game_id) FROM price_snapshots AS \`p\``],
     ['an alias in double quotes', sql`SELECT (SELECT MIN(x.price_current) FROM price_snapshots x WHERE x.game_id = "price row".game_id) FROM "price_snapshots" as "price row"`],
@@ -473,6 +497,11 @@ describe('the rule', () => {
     ['a price lookup that runs once', sql`SELECT * FROM price_snapshots p WHERE p.price_current > (SELECT AVG(x.price_current) FROM price_snapshots x)`],
     ['a list built from price rows, read once', sql`WITH history AS MATERIALIZED (SELECT * FROM price_snapshots) SELECT * FROM history`],
     ['a join with the one price row found by its id', sql`SELECT COUNT(*) FROM price_snapshots p CROSS JOIN price_snapshots x ON x.game_id = p.game_id WHERE p.id = 5`],
+    ['a join that looks up one price row by its id', sql`SELECT COUNT(*) FROM price_snapshots p CROSS JOIN price_snapshots x ON x.id = p.id + 1 WHERE p.id IN (SELECT y.id FROM price_snapshots y WHERE y.discount_percent > 0)`],
+    ['one price row by its id that must also be in a list', sql`SELECT COUNT(*) FROM price_snapshots p CROSS JOIN price_snapshots x ON x.id = p.id + 1 WHERE +x.id IN (SELECT y.id FROM price_snapshots y WHERE y.discount_percent > 0)`],
+    ['the price rows of each game, by a list of their ids', sql`SELECT COUNT(*) FROM games g CROSS JOIN price_snapshots p WHERE p.id IN (SELECT y.id FROM price_snapshots y WHERE y.game_id = g.id)`],
+    ['one price row beside a list of games', sql`SELECT COUNT(*) FROM price_snapshots p CROSS JOIN games g CROSS JOIN price_snapshots x ON x.game_id = g.id
+      WHERE p.id = 5 AND g.id IN (SELECT y.game_id FROM price_snapshots y WHERE y.discount_percent > 0)`],
   ])('accepts %s', (_what, statement) => {
     expect(lookups(statement)).toEqual([]);
   });
