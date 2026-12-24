@@ -201,6 +201,8 @@ export function SourceHealthCard({ source, onOpen, onRunComplete }: SourceHealth
           ))}
       </div>
 
+      {source.runNote && <p className="text-xs text-muted-foreground mb-3">{source.runNote}</p>}
+
       <div className="flex items-center gap-2 mb-2">
         <span className={`inline-block h-2 w-2 rounded-full ${HEALTH_DOT[source.health]}`} />
         <span className={`text-xs font-medium ${HEALTH_TEXT[source.health]}`}>{HEALTH_LABEL[source.health]}</span>
