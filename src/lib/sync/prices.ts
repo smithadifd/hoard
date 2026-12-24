@@ -243,7 +243,7 @@ export async function syncPrices(onProgress?: ProgressCallback, signal?: AbortSi
         // skip that game and keep going, not abort the loop and lose every
         // remaining game's price data at the outer catch.
         try {
-          insertPriceSnapshot({
+          const outcome = insertPriceSnapshot({
             gameId: game.id,
             store: current?.shop?.name ?? 'Best Price',
             priceCurrent: currentPrice,
@@ -254,7 +254,14 @@ export async function syncPrices(onProgress?: ProgressCallback, signal?: AbortSi
             isHistoricalLow: isAtATL,
             historicalLowPrice,
             dealScore: dealScoreValue,
+            fetchedItadId: id,
           });
+          if (outcome !== 'stored') {
+            // The next check asks again, with the new link.
+            console.log(`[PriceSync] Price of "${game.title}" (game ${game.id}) not stored: its link was replaced meanwhile`);
+            misses.notSaved.push(game);
+            continue;
+          }
 
           succeeded++;
           onProgress?.(succeeded, attempted, { gameName: game.title });

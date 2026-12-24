@@ -118,7 +118,7 @@ export async function fetchNetNewPrices(gameIds: number[]): Promise<{ snapshotte
     }
 
     try {
-      insertPriceSnapshot({
+      const outcome = insertPriceSnapshot({
         gameId: game.id,
         store: storeName ?? 'Best Price',
         priceCurrent: currentPrice,
@@ -129,7 +129,13 @@ export async function fetchNetNewPrices(gameIds: number[]): Promise<{ snapshotte
         isHistoricalLow: isAtATL,
         historicalLowPrice,
         dealScore: dealScoreValue,
+        fetchedItadId: overview.id,
       });
+      if (outcome !== 'stored') {
+        // No retry: the game only misses this one price suggestion.
+        console.log(`[NetNewPrices] Price of "${game.title}" (${game.id}) not stored: its link was replaced meanwhile`);
+        continue;
+      }
       snapshotted++;
     } catch (error) {
       console.error(`[NetNewPrices] Failed to snapshot "${game.title}" (${game.id}):`, error);

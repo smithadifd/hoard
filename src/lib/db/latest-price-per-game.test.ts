@@ -295,7 +295,7 @@ describe('the per-game reads return the same rows as the per-price-row form', ()
 
     for (const ids of [all, [single, saleOver], [single, single], [noPrices], [9999], []]) {
       const got = getLatestPriceSnapshots(ids);
-      const reference = latestRowsPerPriceRow(ids).map(({ createdAt: _createdAt, ...row }) => row);
+      const reference = latestRowsPerPriceRow(ids).map(({ createdAt: _createdAt, fetchedItadId: _fetchedItadId, ...row }) => row);
       expect(byGame(got.values())).toEqual(byGame(reference));
       expect([...got].every(([gameId, row]) => gameId === row.gameId)).toBe(true);
     }

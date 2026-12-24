@@ -35,6 +35,17 @@ export interface BackfillResult {
 }
 
 /**
+ * The game got another link while its history was being fetched, so none of it was
+ * stored. The message leaves out the title: the manual route matches on the text.
+ */
+export class PriceLinkReplacedError extends Error {
+  constructor(gameId: number) {
+    super(`The price link of game ${gameId} was replaced during the fetch, so its history was not stored`);
+    this.name = 'PriceLinkReplacedError';
+  }
+}
+
+/**
  * `onFetch` is told each link just before its history is requested, so a caller
  * can stamp or count against that link, also when the request throws.
  */
@@ -61,7 +72,9 @@ export async function backfillPriceHistory(
 
   try {
     const client = getITADClient();
+    let fetchedLink = game.itadGameId;
     const fetchHistory = (link: string) => {
+      fetchedLink = link;
       options.onFetch?.(link);
       return client.getPriceHistory(link, { since: options.since });
     };
@@ -81,7 +94,9 @@ export async function backfillPriceHistory(
     }
 
     const rows = mapHistoryToSnapshots(gameId, events);
-    const { inserted, skipped } = bulkInsertPriceSnapshots(rows);
+    const outcome = bulkInsertPriceSnapshots(rows, fetchedLink);
+    if (outcome === 'refused') throw new PriceLinkReplacedError(gameId);
+    const { inserted, skipped } = outcome;
 
     completeSyncLog(syncLogId, 'success', inserted, undefined, events.length, 0, getAndResetItadApiCalls());
 
