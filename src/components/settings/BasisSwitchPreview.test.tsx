@@ -249,7 +249,41 @@ describe('choosing games', () => {
     const list = screen.getByRole('link', { name: 'Game 001' }).closest('ul')!;
     expect([...list.querySelectorAll('a')].map((link) => link.textContent)).toEqual(['Game 001', 'Game 002']);
     expect(underBar()).toEqual([]);
-    expect(list.classList.contains('max-h-72')).toBe(true);
+    // The link's margin (224px) plus a title of six lines (120px) must fit in the box.
+    expect(list.classList.contains('max-h-[22rem]')).toBe(true);
+  });
+
+  it('focus on the load error box scrolls clear of the action bar', async () => {
+    open(rows(2));
+    fetchMock.mockResolvedValueOnce(applied(1)).mockRejectedValueOnce(new TypeError('offline'));
+    await selectAndSwitch(1);
+    const box = screen.getByRole('alert');
+    expect(box.textContent).toContain('Could not load the preview.');
+    expect(document.activeElement).toBe(box);
+    expect(box.className).toContain('scroll-mb-56');
+  });
+
+  it('focus on the changed-titles box scrolls clear of the action bar and keeps its beginning in view', async () => {
+    open(rows(2));
+    fetchMock
+      .mockResolvedValueOnce(json({ data: { rejected: [1] }, error: STALE }, 409))
+      .mockResolvedValueOnce(freshPreview(rows(2)));
+    await selectAndSwitch(1);
+    const box = screen.getByRole('alert');
+    expect(box.textContent).toContain(STALE);
+    expect(document.activeElement).toBe(box);
+    expect(box.className).toContain('scroll-mb-56');
+    expect(box.className).toContain('scroll-mt-8');
+  });
+
+  it('focus on the box of switched games keeps its beginning in view', async () => {
+    open(rows(2));
+    fetchMock.mockResolvedValueOnce(applied(1)).mockResolvedValueOnce(freshPreview([row(2)]));
+    await selectAndSwitch(1);
+    const box = document.activeElement as HTMLElement;
+    expect(box.textContent).toContain('Switched 1 game to Automatic.');
+    expect(box.className).toContain('scroll-mb-56');
+    expect(box.className).toContain('scroll-mt-40');
   });
 });
 
