@@ -368,11 +368,12 @@ const EXCEPTIONS: Record<string, Array<{ statements: number; steps: Record<strin
     {
       statements: 1,
       steps: {
-        [`${PRIOR_LOW} per row of ${LOW_IN_WINDOW}, 4 times`]: 'The same check.',
+        [`${PRIOR_LOW} per row of ${LOW_IN_WINDOW}, 4 times`]:
+          "Two are the filter's check. Two are the earlier-price half of the check for the date of the low; the rule counts them here, not under ps.",
         [`${PRIOR_LOW} per row of ps (game_id=?), 2 times`]:
           'The date of the low. MAX walks from the newest day and stops at the first new low, which the filter put in the chosen days.',
         [`ps (game_id=?) per row of ${LOW_IN_WINDOW}, 2 times`]:
-          'Not repeated: it uses only the game, and the EXISTS beside it gives each game at most once. The plan cannot tell, so in this one statement a lookup that does repeat, with the same alias and index, would pass in its place.',
+          'It uses only the game. The one of the date column runs at most once per game. The one of the sort can run again for each new low in the chosen days when the game does not make the page. The results stay correct. This was measured on made-up data only. The plan cannot tell how often a lookup runs, so in this one statement another one with the same alias and index would pass in its place.',
       },
     },
   ],
