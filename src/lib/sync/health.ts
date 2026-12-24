@@ -27,7 +27,7 @@ export const MIN_ATTEMPTS_FOR_ALERT: Record<string, number> = {
 };
 
 // One failed IsThereAnyDeal lookup is no outage. A run of these sources with fewer
-// attempts alerts only when the run before it failed too.
+// attempts alerts only when it and the run before it got no answer.
 const MIN_ATTEMPTS_FOR_ONE_RUN: Record<string, number> = {
   itad_prices: 3,
   'price-history-backfill': 3,
@@ -71,6 +71,11 @@ export function syncSuccessRate(source: string, stats: Pick<SyncStats, 'attempte
   return ok / stats.attempted;
 }
 
+/** Whether the counts of a run show that the source answered at least once. */
+function sourceAnswered(attempted: number, processed: number, failed: number): boolean {
+  return processed > 0 || attempted > failed;
+}
+
 /**
  * Whether the last earlier run that says anything about the source failed. A completed run
  * without attempts says nothing, nor does one still under way, which has no counts yet. A
@@ -79,7 +84,7 @@ export function syncSuccessRate(source: string, stats: Pick<SyncStats, 'attempte
 function runBeforeFailed(source: string, syncLogId: number): boolean {
   for (const run of getSyncRunsBefore(source, syncLogId, LOOK_BACK_RUNS)) {
     const attempted = run.itemsAttempted ?? 0;
-    if ((run.itemsProcessed ?? 0) > 0 || attempted > (run.itemsFailed ?? 0)) return false;
+    if (sourceAnswered(attempted, run.itemsProcessed ?? 0, run.itemsFailed ?? 0)) return false;
     if (attempted > 0 || run.status === 'error') return true;
   }
   return false;
@@ -106,10 +111,11 @@ export async function evaluateSyncHealth(source: string, stats: SyncStats, syncL
 
   const minForOneRun = MIN_ATTEMPTS_FOR_ONE_RUN[source] ?? 0;
   if (stats.attempted < minForOneRun) {
-    let noAlertBecause: string | null = 'no failed run before it';
+    let noAlertBecause: string | null = null;
     try {
-      if (syncLogId === undefined) throw new Error('No sync_log id');
-      if (runBeforeFailed(source, syncLogId)) noAlertBecause = null;
+      if (sourceAnswered(stats.attempted, stats.succeeded, stats.failed)) noAlertBecause = 'the source answered';
+      else if (syncLogId === undefined) throw new Error('No sync_log id');
+      else if (!runBeforeFailed(source, syncLogId)) noAlertBecause = 'no failed run before it';
     } catch {
       noAlertBecause = 'the runs before it could not be read';
     }

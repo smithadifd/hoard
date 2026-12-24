@@ -188,6 +188,20 @@ describe.each([PRICES, NIGHTLY])('%s', (source) => {
   });
 });
 
+// Only the price check has such runs: in the nightly job, what did not succeed failed.
+it.each([
+  ['1 attempted, none failed', 0, 1],
+  ['2 attempted, 1 failed', 1, 2],
+])('itad_prices: failed, then %s without a price, is no second failure and ends the row', async (_case, failed, attempted) => {
+  await judge(PRICES, 0, 1, 1);
+  await judge(PRICES, 0, failed, attempted);
+  expect(outcome()).toEqual(quiet(2));
+  await judge(PRICES, 0, 1, 1);
+  expect(outcome()).toEqual(quiet(3));
+  await judge(PRICES, 0, 1, 1);
+  expect(outcome()).toEqual(alerted(PRICES, 3));
+});
+
 it('the nightly job stays silent when fewer than ten items were only skipped, also twice in a row', async () => {
   await judge(NIGHTLY, 0, 0, 9);
   await judge(NIGHTLY, 0, 0, 9);
@@ -221,7 +235,9 @@ describe('getSyncRunsBefore', () => {
 
 describe('with the real jobs, run by the scheduler', () => {
   let betweenRunAndEvaluation: (() => Promise<unknown>) | undefined;
-  let lookupFails: boolean;
+  let lookup: () => Response;
+  let overview: () => Response;
+  const down = () => new Response('', { status: 500 });
   const checkPrices = () => syncPrices(undefined, undefined, 'default');
 
   function scheduled(job: () => Promise<SyncResult>) {
@@ -244,12 +260,14 @@ describe('with the real jobs, run by the scheduler', () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout'] });
     betweenRunAndEvaluation = undefined;
-    lookupFails = true;
+    lookup = down;
+    overview = down;
     vi.stubGlobal('fetch', async (url: string) => {
       const { pathname } = new URL(url);
       if (pathname === '/games/history/v2') return Response.json([]);
+      if (pathname === '/games/overview/v2') return overview();
       if (pathname !== '/games/lookup/v1') throw new Error(`Unexpected request: ${pathname}`);
-      return lookupFails ? new Response('', { status: 500 }) : Response.json({ found: false });
+      return lookup();
     });
   });
 
@@ -284,14 +302,28 @@ describe('with the real jobs, run by the scheduler', () => {
     expect(outcome()).toEqual(alerted(PRICES, 1));
   });
 
+  it('a reply without a price, after a failed lookup, is no second failure and ends the row', async () => {
+    addGame(null);
+    await runJob('price-check');
+    lookup = () => Response.json({ found: true, game: { id: 'made-up-entry' } });
+    overview = () => Response.json({ prices: [], bundles: [] });
+    await runJob('price-check');
+    expect(outcome()).toEqual(quiet(2));
+    overview = down;
+    await runJob('price-check');
+    expect(outcome()).toEqual(quiet(3));
+    await runJob('price-check');
+    expect(outcome()).toEqual(alerted(PRICES, 3));
+  });
+
   // Known limit: these replies are not in the counts of the price check.
   it('a run in which every game was unknown looks empty and changes nothing', async () => {
     addGame(null);
     await runJob('price-check');
-    lookupFails = false;
+    lookup = () => Response.json({ found: false });
     await runJob('price-check');
     expect(outcome()).toEqual(quiet(1));
-    lookupFails = true;
+    lookup = down;
     await runJob('price-check');
     expect(outcome()).toEqual(alerted(PRICES, 1));
   });
