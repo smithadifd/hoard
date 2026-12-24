@@ -124,7 +124,7 @@ Settings → Notifications has a "Send test notification" button. It calls `POST
 
 Operational alerts go to `DISCORD_OPS_WEBHOOK_URL` (falling back to `DISCORD_WEBHOOK_URL` if unset). They are sent by the scheduler when a cron task throws an unhandled error — the embed includes the task name, schedule, error message, and recent run history for context.
 
-A completed run in which too few items succeeded sends a "Low Success Rate" alert, at most once in six days for each source. For IsThereAnyDeal (the price check and the nightly price history job) one failed lookup is not enough: a run with fewer than 3 attempts sends it only if IsThereAnyDeal answered neither in that run nor in the run before it. Runs with nothing to fetch are passed over in that look back, which covers the last 50 runs.
+A completed run in which too few items succeeded sends a "Low Success Rate" alert, at most once in six days for each source. For IsThereAnyDeal (the price check and the nightly price history job) one failed lookup is not enough: a run with fewer than 3 attempts sends it only if IsThereAnyDeal answered neither in that run nor in the run before it. Runs with nothing to fetch are passed over in that look back, which covers the last 50 runs. When two games share one IsThereAnyDeal entry, a failed price check request for it can look answered, so this alert can be delayed. If two such games are all the price check has, the price check sends no such alert during an outage.
 
 The price check does not count a reply that IsThereAnyDeal does not know a game. So this alert can come although such a reply arrived in between, and it stays silent when every reply is of that kind, because the run then looks empty.
 
