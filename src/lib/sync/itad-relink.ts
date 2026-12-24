@@ -21,9 +21,14 @@ export interface RelinkCandidate {
 /**
  * Save `foundId`, which ITAD returned for this game's Steam app id, when it
  * differs from the stored id and no other game holds it. Returns the saved id,
- * or null when the stored id stays.
+ * or null when the stored id stays. `foundTitle` is ITAD's title for `foundId`;
+ * it is only logged, and never stops a relink.
  */
-export function relinkItadId(game: RelinkCandidate, foundId: string | undefined): string | null {
+export function relinkItadId(
+  game: RelinkCandidate,
+  foundId: string | undefined,
+  foundTitle?: string,
+): string | null {
   const newId = foundId || null;
   if (newId === null) return null;
   if (newId === game.itadGameId) return null;
@@ -42,8 +47,11 @@ export function relinkItadId(game: RelinkCandidate, foundId: string | undefined)
     return null;
   }
 
+  const titles = foundTitle && foundTitle !== game.title
+    ? `; title in Hoard "${game.title}", at IsThereAnyDeal "${foundTitle}"`
+    : '';
   console.log(
-    `[ItadRelink] "${game.title}" (Steam app ${game.steamAppId}): ITAD id ${game.itadGameId} replaced by ${newId}`,
+    `[ItadRelink] "${game.title}" (Steam app ${game.steamAppId}): ITAD id ${game.itadGameId} replaced by ${newId}${titles}`,
   );
   return newId;
 }

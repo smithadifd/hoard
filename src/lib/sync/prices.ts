@@ -285,10 +285,15 @@ export async function syncPrices(onProgress?: ProgressCallback, signal?: AbortSi
       const newIds: string[] = [];
       try {
         const appIds = unanswered.map(([, game]) => game.steamAppId);
-        const found = await client.lookupBySteamAppIds(appIds, undefined, signal);
+        const titles = new Map<number, string>();
+        const found = await client.lookupBySteamAppIds(appIds, undefined, signal, titles);
         if (!signal?.aborted) {
           for (const [oldId, game] of unanswered) {
-            const newId = relinkItadId({ ...game, itadGameId: oldId }, found.get(game.steamAppId));
+            const newId = relinkItadId(
+              { ...game, itadGameId: oldId },
+              found.get(game.steamAppId),
+              titles.get(game.steamAppId),
+            );
             if (!newId) continue;
             itadToGame.delete(oldId);
             itadToGame.set(newId, game);

@@ -105,10 +105,10 @@ describe('price-history-backfill orchestrator', () => {
     const result = await promise;
 
     expect(mockIncrementMiss).toHaveBeenCalledTimes(1);
-    expect(mockIncrementMiss).toHaveBeenCalledWith(1);
+    expect(mockIncrementMiss).toHaveBeenCalledWith(1, 'itad-1');
     // the failure did not stop the loop — the second game still succeeded
     expect(mockMarkBackfilled).toHaveBeenCalledTimes(1);
-    expect(mockMarkBackfilled).toHaveBeenCalledWith(2);
+    expect(mockMarkBackfilled).toHaveBeenCalledWith(2, 'itad-2');
     expect(result.stats).toMatchObject({ attempted: 2, succeeded: 1, failed: 1 });
   });
 
@@ -254,7 +254,7 @@ describe('price-history-backfill orchestrator', () => {
       expect(gameId).toBe(7);
       // since must not trail the launch day (2021-04-15).
       expect(opts!.since!.toISOString().slice(0, 10) <= '2021-04-15').toBe(true);
-      expect(mockMarkBackfilled).toHaveBeenCalledWith(7);
+      expect(mockMarkBackfilled).toHaveBeenCalledWith(7, 'itad-darkside-2');
       expect(result.stats).toMatchObject({ attempted: 1, succeeded: 1, failed: 0 });
     });
 

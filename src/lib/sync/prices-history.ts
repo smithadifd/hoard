@@ -34,9 +34,13 @@ export interface BackfillResult {
   syncLogId: number;
 }
 
+/**
+ * `onFetch` is told each link just before its history is requested, so a caller
+ * can stamp or count against that link, also when the request throws.
+ */
 export async function backfillPriceHistory(
   gameId: number,
-  options: { since?: Date } = {}
+  options: { since?: Date; onFetch?: (itadGameId: string) => void } = {}
 ): Promise<BackfillResult> {
   const config = getEffectiveConfig();
   if (!config.itadApiKey) {
@@ -57,16 +61,22 @@ export async function backfillPriceHistory(
 
   try {
     const client = getITADClient();
-    let events = await client.getPriceHistory(game.itadGameId, {
-      since: options.since,
-    });
+    const fetchHistory = (link: string) => {
+      options.onFetch?.(link);
+      return client.getPriceHistory(link, { since: options.since });
+    };
+    let events = await fetchHistory(game.itadGameId);
 
     // A stored id with no history may be dead: look the game up once.
     if (events.length === 0) {
       const lookup = await client.lookupBySteamAppId(game.steamAppId);
-      const newId = relinkItadId({ ...game, itadGameId: game.itadGameId }, lookup?.game?.id);
+      const newId = relinkItadId(
+        { ...game, itadGameId: game.itadGameId },
+        lookup?.game?.id,
+        lookup?.game?.title,
+      );
       if (newId) {
-        events = await client.getPriceHistory(newId, { since: options.since });
+        events = await fetchHistory(newId);
       }
     }
 

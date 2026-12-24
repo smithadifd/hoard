@@ -116,6 +116,17 @@ describe('ITADClient', () => {
     expect(found).toEqual(new Map([[10, 'itad-1']]));
   });
 
+  it('gives the title of each game a batch lookup found, when asked', async () => {
+    vi.spyOn(global, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ found: true, game: { id: 'itad-1', title: 'Made-up Game' } }), { status: 200 }),
+    );
+    const titles = new Map<number, string>();
+
+    await client.lookupBySteamAppIds([10], undefined, undefined, titles);
+
+    expect(titles).toEqual(new Map([[10, 'Made-up Game']]));
+  });
+
   describe('getOverview failed batches', () => {
     const ids = Array.from({ length: 201 }, (_, i) => `itad-${i}`);
 

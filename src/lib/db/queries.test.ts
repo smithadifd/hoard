@@ -4389,8 +4389,8 @@ describe('price recurrence', () => {
       const id = seedGame(testDb, { steamAppId: 92_000 + i, title: c.title, releaseDate: c.releaseDate });
       const row = c.backfill ? fill : live;
       seedRows(id, [row(rday(0), 'A', 10), row(rday(1), 'A', 20), live(rday(62), 'A', 8)]);
-      if (c.stamped) markPriceHistoryBackfilled(id);
-      for (let miss = 0; miss < c.misses; miss++) incrementPriceHistoryMissCount(id);
+      if (c.stamped) markPriceHistoryBackfilled(id, null);
+      for (let miss = 0; miss < c.misses; miss++) incrementPriceHistoryMissCount(id, null);
       return id;
     });
     const results = getPriceRecurrence(ids, rday(62));
