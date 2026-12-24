@@ -15,11 +15,12 @@
  * reads the database itself; pages and API routes other than those named here;
  * a read sent through $client, which passes the logger by. The game page is opened
  * for one owned game, without parameters. A statement text that is sent several
- * times is planned once, with its first parameters. Ids that are written out or sent
+ * times is planned once, with its last parameters. Ids that are written out or sent
  * as parameters look like one row in the plan, however many they are.
  *
  * It can report a harmless lookup: one by id, one that uses only the game, or a join
- * with a list built from price rows, such as the newest day of each game.
+ * with a list built from price rows, such as the newest day of each game. A name the
+ * rule does not know, or cannot read without doubt, fails the test, also in a harmless read.
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import Database from 'better-sqlite3';
@@ -63,6 +64,8 @@ function planOf(query: string, params: unknown[]): PlanStep {
     parent: number;
     detail: string;
   }>;
+  const unread = rows.find(({ detail }) => /^(SCAN|SEARCH|MATERIALIZE|CO-ROUTINE)\b/.test(detail) && !READS.test(detail) && !BUILDS.test(detail));
+  if (unread) throw new Error(`The plan step "${unread.detail}" has no name that can be read, in: ${query}`);
   const root: PlanStep = { detail: 'QUERY', children: [] };
   const steps = new Map([[0, root]]);
   for (const { id, parent, detail } of rows) {
@@ -83,29 +86,59 @@ const ID_LIST = /LIST SUBQUERY| FOR IN-OPERATOR$/;
 const ALL_PRICE_IDS = /^USING ROWID SEARCH ON TABLE price_snapshots FOR IN-OPERATOR$/i;
 /** One table read through several indexes, one below each `INDEX n`. */
 const BY_OR = /^MULTI-INDEX OR$/;
+/** A name in a step stands without quotes: one plain word, or one SQLite makes up, such as `(subquery-3)`. */
+const STEP_NAME = String.raw`([\w$\u0080-\uffff]+|\((?:subquery|join)-\d+\))`;
 /** A step that builds a list first, or row by row, and the name later steps read it by. */
-const BUILDS = /^(?:MATERIALIZE|CO-ROUTINE) (.+)$/;
-/** A step that reads a table or a built list. An alias may hold spaces. */
-const READS = /^(?:SCAN|SEARCH) (.+?)(?: EXISTS| LEFT-JOIN| USING .*| VIRTUAL TABLE .*)*$/;
+const BUILDS = new RegExp(`^(?:MATERIALIZE|CO-ROUTINE) ${STEP_NAME}$`);
+/** A step that reads a table or a built list. */
+const READS = new RegExp(`^(?:SCAN|SEARCH) ${STEP_NAME}(?: EXISTS| LEFT-JOIN| USING .*| VIRTUAL TABLE .*)*$`);
 
-/** The words, quoted names and signs of a statement. Comments are matched too, so that nothing in them counts. */
-const TOKENS = /--.*|\/\*[^]*?\*\/|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|'(?:[^']|'')*'|[\w$\u0080-\uffff]+|\S/g;
+/** The words, quoted names and signs of a statement. What SQLite skips is matched too, so that nothing in it counts. */
+const TOKENS = /--[^\n]*|\/\*[^]*?\*\/|\ufeff|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|'(?:[^']|'')*'|[\w$\u0080-\uffff]+|\S/g;
 
-/** Each word of the statement that can be a name, without its quotes and in lower case; undefined for a sign. */
-function namesIn(query: string): Array<string | undefined> {
-  const tokens = (query.match(TOKENS) ?? []).filter((token) => !/^(--|\/\*)/.test(token));
-  return tokens.map((token) => {
-    if (/^["`'[]./.test(token)) return token.slice(1, -1).replace(/(["`'])\1/g, '$1').toLowerCase();
-    return /^[\w$\u0080-\uffff]/.test(token) ? token.toLowerCase() : undefined;
-  });
+const PLAIN_WORD = /^[\w$\u0080-\uffff]+$/;
+
+const tokensOf = (query: string) => [...query.matchAll(TOKENS)].filter(([token]) => !/^(--|\/\*|\ufeff)/.test(token));
+
+/**
+ * Fails when a quoted name in the statement is not one plain word. The plan writes
+ * names without quotes, so there `"games USING fake"` looks like the table games.
+ */
+function refuseUnreadableNames(query: string): void {
+  // SQLite puts the same sign in place of every half of a character pair, so two names could become one.
+  if (/\p{Surrogate}/u.test(query)) throw new Error(`Half a character pair cannot be read, in: ${query}`);
+  for (const { 0: token, index } of tokensOf(query)) {
+    if (!/^["`'[]/.test(token) || PLAIN_WORD.test(token.slice(1, -1))) continue;
+    if (token.startsWith("'") && isTextValue(query, index, index + token.length)) continue;
+    throw new Error(
+      `The quoted name ${token} is not one plain word, so the plan cannot be read. Write it as one plain word (letters, digits, underscore), such as price_row, in: ${query}`,
+    );
+  }
 }
 
-/** `name alias` and `name AS alias`, for each of these names. A keyword after a name is taken too; no step has that name. */
+/** Whether single quotes hold a text and not a name: SQLite takes NULL in place of a text, but never in place of a name. */
+function isTextValue(query: string, start: number, end: number): boolean {
+  try {
+    testDb.$client.prepare(`${query.slice(0, start)} NULL ${query.slice(end)}`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * `name alias` and `name AS alias`, for each of these names. A keyword after a name
+ * is taken too, and so is AS, which can be an alias itself when it is quoted. A
+ * table in round brackets is an error: SQLite lets an alias behind them rename it.
+ */
 function aliasesOf(names: Set<string>, query: string): Array<[name: string, alias: string]> {
-  const words = namesIn(query);
+  const words = tokensOf(query).map(([token]) => (/^["`'[]/.test(token) ? token.slice(1, -1) : token).toLowerCase());
   return words.flatMap((name, i) => {
-    const alias = words[i + 1] === 'as' ? words[i + 2] : words[i + 1];
-    return name && names.has(name) && alias ? [[name, alias] as [string, string]] : [];
+    if (!names.has(name)) return [];
+    const before = words[i - 1] === '.' ? words[i - 3] : words[i - 1];
+    if (before === '(' && words[i + 1] !== '.') throw new Error(`"${name}" stands in round brackets, where its alias cannot be read, in: ${query}`);
+    const next = words[i + 1] === 'as' ? [words[i + 1], words[i + 2]] : [words[i + 1]];
+    return next.filter((alias) => PLAIN_WORD.test(alias ?? '')).map((alias): [string, string] => [name, alias]);
   });
 }
 
@@ -130,6 +163,7 @@ function aliasesOf(names: Set<string>, query: string): Array<[name: string, alia
  * it could be price rows.
  */
 function repeatedPriceLookups(query: string, params: unknown[] = []): string[] {
+  refuseUnreadableNames(query);
   const plan = planOf(query, params);
   const lists = buildSteps(plan);
   const tables = testDb.$client.prepare("SELECT lower(name) FROM sqlite_master WHERE type = 'table'").pluck().all() as string[];
@@ -477,9 +511,14 @@ describe('the rule', () => {
     ['a join that looks up price rows again by an OR over two indexes', sql`SELECT COUNT(*) FROM price_snapshots p CROSS JOIN price_snapshots x WHERE x.game_id = p.game_id OR x.id = p.id + 1`],
     ['an alias in brackets', sql`SELECT (SELECT MIN(x.price_current) FROM price_snapshots x WHERE x.game_id = p.game_id) FROM price_snapshots [p]`],
     ['an alias in backticks', sql`SELECT (SELECT MIN(x.price_current) FROM price_snapshots x WHERE x.game_id = p.game_id) FROM price_snapshots AS \`p\``],
-    ['an alias in double quotes', sql`SELECT (SELECT MIN(x.price_current) FROM price_snapshots x WHERE x.game_id = "price row".game_id) FROM "price_snapshots" as "price row"`],
+    ['an alias in double quotes', sql`SELECT (SELECT MIN(x.price_current) FROM price_snapshots x WHERE x.game_id = "p".game_id) FROM "price_snapshots" as "p"`],
     ['an alias in single quotes', sql`SELECT (SELECT MIN(x.price_current) FROM price_snapshots x WHERE x.game_id = p.game_id) FROM price_snapshots 'p'`],
     ['an alias after a comment', sql`SELECT (SELECT MIN(x.price_current) FROM price_snapshots x WHERE x.game_id = p.game_id) FROM price_snapshots /* all */ p`],
+    ['an alias after a mark that SQLite skips', sql`SELECT (SELECT MIN(x.price_current) FROM price_snapshots x WHERE x.game_id = games.game_id) FROM price_snapshots \ufeffgames`],
+    ['an alias that is the word as', sql`SELECT (SELECT MIN(x.price_current) FROM price_snapshots x WHERE x.game_id = "as".game_id), (SELECT COUNT(*) FROM games AS "as") FROM price_snapshots "as"`],
+    ['price rows from a UNION ALL', sql`WITH u AS MATERIALIZED (SELECT g.id AS game_id FROM games g UNION ALL SELECT p.game_id FROM price_snapshots p) SELECT ${pick(sql`u.game_id`)} FROM u`],
+    ['price rows with a window function', sql`SELECT ${pick(sql`w.game_id`)} FROM (SELECT p.game_id, ROW_NUMBER() OVER (PARTITION BY p.game_id ORDER BY p.snapshot_date) AS n FROM price_snapshots p) w WHERE w.n < 5`],
+    ['price rows from one built list used twice', sql`WITH history AS MATERIALIZED (SELECT * FROM price_snapshots) SELECT (SELECT COUNT(*) FROM history h), ${pick(sql`q.game_id`)} FROM history q`],
     // Harmless, one row per game, but the plan does not say how many rows a list is reduced to.
     ['a join with the newest day of each game', sql`SELECT p.id FROM (SELECT game_id, MAX(snapshot_date) AS day FROM price_snapshots GROUP BY game_id) n
       JOIN price_snapshots p ON p.game_id = n.game_id AND p.snapshot_date = n.day`],
@@ -502,6 +541,7 @@ describe('the rule', () => {
     ['the price rows of each game, by a list of their ids', sql`SELECT COUNT(*) FROM games g CROSS JOIN price_snapshots p WHERE p.id IN (SELECT y.id FROM price_snapshots y WHERE y.game_id = g.id)`],
     ['one price row beside a list of games', sql`SELECT COUNT(*) FROM price_snapshots p CROSS JOIN games g CROSS JOIN price_snapshots x ON x.game_id = g.id
       WHERE p.id = 5 AND g.id IN (SELECT y.game_id FROM price_snapshots y WHERE y.discount_percent > 0)`],
+    ['texts with spaces and quotes', sql`SELECT p.id FROM price_snapshots p WHERE p.currency IN ('games USING fake', 'it''s "x y"', '') OR p.currency LIKE '% %'`],
   ])('accepts %s', (_what, statement) => {
     expect(lookups(statement)).toEqual([]);
   });
@@ -509,6 +549,33 @@ describe('the rule', () => {
   it('checks a statement that writes the table in capitals', async () => {
     const slow = sql`SELECT (SELECT MIN(X.price_current) FROM PRICE_SNAPSHOTS X WHERE X.game_id = P.game_id) FROM PRICE_SNAPSHOTS P`;
     expect(await check(() => testDb.all(slow))).toEqual({ steps: [['X (game_id=?) per row of P (every row)']], priceStatements: 1 });
+  });
+
+  const lowOf = (alias: string) => `(SELECT MIN(x.price_current) FROM price_snapshots x WHERE x.game_id = ${alias}.game_id)`;
+  it.each<[string, string]>([
+    ['with a word of the plan', '"games USING fake"'],
+    ['with a join of the plan', '"games LEFT-JOIN"'],
+    ['in backticks', '`games USING fake`'],
+    ['in brackets', '[games USING fake]'],
+    ['in single quotes', "'games USING fake'"],
+    ['with a double quote inside', '"games ""USING fake"'],
+    ['with a space', '"price row"'],
+    ['without a letter', '""'],
+  ])('fails on an alias %s', (_what, alias) => {
+    const message = `The quoted name ${alias} is not one plain word, so the plan cannot be read. Write it as one plain word (letters, digits, underscore), such as price_row, in: SELECT`;
+    expect(() => lookups(sql.raw(`SELECT ${lowOf(alias)} FROM price_snapshots AS ${alias}`))).toThrow(message);
+    expect(() => lookups(sql.raw(`SELECT ${lowOf(alias)} FROM price_snapshots ${alias}`))).toThrow(message);
+  });
+
+  it.each<[string, string, RegExp]>([
+    ['the name of a WITH list', `WITH "games USING fake" AS MATERIALIZED (SELECT * FROM price_snapshots) SELECT ${lowOf('"games USING fake"')} FROM "games USING fake"`, /The quoted name "games USING fake" is not/],
+    ['a name after a comment with a line mark', `SELECT -- \r '\n ${lowOf('"games USING fake"')} FROM price_snapshots "games USING fake" -- '`, /The quoted name "games USING fake" is not/],
+    ['a table in round brackets', `SELECT ${lowOf('games')} FROM (price_snapshots) AS games`, /"price_snapshots" stands in round brackets/],
+    ['the same, with its schema', `SELECT ${lowOf('games')} FROM (main.price_snapshots) games`, /"price_snapshots" stands in round brackets/],
+    ['a name that is half a character pair', `SELECT ${lowOf('\ud800')}, (SELECT COUNT(*) FROM games \ufffd) FROM price_snapshots \ud800`, /Half a character pair/],
+    ['a step without a name', 'SELECT 1', /The plan step "SCAN CONSTANT ROW" has no name/],
+  ])('fails on %s', (_what, statement, message) => {
+    expect(() => lookups(sql.raw(statement))).toThrow(message);
   });
 
   it('fails on a name it does not know, and says which and where', () => {
