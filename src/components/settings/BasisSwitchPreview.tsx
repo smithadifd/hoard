@@ -220,9 +220,10 @@ function PreviewCard({ row, rankedCount, checked, disabled, changed, onToggle }:
 
 function GameLinks({ items }: { items: NamedGame[] }) {
   return (
-    // Taller than clearOfBar plus one 44px link (268px): the margin applies inside this
-    // scroll box too, and in a shorter one it pushes the focused link out of the top.
-    <ul className="mt-2 max-h-72 overflow-y-auto">
+    // 352px, taller than clearOfBar plus a title of six lines (344px). The margin applies
+    // inside this scroll box too: in a shorter one the browser lines up the bottom of the
+    // margin and pushes the top of the focused title out. A top margin does not change that.
+    <ul className="mt-2 max-h-[22rem] overflow-y-auto">
       {items.map((game) => (
         <li key={game.gameId}>
           <Link
@@ -465,7 +466,7 @@ export function BasisSwitchPreview({ initialPreview }: { initialPreview: BasisPr
       ref={loadErrorRef}
       role="alert"
       tabIndex={-1}
-      className="rounded-xl bg-card p-4 space-y-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className={`rounded-xl bg-card p-4 space-y-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring ${clearOfBar}`}
     >
       <p className="flex items-start gap-2 text-sm text-destructive">
         <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -482,12 +483,17 @@ export function BasisSwitchPreview({ initialPreview }: { initialPreview: BasisPr
   const unlisted =
     notice?.kind === 'stale' && notice.submitted.some((id) => !rows.some((row) => row.gameId === id));
 
+  // A box that is taller than the page area once its margins are added gets centered, and
+  // clearOfBar alone would then push its beginning out of the top on a small phone. The top
+  // margin shifts it back down: further for the switched games, whose box can be taller than
+  // the room above the bar.
+  const noticeMargins = `${clearOfBar} ${notice?.kind === 'success' ? 'scroll-mt-40' : 'scroll-mt-8'}`;
   const noticeBox = notice && (
     <div
       ref={noticeRef}
       role={notice.kind === 'success' ? undefined : 'alert'}
       tabIndex={-1}
-      className="rounded-xl bg-card p-4 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className={`rounded-xl bg-card p-4 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring ${noticeMargins}`}
     >
       {notice.kind === 'success' && (
         <>

@@ -46,6 +46,8 @@ export interface SourceEntry {
   service: SyncService;
   supportsManualRun: boolean;
   manualRunType: string | null;
+  /** What a manual run covers; absent for a source without a note. */
+  runNote?: string;
   task: SourceTaskInfo | null;
   health: Health;
   threshold: number | null;
