@@ -1,5 +1,47 @@
 # Changelog
 
+## [1.3.0](https://github.com/smithadifd/hoard/compare/v1.2.0...v1.3.0) (2026-12-25)
+
+
+### Features
+
+* check the page queries after every deploy and require a named target ([#552](https://github.com/smithadifd/hoard/issues/552)) ([e5aad64](https://github.com/smithadifd/hoard/commit/e5aad649f3041f166c003ce7c40ad361f8675706))
+* compare Steam reviewer hours with story length on the game page ([#541](https://github.com/smithadifd/hoard/issues/541)) ([5e71426](https://github.com/smithadifd/hoard/commit/5e71426634ffc24e1bcdc71de5f1bb38b5c709a5))
+* keep the IsThereAnyDeal link each price was fetched with ([#568](https://github.com/smithadifd/hoard/issues/568)) ([73669f1](https://github.com/smithadifd/hoard/commit/73669f1fb4df30ddeadb6b1268ce9217f34318ea))
+* leave prices of a replaced IsThereAnyDeal link out of lows and alerts ([#569](https://github.com/smithadifd/hoard/issues/569)) ([75ceace](https://github.com/smithadifd/hoard/commit/75ceace5cf4e7b8d6ec40e4228a3b840f30b7952))
+* leave prices of a replaced link out of the remaining figures ([#576](https://github.com/smithadifd/hoard/issues/576)) ([a15e077](https://github.com/smithadifd/hoard/commit/a15e077743f39080b22b6fd39c6f62c1a56a6fc0))
+* preview and switch older games to the Automatic basis ([#544](https://github.com/smithadifd/hoard/issues/544)) ([5d62cb7](https://github.com/smithadifd/hoard/commit/5d62cb76d78d6d1ba52ce6ccec16d96291a4b02f))
+* say on the Price History Enrichment card what Run covers ([#571](https://github.com/smithadifd/hoard/issues/571)) ([8c34ab0](https://github.com/smithadifd/hoard/commit/8c34ab004e464f98a0c4f845f10c9f5a2b56158b))
+* show hours that meet the value target before purchase ([#522](https://github.com/smithadifd/hoard/issues/522)) ([c4b6fb9](https://github.com/smithadifd/hoard/commit/c4b6fb93ab5520b4575093917092f4a502c9fb9d))
+* show new low, repeat or tracking-since on every all-time-low surface ([#536](https://github.com/smithadifd/hoard/issues/536)) ([c098cb2](https://github.com/smithadifd/hoard/commit/c098cb2b2832aff5659fe6d9f0836ecea49816b2))
+* show prices of an earlier IsThereAnyDeal entry muted in the price chart ([#574](https://github.com/smithadifd/hoard/issues/574)) ([a8bea2a](https://github.com/smithadifd/hoard/commit/a8bea2ac72eb98f5099ef7550e5e2378d7c88a4f))
+* use Steam reviewer medians for new purchase estimates and keep existing choices ([#540](https://github.com/smithadifd/hoard/issues/540)) ([761723b](https://github.com/smithadifd/hoard/commit/761723b84d13448a1b703106a454e207029c6148))
+
+
+### Bug Fixes
+
+* account for every followed game in the daily price check ([#553](https://github.com/smithadifd/hoard/issues/553)) ([2347357](https://github.com/smithadifd/hoard/commit/23473570251215da3185d4dc58ce08117464c890))
+* check for released games when nothing can be priced ([#561](https://github.com/smithadifd/hoard/issues/561)) ([2b6ed49](https://github.com/smithadifd/hoard/commit/2b6ed49486507b124288904d6e26d471482a13f2))
+* check watchlisted games for release so they get priced ([#555](https://github.com/smithadifd/hoard/issues/555)) ([1645af7](https://github.com/smithadifd/hoard/commit/1645af71ff23b0331e400309838bf3208b537e57))
+* do not alert on one failed IsThereAnyDeal lookup ([#578](https://github.com/smithadifd/hoard/issues/578)) ([46ac375](https://github.com/smithadifd/hoard/commit/46ac375aae67009db35beedf94c9fe91a6779291))
+* end a page check worker when its parent is gone ([#563](https://github.com/smithadifd/hoard/issues/563)) ([3f7d13f](https://github.com/smithadifd/hoard/commit/3f7d13ff0a23303997a33a16af79c6da88b6de9f))
+* end Steam requests whose response body stalls ([#566](https://github.com/smithadifd/hoard/issues/566)) ([2252aec](https://github.com/smithadifd/hoard/commit/2252aeca40fe375c1b0a69b352b5aee1e2a39784))
+* fetch the price history after a game's price link was replaced ([#562](https://github.com/smithadifd/hoard/issues/562)) ([7adca24](https://github.com/smithadifd/hoard/commit/7adca24441a18e385486880bb0eb8b53a733b160))
+* keep boxes and long titles on the older estimates screen in view ([#575](https://github.com/smithadifd/hoard/issues/575)) ([e814019](https://github.com/smithadifd/hoard/commit/e8140198c8b990658706333ebf6968db63178148))
+* keep keyboard focus in place on the older estimates screen ([#558](https://github.com/smithadifd/hoard/issues/558)) ([5be9fca](https://github.com/smithadifd/hoard/commit/5be9fcaf94d1bccba64351bf03dad33265599110))
+* leave no damaged file behind when a host backup fails ([#572](https://github.com/smithadifd/hoard/issues/572)) ([e88759f](https://github.com/smithadifd/hoard/commit/e88759f4981530e1811248c455bedc821e2d2ef8))
+* let a deploy target given in the command win over .deploy.env ([#567](https://github.com/smithadifd/hoard/issues/567)) ([37c86bd](https://github.com/smithadifd/hoard/commit/37c86bdfc3ca5de46f1fa54811b4169ab2e1bec2))
+* look up each game's latest and lowest price once per game ([#550](https://github.com/smithadifd/hoard/issues/550)) ([5ee999c](https://github.com/smithadifd/hoard/commit/5ee999c333b0c37034c9756e72c88ebff72dd247))
+* pick each game's latest price once so the dashboard cannot hang the app ([#545](https://github.com/smithadifd/hoard/issues/545)) ([192d368](https://github.com/smithadifd/hoard/commit/192d368b218c4edab9f6520315e1e0e249ce0ba6))
+* refuse a host backup without sqlite3 instead of copying the live file ([#565](https://github.com/smithadifd/hoard/issues/565)) ([b88e37a](https://github.com/smithadifd/hoard/commit/b88e37a2586ba4a811af7b63d619179a6f506676))
+* rescore on the saved settings right after a scoring save ([#543](https://github.com/smithadifd/hoard/issues/543)) ([5e1129b](https://github.com/smithadifd/hoard/commit/5e1129b57adf9b42b407f6ff32424f8d74f396ff))
+* restore into the production volume and clean up backup sidecars ([#518](https://github.com/smithadifd/hoard/issues/518)) ([d48be4a](https://github.com/smithadifd/hoard/commit/d48be4a1a5b006017560d0f69f9f07c7539f8284))
+* say that Steam is not answering instead of "Game not found on Steam" ([#559](https://github.com/smithadifd/hoard/issues/559)) ([de0263d](https://github.com/smithadifd/hoard/commit/de0263d8140693f186692e265bd92bca1e966e8c))
+* say what a price backfill really returned ([#554](https://github.com/smithadifd/hoard/issues/554)) ([9732f1a](https://github.com/smithadifd/hoard/commit/9732f1a075e9b98b29e2bc804eea6be3efd137b4))
+* show fetched price history without reopening the game, and say why it is empty ([#549](https://github.com/smithadifd/hoard/issues/549)) ([ef049e8](https://github.com/smithadifd/hoard/commit/ef049e83c07ccbde6cc4366b74f0350598a93b44))
+* show the cheapest store for a new low in the activity feed ([#556](https://github.com/smithadifd/hoard/issues/556)) ([36eb601](https://github.com/smithadifd/hoard/commit/36eb6015900e03ec092afc09d48447b3b2e3454b))
+* tell an IsThereAnyDeal outage from a game it does not know ([#577](https://github.com/smithadifd/hoard/issues/577)) ([f81ab18](https://github.com/smithadifd/hoard/commit/f81ab18d27d5a832162c60b419f26b46533fdd12))
+
 ## [1.2.0](https://github.com/smithadifd/hoard/compare/v1.1.0...v1.2.0) (2026-12-22)
 
 
