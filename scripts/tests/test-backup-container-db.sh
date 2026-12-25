@@ -341,27 +341,62 @@ NO_CONTAINER_VERIFIER_MESSAGE=$(<"$NO_CONTAINER_VERIFIER_OUTPUT")
   fail "missing in-container verifier should report a clear error; output: $NO_CONTAINER_VERIFIER_MESSAGE"
 pass "container backup fails closed when its integrity verifier is unavailable"
 
-NO_VERIFIER_BACKUPS="$SCRATCH/no-verifier-backups"
-NO_VERIFIER_OUTPUT="$SCRATCH/no-verifier-output.txt"
-mkdir -p "$NO_VERIFIER_BACKUPS"
-printf 'retained backup\n' > "$NO_VERIFIER_BACKUPS/hoard_retained.db"
-touch -t 202001010000 "$NO_VERIFIER_BACKUPS/hoard_retained.db"
-if PATH="$NO_CHECKSUM_BIN" \
-  DATABASE_URL="$SCRATCH/no-verifier-host.db" \
-  HOARD_CONTAINER=hoard_app \
-  BACKUP_RETENTION_DAYS=1 \
-  DOCKER_LOG="$SCRATCH/no-verifier-docker.log" \
-  STUB_FIXTURE_DB="$FIXTURE_DB" \
-  STUB_CONTAINER_BACKUP="$SCRATCH/no-verifier-container.db" \
-  bash "$BACKUP_SCRIPT" "$NO_VERIFIER_BACKUPS" > "$NO_VERIFIER_OUTPUT" 2>&1; then
-  fail "container backup should fail when no complete verification path is available"
-fi
-[ -f "$NO_VERIFIER_BACKUPS/hoard_retained.db" ] ||
-  fail "retention cleanup should not run after verification-path failure"
-NO_VERIFIER_MESSAGE=$(<"$NO_VERIFIER_OUTPUT")
-[[ "$NO_VERIFIER_MESSAGE" == *"Cannot verify container backup: sqlite3, sha256sum, and shasum are unavailable on the host"* ]] ||
-  fail "missing verifier should report all unavailable host tools; output: $NO_VERIFIER_MESSAGE"
+# Hiding the tools by PATH does not hide a function or builtin of the shell, and
+# backup.sh would rightly use one. Stop and name the shell if that happens. A
+# stub that reports "unavailable" would not help: backup.sh asks `command -v`,
+# which finds the stub.
+no_verifier_case() {
+  local supplied
+  supplied=$(PATH="$NO_CHECKSUM_BIN" bash -c '
+for tool in sqlite3 sha256sum shasum; do
+  if command -v "$tool" > /dev/null 2>&1; then
+    printf "%s supplies %s (%s)" "$BASH $BASH_VERSION" "$tool" "$(type -t "$tool")"
+    exit 0
+  fi
+done')
+  [ -z "$supplied" ] || fail "cannot test the missing-verifier refusal in this shell: $supplied"
+
+  NO_VERIFIER_BACKUPS="$SCRATCH/no-verifier-backups"
+  NO_VERIFIER_OUTPUT="$SCRATCH/no-verifier-output.txt"
+  mkdir -p "$NO_VERIFIER_BACKUPS"
+  printf 'retained backup\n' > "$NO_VERIFIER_BACKUPS/hoard_retained.db"
+  touch -t 202001010000 "$NO_VERIFIER_BACKUPS/hoard_retained.db"
+  if PATH="$NO_CHECKSUM_BIN" \
+    DATABASE_URL="$SCRATCH/no-verifier-host.db" \
+    HOARD_CONTAINER=hoard_app \
+    BACKUP_RETENTION_DAYS=1 \
+    DOCKER_LOG="$SCRATCH/no-verifier-docker.log" \
+    STUB_FIXTURE_DB="$FIXTURE_DB" \
+    STUB_CONTAINER_BACKUP="$SCRATCH/no-verifier-container.db" \
+    bash "$BACKUP_SCRIPT" "$NO_VERIFIER_BACKUPS" > "$NO_VERIFIER_OUTPUT" 2>&1; then
+    fail "container backup should fail when no complete verification path is available"
+  fi
+  [ -f "$NO_VERIFIER_BACKUPS/hoard_retained.db" ] ||
+    fail "retention cleanup should not run after verification-path failure"
+  NO_VERIFIER_MESSAGE=$(<"$NO_VERIFIER_OUTPUT")
+  [[ "$NO_VERIFIER_MESSAGE" == *"Cannot verify container backup: sqlite3, sha256sum, and shasum are unavailable on the host"* ]] ||
+    fail "missing verifier should report all unavailable host tools; output: $NO_VERIFIER_MESSAGE"
+}
+no_verifier_case
 pass "container backup fails closed without a host byte-identity verifier"
+
+# The same case in a shell that supplies the three tools itself.
+SUPPLIED_OUTPUT="$SCRATCH/supplied-output.txt"
+SUPPLIED_STATUS=0
+(
+  export STUB_SQLITE="$BIN_DIR/sqlite3"
+  sqlite3() { "$STUB_SQLITE" "$@"; }
+  sha256sum() { return 0; }
+  shasum() { return 0; }
+  export -f sqlite3 sha256sum shasum
+  no_verifier_case
+) > "$SUPPLIED_OUTPUT" 2>&1 || SUPPLIED_STATUS=$?
+SUPPLIED_MESSAGE=$(<"$SUPPLIED_OUTPUT")
+[ "$SUPPLIED_STATUS" = "1" ] ||
+  fail "a shell that supplies the tools should stop the case, got status $SUPPLIED_STATUS; output: $SUPPLIED_MESSAGE"
+[[ "$SUPPLIED_MESSAGE" == *"cannot test the missing-verifier refusal in this shell: "*" supplies sqlite3 (function)"* ]] ||
+  fail "a shell that supplies the tools should be named; output: $SUPPLIED_MESSAGE"
+pass "a shell that supplies the tools itself is named: ${SUPPLIED_MESSAGE#*this shell: }"
 
 RETENTION_BACKUPS="$SCRATCH/retention-backups"
 RETENTION_OUTPUT="$SCRATCH/retention-output.txt"
@@ -469,4 +504,118 @@ ONLINE_BACKUP=$(single_backup "$ONLINE_BACKUPS")
 assert_backup "$ONLINE_BACKUP"
 pass "host backup holds a row committed only in the -wal"
 
-pass "13 backup script cases"
+# Host backups that fail. The stub leaves a file and all its sidecars behind.
+FAILING_BIN="$SCRATCH/failing-bin"
+mkdir -p "$FAILING_BIN"
+cat > "$FAILING_BIN/sqlite3" <<'FAILING_SQLITE_STUB'
+#!/bin/bash
+set -euo pipefail
+
+if [[ "$2" == ".backup "* ]]; then
+  destination=${2#".backup '"}
+  destination=${destination%"'"}
+  [ "$STUB_FAILURE" != "backup-empty" ] || exit 0
+  printf 'partial' > "$destination"
+  for suffix in -wal -shm -journal; do printf 'x' > "$destination$suffix"; done
+  if [ "$STUB_FAILURE" = "backup-error" ]; then
+    printf 'Error: disk I/O error\n' >&2
+    exit 1
+  fi
+elif [ "$STUB_FAILURE" = "check-error" ]; then
+  printf 'Error: file is not a database\n' >&2
+  exit 26
+elif [ "$STUB_FAILURE" = "check-not-ok" ]; then
+  printf 'row 1 missing from index\n'
+else
+  printf 'ok\n'
+fi
+FAILING_SQLITE_STUB
+chmod +x "$FAILING_BIN/sqlite3"
+
+folder_state() {
+  (cd "$1" && for name in *; do printf '%s=%s;' "$name" "$(<"$name")"; done)
+}
+
+# Each failure is reported before the script stops, so one run shows them all.
+HOST_FAILURES=0
+host_failure_case() {
+  local mode=$1 expected=$2
+  local folder="$SCRATCH/host-failure-$mode" output="$SCRATCH/host-failure-$mode.txt"
+  local before after message status=0
+  mkdir -p "$folder"
+  printf 'older backup' > "$folder/hoard_old.db"
+  printf 'older sidecar' > "$folder/hoard_old.db-wal"
+  touch -t 202001010000 "$folder/hoard_old.db" "$folder/hoard_old.db-wal"
+  before=$(folder_state "$folder")
+  PATH="$FAILING_BIN:$PATH" \
+    DATABASE_URL="$FIXTURE_DB" \
+    BACKUP_RETENTION_DAYS=1 \
+    STUB_FAILURE="$mode" \
+    bash "$BACKUP_SCRIPT" "$folder" > "$output" 2>&1 || status=$?
+  after=$(folder_state "$folder")
+  message=$(<"$output")
+  if [ "$status" != "1" ]; then
+    printf 'FAIL: host %s should exit 1, got %s; output: %s\n' "$mode" "$status" "$message" >&2
+  elif [ "$after" != "$before" ]; then
+    printf 'FAIL: host %s should leave the folder as it was: %s now: %s\n' "$mode" "$before" "$after" >&2
+  elif [[ "$message" != *"$expected"* ]]; then
+    printf 'FAIL: host %s should report "%s"; output: %s\n' "$mode" "$expected" "$message" >&2
+  else
+    pass "host $mode exits 1 and leaves only the older backup"
+    return 0
+  fi
+  HOST_FAILURES=$((HOST_FAILURES + 1))
+}
+host_failure_case backup-error "Online backup FAILED: $FIXTURE_DB"
+host_failure_case backup-empty "Online backup wrote no data: $FIXTURE_DB"
+host_failure_case check-error "Integrity check FAILED: Error: file is not a database"
+host_failure_case check-not-ok "Integrity check FAILED: row 1 missing from index"
+[ "$HOST_FAILURES" -eq 0 ] || fail "$HOST_FAILURES failed host backup case(s)"
+
+# A fixed clock gives this run the name of a file that is already there.
+FIXED_DATE_BIN="$SCRATCH/fixed-date-bin"
+mkdir -p "$FIXED_DATE_BIN"
+printf '#!/bin/bash\necho 20200102_030405\n' > "$FIXED_DATE_BIN/date"
+chmod +x "$FIXED_DATE_BIN/date"
+for suffix in "" -wal -shm -journal; do
+  TAKEN_BACKUPS="$SCRATCH/taken-backups$suffix"
+  TAKEN_OUTPUT="$SCRATCH/taken-output$suffix.txt"
+  TAKEN_NAME="hoard_20200102_030405.db$suffix"
+  mkdir -p "$TAKEN_BACKUPS"
+  printf 'earlier file' > "$TAKEN_BACKUPS/$TAKEN_NAME"
+  TAKEN_STATUS=0
+  PATH="$FIXED_DATE_BIN:$BIN_DIR:$PATH" \
+    DATABASE_URL="$FIXTURE_DB" \
+    BACKUP_RETENTION_DAYS=0 \
+    bash "$BACKUP_SCRIPT" "$TAKEN_BACKUPS" > "$TAKEN_OUTPUT" 2>&1 || TAKEN_STATUS=$?
+  [ "$(folder_state "$TAKEN_BACKUPS")" = "$TAKEN_NAME=earlier file;" ] ||
+    fail "an existing $TAKEN_NAME should be unchanged and alone; output: $(<"$TAKEN_OUTPUT")"
+  [ "$TAKEN_STATUS" = "1" ] || fail "an existing $TAKEN_NAME should exit 1, got $TAKEN_STATUS"
+  [[ "$(<"$TAKEN_OUTPUT")" == *"nothing was written: $TAKEN_BACKUPS/$TAKEN_NAME" ]] ||
+    fail "an existing $TAKEN_NAME should be named; output: $(<"$TAKEN_OUTPUT")"
+done
+pass "a file that already has this run's name is refused and unchanged"
+
+# When the removal fails, the message has to name each file that is left. The
+# line end keeps the -wal line from standing in for the main file.
+STUCK_BIN="$SCRATCH/stuck-bin"
+STUCK_BACKUPS="$SCRATCH/stuck-backups"
+STUCK_OUTPUT="$SCRATCH/stuck-output.txt"
+mkdir -p "$STUCK_BIN"
+printf '#!/bin/bash\nexit 1\n' > "$STUCK_BIN/rm"
+chmod +x "$STUCK_BIN/rm"
+STUCK_STATUS=0
+PATH="$STUCK_BIN:$FIXED_DATE_BIN:$FAILING_BIN:$PATH" \
+  DATABASE_URL="$FIXTURE_DB" \
+  BACKUP_RETENTION_DAYS=0 \
+  STUB_FAILURE=backup-error \
+  bash "$BACKUP_SCRIPT" "$STUCK_BACKUPS" > "$STUCK_OUTPUT" 2>&1 || STUCK_STATUS=$?
+[ "$STUCK_STATUS" = "1" ] || fail "a failed removal should still exit 1, got $STUCK_STATUS"
+STUCK_MESSAGE="$(<"$STUCK_OUTPUT")"$'\n'
+for suffix in "" -wal -shm -journal; do
+  [[ "$STUCK_MESSAGE" == *"do not restore from it: $STUCK_BACKUPS/hoard_20200102_030405.db$suffix"$'\n'* ]] ||
+    fail "a failed removal should name the .db$suffix file; output: $STUCK_MESSAGE"
+done
+pass "a damaged file that cannot be removed is named"
+
+pass "20 backup script cases"
