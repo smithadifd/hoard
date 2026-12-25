@@ -230,18 +230,17 @@ describe('a price for a store and day that already has one', () => {
     },
   );
 
-  it('is left as it was by history, with its earlier link', () => {
+  it('gives way to history of the current link when it is from an earlier one', () => {
     seedPriceSnapshot(db, gameId, {
       store: 'Steam', snapshotDate: '2025-01-01', priceCurrent: 3, fetchedItadId: 'earlier-entry',
     });
-    const before = db.select().from(priceSnapshots).all();
 
     const outcome = bulkInsertPriceSnapshots([
       { gameId, store: 'Steam', priceCurrent: 9, priceRegular: 20, discountPercent: 0, snapshotDate: '2025-01-01' },
     ], OLD);
 
-    expect(outcome).toEqual({ inserted: 0, skipped: 1 });
-    expect(db.select().from(priceSnapshots).all()).toEqual(before);
+    expect(outcome).toEqual({ inserted: 1, skipped: 0 });
+    expect(prices()).toEqual([{ store: 'Steam', day: '2025-01-01', price: 9, link: OLD }]);
   });
 
   it('makes a history fetch a success that added nothing, and the game is stamped', async () => {

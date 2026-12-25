@@ -91,7 +91,7 @@ import {
   recomputeAllLatestDealScores,
   getPriceRecurrence,
   getPriceRecurrenceInputs,
-  noEarlierRowAtOrUnderSql,
+  newLowSql,
   getRecentAtlEvents,
   markPriceHistoryBackfilled,
   incrementPriceHistoryMissCount,
@@ -4327,9 +4327,9 @@ describe('price recurrence', () => {
     return ids;
   }
 
-  function noEarlierRow(gameId: number, beforeDate: string, price: number): boolean {
+  function isNewLow(gameId: number, beforeDate: string, price: number): boolean {
     const rows = testDb.all(
-      sql`SELECT ${noEarlierRowAtOrUnderSql(sql`${gameId}`, sql`${beforeDate}`, sql`${price}`)} AS ok`,
+      sql`SELECT ${newLowSql(sql`${gameId}`, sql`${beforeDate}`, sql`${price}`)} AS ok`,
     ) as { ok: number }[];
     return rows[0].ok === 1;
   }
@@ -4363,9 +4363,9 @@ describe('price recurrence', () => {
         expect({ name: f.name, kind: recurrence.kind }).not.toEqual({ name: f.name, kind: 'new' });
         continue;
       }
-      const predicate = noEarlierRow(id, episodeStart!, input.current!.priceCurrent);
-      // No earlier usable row at or under the price <=> not a repeat.
-      expect({ name: f.name, predicate }).toEqual({ name: f.name, predicate: recurrence.kind !== 'repeat' });
+      const predicate = isNewLow(id, episodeStart!, input.current!.priceCurrent);
+      // Usable earlier rows, none at or under the price <=> new, neither a repeat nor a first price.
+      expect({ name: f.name, predicate }).toEqual({ name: f.name, predicate: recurrence.kind === 'new' });
     }
   });
 
@@ -4476,17 +4476,17 @@ describe('price recurrence', () => {
     seedPriceSnapshot(testDb, first, { snapshotDate: ago(1), priceCurrent: 10, priceRegular: 20, isHistoricalLow: true });
     seedPriceSnapshot(testDb, again, { snapshotDate: ago(30), priceCurrent: 10, priceRegular: 20 });
     seedPriceSnapshot(testDb, again, { snapshotDate: ago(1), priceCurrent: 10, priceRegular: 20, isHistoricalLow: true });
-    // A giveaway is not a price: it does not block the first hit at 10.
+    // A giveaway is not a price: the 10 after it is a first price, and one price alone is no new low.
     seedPriceSnapshot(testDb, afterFree, { snapshotDate: ago(30), priceCurrent: 0, priceRegular: 20 });
     seedPriceSnapshot(testDb, afterFree, { snapshotDate: ago(1), priceCurrent: 10, priceRegular: 20, isHistoricalLow: true });
 
     const view = getEnrichedGames({ view: 'new-atls', sortBy: 'atlHitDate' }, 1, 24, 'default').games;
-    expect(view.map((g) => g.title).sort()).toEqual(['After free', 'First']);
+    expect(view.map((g) => g.title)).toEqual(['First']);
     expect(view.every((g) => g.atlHitDate === ago(1))).toBe(true);
 
     // The activity feed's new-low events read the same predicate.
     const events = getRecentAtlEvents('default');
-    expect(events.map((e) => e.title).sort()).toEqual(['After free', 'First']);
+    expect(events.map((e) => e.title)).toEqual(['First']);
     expect(events.every((e) => e.date === ago(1))).toBe(true);
   });
 });
