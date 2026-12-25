@@ -103,7 +103,7 @@ export function registerTask(name: string, schedule: string, fn: TaskFn): void {
             await checkSteamPlaytimeHealth();
           } else {
             const { evaluateSyncHealth } = await import('../sync/health');
-            await evaluateSyncHealth(taskToSource(name), result.stats);
+            await evaluateSyncHealth(taskToSource(name), result.stats, result.syncLogId);
           }
         } catch {
           // Don't let health eval crash the scheduler
