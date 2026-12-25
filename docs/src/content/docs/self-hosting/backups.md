@@ -22,7 +22,7 @@ HOARD_CONTAINER=my_hoard_container ./scripts/backup.sh
 
 Backup files are named `hoard_YYYYMMDD_HHMMSS.db`. In container mode, the script runs Node and `better-sqlite3` inside the app container to perform SQLite's online backup into a temporary container file, copies that file to the requested host backup directory with `docker cp`, and removes the temporary file.
 
-After creating the host file, the script runs `PRAGMA integrity_check` against the backup when the host has the `sqlite3` CLI. If the check returns anything other than `ok`, the script exits with an error. A failed integrity check is a real problem — investigate before relying on that file.
+After creating the host file, the script runs `PRAGMA integrity_check` against the backup when the host has the `sqlite3` CLI. If the backup or this check fails, the script removes the file it was writing and exits with an error; if it cannot remove that file, the error names it. A failed integrity check is a real problem — investigate the live database before relying on the next backup.
 
 Retention defaults to 30 days. The script deletes files matching `hoard_*.db` older than that threshold from the backup directory, together with their `-wal` and `-shm` sidecar files. A `hoard_*.db-wal` or `hoard_*.db-shm` file whose database is already gone is deleted once it is itself older than the threshold. Override per-run with the `BACKUP_RETENTION_DAYS` environment variable:
 

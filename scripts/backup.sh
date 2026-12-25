@@ -13,7 +13,8 @@
 #   HOARD_CONTAINER=hoard_app ./scripts/backup.sh # Container DB fallback
 #
 # If DATABASE_URL is a host file, the host needs the sqlite3 command. Without
-# it the script refuses and writes nothing.
+# it the script refuses and writes nothing. If the backup or its integrity
+# check fails, the script removes the file it was writing and exits 1.
 #
 # If DATABASE_URL is not a host file, the script backs up the database in
 # HOARD_CONTAINER (default: hoard_app) and copies the result to the host.
@@ -42,6 +43,19 @@ NC='\033[0m'
 log_info()  { echo -e "${GREEN}[BACKUP]${NC} $1"; }
 log_error() { echo -e "${RED}[BACKUP]${NC} $1"; }
 
+# End a failed host backup: remove the file this run created, and its sidecars,
+# by full name. Only call this once this run has created $BACKUP_FILE itself.
+fail_host_backup() {
+  local leftover
+  log_error "$1"
+  for leftover in "$BACKUP_FILE" "${BACKUP_FILE}-wal" "${BACKUP_FILE}-shm" "${BACKUP_FILE}-journal"; do
+    if ! rm -f "$leftover"; then
+      log_error "Could not remove the file of this failed backup, do not restore from it: $leftover"
+    fi
+  done
+  exit 1
+}
+
 # Select the host database when present, otherwise use the running app container.
 SOURCE_MODE="host"
 if [ ! -f "$DB_PATH" ]; then
@@ -68,9 +82,29 @@ if [ "$SOURCE_MODE" = "host" ]; then
   DB_SIZE=$(du -h "$DB_PATH" | cut -f1)
   log_info "Starting backup of $DB_PATH ($DB_SIZE)"
 
+  # Never write over, or later remove, a file this run did not create.
+  for SIDECAR in "${BACKUP_FILE}-wal" "${BACKUP_FILE}-shm" "${BACKUP_FILE}-journal"; do
+    if [ -e "$SIDECAR" ]; then
+      log_error "A file with this backup's name already exists, nothing was written: $SIDECAR"
+      exit 1
+    fi
+  done
+  # With noclobber the shell creates the file only if it does not exist, so two
+  # runs in the same second cannot both take the name.
+  if ! (set -o noclobber; : > "$BACKUP_FILE"); then
+    log_error "Backup file already exists or cannot be created, nothing was written: $BACKUP_FILE"
+    exit 1
+  fi
+
   # Use SQLite's .backup command for a safe, atomic backup
   # This works correctly even with WAL mode and concurrent readers
-  sqlite3 "$DB_PATH" ".backup '$BACKUP_FILE'"
+  if ! sqlite3 "$DB_PATH" ".backup '$BACKUP_FILE'"; then
+    fail_host_backup "Online backup FAILED: $DB_PATH"
+  fi
+  # An empty file passes the integrity check, so catch it here.
+  if [ ! -s "$BACKUP_FILE" ]; then
+    fail_host_backup "Online backup wrote no data: $DB_PATH"
+  fi
 else
   CONTAINER_BACKUP_FILE="/tmp/hoard_backup_${TIMESTAMP}_$$.db"
   HOST_CHECKSUM_TOOL=""
@@ -200,18 +234,20 @@ fi
 # Integrity check on the backup
 if command -v sqlite3 &> /dev/null; then
   if ! INTEGRITY=$(sqlite3 "$BACKUP_FILE" "PRAGMA integrity_check;" 2>&1); then
-    if [ "$SOURCE_MODE" = "container" ]; then
-      rm -f "$BACKUP_FILE"
+    if [ "$SOURCE_MODE" = "host" ]; then
+      fail_host_backup "Integrity check FAILED: $INTEGRITY"
     fi
+    rm -f "$BACKUP_FILE"
     log_error "Integrity check FAILED: $INTEGRITY"
     exit 1
   fi
   if [ "$INTEGRITY" = "ok" ]; then
     log_info "Integrity check passed"
   else
-    if [ "$SOURCE_MODE" = "container" ]; then
-      rm -f "$BACKUP_FILE"
+    if [ "$SOURCE_MODE" = "host" ]; then
+      fail_host_backup "Integrity check FAILED: $INTEGRITY"
     fi
+    rm -f "$BACKUP_FILE"
     log_error "Integrity check FAILED: $INTEGRITY"
     exit 1
   fi

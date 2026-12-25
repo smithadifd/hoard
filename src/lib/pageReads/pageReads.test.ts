@@ -134,6 +134,8 @@ function isClientModule(source: ts.SourceFile): boolean {
 /**
  * Whether a file declares this name itself, as an exported variable or function.
  * A listed name that is only re-exported is not declared, so its file is followed.
+ * Nor is one marked `declare`: that is a type only, and the code can come from an
+ * `export *` beside it.
  * What a declared one contains is trusted and not looked at: a read added inside
  * readDashboard passes, and so does `export const readDashboard = imported`.
  */
@@ -144,6 +146,7 @@ function declaresExport(file: string, name: string, sources: Sources): boolean {
     const has = (kind: ts.SyntaxKind) => statement.modifiers?.some((modifier) => modifier.kind === kind) ?? false;
     // A default export is not exported under its own name.
     if (!has(ts.SyntaxKind.ExportKeyword) || has(ts.SyntaxKind.DefaultKeyword)) return false;
+    if (has(ts.SyntaxKind.DeclareKeyword)) return false;
     const declared: (ts.DeclarationName | undefined)[] = ts.isFunctionDeclaration(statement)
       ? [statement.name]
       : statement.declarationList.declarations.map((declaration) => declaration.name);
@@ -403,6 +406,14 @@ export const readMore = () => read();`;
     [
       'passed on beside a default function of that name',
       `export { readDashboard } from '@/lib/reads';\nexport default function readDashboard() {}`,
+    ],
+    [
+      'passed on beside a type-only function of that name',
+      `export * from '@/lib/reads';\nexport declare function readDashboard(userId: string): unknown;`,
+    ],
+    [
+      'passed on beside a type-only constant of that name',
+      `export * from '@/lib/reads';\nexport declare const readDashboard: (userId: string) => unknown;`,
     ],
   ])('does not accept a listed name that is %s', (_how, dashboard) => {
     const others = { 'src/lib/pageReads/dashboard.ts': dashboard, 'src/lib/reads.ts': `import '@/lib/db/queries';` };
