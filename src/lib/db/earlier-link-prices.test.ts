@@ -179,7 +179,7 @@ describe('a price of an earlier link changes no read, and the same price without
       seed: atLow, extra: cheaperToday, read: (id) => getPriceHistory(id, 5000),
     },
     'the chart: a day of its own': {
-      seed: atLow, extra: dearerBefore, read: (id) => getPriceHistory(id, 5000).map((p) => p.snapshotDate),
+      seed: atLow, extra: lowBetween, read: (id) => getPriceHistory(id, 5000).map((p) => p.snapshotDate),
     },
   };
 
@@ -240,6 +240,8 @@ describe('every read of the table leaves out earlier links or says why not', () 
   const AVERAGE = 'the 90-day average is not changed yet';
   const SCORE = 'refreshes the stored score of the newest rows, not changed yet';
   const UNUSED = 'the previous low is read but no longer used';
+  // The one exception; price-history-origin.test.ts checks its days and its marks.
+  const CHART = 'condition, or a day before the first one that has it: the chart shows those prices marked';
   const EXPECTED: Record<string, string> = {
     'latestSnapshotIdSql ps_pick': 'condition',
     'previousSnapshotIdSql ps_pick x2': UNUSED,
@@ -260,8 +262,9 @@ describe('every read of the table leaves out earlier links or says why not', () 
     'getPriceHistoryRetryCandidates ps': HISTORY,
     'getGameBackfillState ps': HISTORY,
     'getLatestPriceSnapshots priceSnapshots': 'latest',
-    'getPriceHistory ps': 'the row ids come from ps2',
-    'getPriceHistory ps2': 'condition',
+    'getPriceHistory ps': 'the row ids come from ps2, and the condition sets the mark',
+    'getPriceHistory ps2': CHART,
+    'getPriceHistory ps_first': 'condition',
     'getPriceRecurrenceInputs ps': 'condition',
     'getDealsCount priceSnapshots': 'latest',
     'getGamesForTriage ps': 'latest',
@@ -315,7 +318,7 @@ describe('every read of the table leaves out earlier links or says why not', () 
       const count = Number(times?.slice(1) ?? 1);
       const conditions = bodies[name].split(`currentLinkSql(sql\`${alias}\`)`).length - 1;
       const picks = [...bodies[name].matchAll(LATEST)].length;
-      if (how === 'condition') {
+      if (how === 'condition' || how === CHART) {
         // The two checks of a new low share their condition.
         const shared = bodies[name].includes('usableEarlierRowSql(') ? 1 : 0;
         expect({ key, conditions: conditions + shared }).toEqual({ key, conditions: count });
@@ -326,6 +329,7 @@ describe('every read of the table leaves out earlier links or says why not', () 
       }
     }
     expect(bodies.usableEarlierRowSql).toContain('currentLinkSql(sql`ps_prior`)');
+    expect(Object.keys(EXPECTED).filter((key) => EXPECTED[key] === CHART)).toEqual(['getPriceHistory ps2']);
   });
 
   it('no other file under src reads the table', () => {

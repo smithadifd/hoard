@@ -23,6 +23,8 @@ interface PriceSnapshot {
   historicalLowPrice: number | null;
   store: string;
   discountPercent: number;
+  /** From an earlier IsThereAnyDeal entry of the game: drawn muted, and never counted. */
+  isEarlierLink: boolean;
 }
 
 interface PriceHistoryChartProps {
@@ -62,10 +64,23 @@ const TEAL = '#14B8A6';
 const MUTED_FG = '#D8C3AD';
 const BORDER_COLOR = '#2A2A2A';
 const CARD_BG = '#201F1F';
+/** A closed circle, also on a dashed line. */
+const LONE_DOT = { strokeDasharray: 'none' };
+
+// Each point is drawn by one pair of lines only: the current one or the muted one.
+const currentPrice = (p: PriceSnapshot) => (p.isEarlierLink ? null : p.priceCurrent);
+const currentRegular = (p: PriceSnapshot) => (p.isEarlierLink ? null : p.priceRegular);
+const earlierPrice = (p: PriceSnapshot) => (p.isEarlierLink ? p.priceCurrent : null);
+const earlierRegular = (p: PriceSnapshot) => (p.isEarlierLink ? p.priceRegular : null);
 
 function formatDate(dateStr: string): string {
   const d = new Date(dateStr + 'T00:00:00');
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+function formatFullDate(dateStr: string): string {
+  const d = new Date(dateStr + 'T00:00:00');
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 function formatMonthYear(dateStr: string): string {
@@ -105,7 +120,8 @@ function median(values: number[]): number {
 /**
  * Bucket snapshots by week or month for long ranges, picking the minimum sale
  * price and median regular price per bucket. Preserves the chronological order
- * Recharts expects.
+ * Recharts expects. Prices of an earlier entry get a bucket of their own, so the
+ * week or month in which the entry changed has two.
  */
 function bucketSnapshots(
   snapshots: PriceSnapshot[],
@@ -116,23 +132,24 @@ function bucketSnapshots(
   const keyFn = granularity === 'week' ? weekKey : monthKey;
   const buckets = new Map<string, PriceSnapshot[]>();
   for (const s of snapshots) {
-    const key = keyFn(s.snapshotDate);
+    const key = `${keyFn(s.snapshotDate)} ${s.isEarlierLink ? 0 : 1}`;
     const list = buckets.get(key);
     if (list) list.push(s);
     else buckets.set(key, [s]);
   }
 
   const result: PriceSnapshot[] = [];
-  for (const [key, list] of Array.from(buckets.entries()).sort(([a], [b]) => a.localeCompare(b))) {
+  for (const [, list] of Array.from(buckets.entries()).sort(([a], [b]) => a.localeCompare(b))) {
     const minSale = Math.min(...list.map((s) => s.priceCurrent));
     const minSnapshot = list.find((s) => s.priceCurrent === minSale)!;
     result.push({
-      snapshotDate: key,
+      snapshotDate: keyFn(minSnapshot.snapshotDate),
       priceCurrent: minSale,
       priceRegular: median(list.map((s) => s.priceRegular)),
       historicalLowPrice: minSnapshot.historicalLowPrice,
       store: minSnapshot.store,
       discountPercent: minSnapshot.discountPercent,
+      isEarlierLink: minSnapshot.isEarlierLink,
     });
   }
   return result;
@@ -147,7 +164,6 @@ function sinceFor(depth: BackfillDepth): string {
 }
 
 interface TooltipPayloadItem {
-  dataKey: string;
   value: number;
   name: string;
   color: string;
@@ -173,7 +189,7 @@ function CustomTooltip({ active, payload, label }: {
         {label ? formatDate(label) : ''}
       </p>
       <div className="space-y-0.5">
-        <p style={{ color: PRIMARY_AMBER }}>
+        <p style={{ color: snapshot.isEarlierLink ? MUTED_FG : PRIMARY_AMBER }}>
           Price: ${snapshot.priceCurrent.toFixed(2)}
           {hasDiscount && (
             <span className="text-muted-foreground ml-1">
@@ -185,6 +201,9 @@ function CustomTooltip({ active, payload, label }: {
           Regular: ${snapshot.priceRegular.toFixed(2)}
         </p>
         <p className="text-muted-foreground">Store: {snapshot.store}</p>
+        {snapshot.isEarlierLink && (
+          <p className="text-muted-foreground">From an earlier IsThereAnyDeal entry</p>
+        )}
       </div>
     </div>
   );
@@ -408,7 +427,8 @@ export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
   const tickFormatter =
     granularity === 'month' ? formatYear : granularity === 'week' ? formatMonthYear : formatDate;
 
-  const earliestDate = data[0]?.snapshotDate;
+  // Prices of an earlier entry come only before this day.
+  const earliestDate = data.find((d) => !d.isEarlierLink)?.snapshotDate;
   const earliestLabel = earliestDate
     ? new Date(earliestDate + 'T00:00:00').toLocaleDateString('en-US', {
         month: 'short',
@@ -416,10 +436,15 @@ export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
       })
     : null;
 
+  // A line needs two points: a lone one shows only as a dot.
+  const earlierPoints = chartData.filter((d) => d.isEarlierLink).length;
+  const earlierDot = earlierPoints === 1 && LONE_DOT;
+  const currentDot = chartData.length - earlierPoints === 1 && LONE_DOT;
+
   // Find the most recent non-null historicalLowPrice (older backfilled rows leave it null)
   const historicalLow = (() => {
     for (let i = data.length - 1; i >= 0; i--) {
-      if (data[i].historicalLowPrice != null) return data[i].historicalLowPrice;
+      if (!data[i].isEarlierLink && data[i].historicalLowPrice != null) return data[i].historicalLowPrice;
     }
     return null;
   })();
@@ -494,20 +519,45 @@ export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
 
             <Area
               type="stepAfter"
-              dataKey="priceRegular"
+              dataKey={earlierRegular}
+              stroke={MUTED_FG}
+              strokeOpacity={0.3}
+              strokeDasharray="4 4"
+              fill="none"
+              dot={earlierDot}
+              name="Earlier entry, regular"
+            />
+
+            <Area
+              type="stepAfter"
+              dataKey={earlierPrice}
+              stroke={MUTED_FG}
+              strokeOpacity={0.5}
+              fill={MUTED_FG}
+              fillOpacity={0.05}
+              strokeWidth={2}
+              dot={earlierDot}
+              name="Earlier entry, price"
+            />
+
+            <Area
+              type="stepAfter"
+              dataKey={currentRegular}
               stroke={MUTED_FG}
               strokeDasharray="4 4"
               fill="none"
+              dot={currentDot}
               name="Regular"
             />
 
             <Area
               type="stepAfter"
-              dataKey="priceCurrent"
+              dataKey={currentPrice}
               stroke={PRIMARY_AMBER}
               fill={PRIMARY_AMBER}
               fillOpacity={0.15}
               strokeWidth={2}
+              dot={currentDot}
               name="Price"
             />
 
@@ -521,6 +571,12 @@ export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
           </AreaChart>
         </ResponsiveContainer>
       </div>
+      {data[0].isEarlierLink && earliestDate && (
+        <p className="text-xs text-muted-foreground mt-2">
+          Prices before {formatFullDate(earliestDate)} come from an earlier IsThereAnyDeal entry and may be for
+          another edition. Hoard does not use them for lows, scores or alerts.
+        </p>
+      )}
       {notLatest}
     </div>
   );

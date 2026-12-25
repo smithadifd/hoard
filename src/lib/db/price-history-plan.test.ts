@@ -48,5 +48,9 @@ it('getPriceHistory only searches the one game in price_snapshots, never the who
     expect.stringMatching(/^SEARCH ps2 USING (COVERING )?INDEX \S+ \(game_id=\?/),
     // The link of the row's own game, for the condition that leaves out earlier links.
     'SEARCH link USING INTEGER PRIMARY KEY (rowid=?)',
+    // The first day with a price of the current link, and the mark of each returned price.
+    expect.stringMatching(/^SEARCH ps_first USING (COVERING )?INDEX \S+ \(game_id=\?/),
+    'SEARCH link USING INTEGER PRIMARY KEY (rowid=?)',
+    'SEARCH link USING INTEGER PRIMARY KEY (rowid=?)',
   ]);
 });

@@ -87,9 +87,9 @@ async function openPage(): Promise<HTMLElement> {
 const saleLine = (container: HTMLElement) => container.querySelector('[data-recurrence-kind]')?.textContent ?? null;
 
 describe.each([
-  ['a newly followed game', () => {}],
-  ['a game whose link was replaced', earlier],
-])('the first day of %s', (_name, seedEarlier) => {
+  ['a newly followed game', () => {}, false],
+  ['a game whose link was replaced', earlier, true],
+])('the first day of %s', (_name, seedEarlier, hasEarlier) => {
   beforeEach(() => {
     seedEarlier();
     current(0, 10);
@@ -105,15 +105,18 @@ describe.each([
     expect(container.textContent).not.toContain('$5.00');
   });
 
-  it('the page shows the same line, the ATL badge, the historical low and a sentence for the chart', async () => {
+  it('the page shows the same line, the ATL badge, the historical low, and a sentence for the chart or the marked earlier prices', async () => {
     const container = await openPage();
 
     expect(saleLine(container)).toBe(`Lowest seen · tracking since ${monthOf(ago(0))}`);
     expect(screen.getByText('ATL')).toBeTruthy();
     expect(screen.getByText('Historical low: $10.00')).toBeTruthy();
-    expect(screen.getByText('Hoard has prices from only one day for this game.')).toBeTruthy();
-    expect((screen.getByRole('button', { name: 'Backfill from ITAD' }) as HTMLButtonElement).disabled).toBe(false);
-    expect(screen.queryByTestId('chart')).toBeNull();
+    const button = hasEarlier ? 'Refresh from ITAD' : 'Backfill from ITAD';
+    expect((screen.getByRole('button', { name: button }) as HTMLButtonElement).disabled).toBe(false);
+    // The earlier price of today is left out: only the one from before the first current day is drawn.
+    expect(screen.queryByTestId('chart')?.textContent).toBe(hasEarlier ? `${ago(60)} ${ago(0)}` : undefined);
+    expect(screen.queryAllByText(/^Prices before .* come from an earlier IsThereAnyDeal entry/)).toHaveLength(hasEarlier ? 1 : 0);
+    expect(screen.queryAllByText('Hoard has prices from only one day for this game.')).toHaveLength(hasEarlier ? 0 : 1);
     expect(container.textContent).not.toMatch(/New low|\$5\.00/);
   });
 
