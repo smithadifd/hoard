@@ -226,6 +226,7 @@ describe('no refresh and no second chart read', () => {
     ['cooling-down', ensured({ status: 'cooling-down', inserted: 3, itadLinked: true, missCount: 1 })],
     ['gave-up', ensured({ status: 'gave-up', inserted: 3, itadLinked: true, missCount: 3 })],
     ['no-itad-link', ensured({ status: 'no-itad-link', inserted: 3, itadLinked: false, missCount: 1 })],
+    ['lookup-failed', ensured({ status: 'lookup-failed', inserted: 3, itadLinked: false, missCount: 0 })],
     ['in-progress', ensured({ status: 'in-progress', inserted: 3, itadLinked: true, missCount: 0 })],
     ['an unknown status', ensured({ ...BACKFILLED, status: 'surprise' })],
     ['an HTTP error', failureWith(BACKFILLED)],
@@ -252,6 +253,7 @@ describe.each([
     ['the reply leaves out the miss count', ensured({ ...NOTHING_DUE, missCount: undefined }), COULD_NOT_FETCH, ['Try again']],
     ['the reply leaves out what was added', ensured({ ...BACKFILLED, inserted: undefined }), COULD_NOT_FETCH, ['Try again']],
     ['the game is not linked, even with misses', ensured({ status: 'no-itad-link', itadLinked: false, missCount: 2 }), NOT_LINKED, []],
+    ['the game could not be looked up', ensured({ status: 'lookup-failed', itadLinked: false, missCount: 0 }), COULD_NOT_FETCH, ['Try again']],
     ['earlier fetches missed', ensured({ status: 'gave-up', itadLinked: true, missCount: 3 }), COULD_NOT_FETCH, ['Try again']],
     ['there is no history', ensured(NOTHING_DUE), NO_HISTORY, ['Check again']],
   ])('%s', async (_case, reply, message, shownButtons) => {
@@ -317,6 +319,59 @@ describe('the buttons', () => {
     expect(sent(MANUAL)).toHaveLength(1);
     expect(counts()).toEqual({ ensure: 1, reads: 0, refreshes });
     expect(emptyMessages()).toEqual([message]);
+  });
+});
+
+describe('"Try again" after the game could not be looked up', () => {
+  const lookupFailed = ensured({ status: 'lookup-failed', itadLinked: false, missCount: 0 });
+
+  async function openThenPress(page: () => ReactElement, second: Reply) {
+    ensure = lookupFailed;
+    render(page());
+    await settle();
+    ensure = second;
+    await press('Try again');
+  }
+
+  it.each([['chart', chartPage], ['no-price card', noPricePage]])(
+    'repeats the automatic fetch, which can look the game up, in the %s',
+    async (_host, page) => {
+      await openThenPress(page, ensured(BACKFILLED));
+      expect(sent(ENSURE)).toHaveLength(2);
+      expect(sent(MANUAL)).toHaveLength(0);
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(emptyMessages()).toEqual([NO_HISTORY]);
+    },
+  );
+
+  it('shows the prices it added in the chart', async () => {
+    reads = [prices(), prices('2026-12-02', '2026-12-01')];
+    await openThenPress(chartPage, ensured(BACKFILLED));
+    expect(screen.getByTestId('chart').textContent).toBe('2026-12-01 2026-12-02');
+  });
+
+  it('says that the game is not linked once IsThereAnyDeal says so', async () => {
+    await openThenPress(noPricePage, ensured({ status: 'no-itad-link', itadLinked: false, missCount: 1 }));
+    expect(emptyMessages()).toEqual([NOT_LINKED]);
+    expect(buttons()).toEqual([]);
+  });
+
+  it.each<[string, Reply]>([
+    ['the lookup failed again', lookupFailed],
+    ['the network failed', () => Promise.reject(new TypeError('offline'))],
+  ])('repeats it once more when %s', async (_case, second) => {
+    await openThenPress(noPricePage, second);
+    expect(emptyMessages()).toEqual([COULD_NOT_FETCH]);
+    await press('Try again');
+    expect(sent(ENSURE)).toHaveLength(3);
+    expect(sent(MANUAL)).toHaveLength(0);
+  });
+
+  it('asks for the history itself again once the game is linked', async () => {
+    await openThenPress(noPricePage, ensured({ status: 'gave-up', itadLinked: true, missCount: 3 }));
+    await press('Try again');
+    expect(sent(ENSURE)).toHaveLength(2);
+    expect(sent(MANUAL)).toHaveLength(1);
   });
 });
 

@@ -26,10 +26,11 @@ it('reads back each reason by game id, and no reason for any other game', () => 
     noPrice: [{ id: 4 }],
     failedBatch: [{ id: 5 }],
     notSaved: [{ id: 6 }],
+    failedLookup: [{ id: 7 }],
   }, new Date(CHECKED_AT));
 
-  expect([1, 2, 3, 4, 5, 6, 7].map((id) => readMissReason(id, undefined))).toEqual([
-    'noId', 'sharedId', 'noAnswer', 'noPrice', 'failedBatch', 'notSaved', null,
+  expect([1, 2, 3, 4, 5, 6, 7, 8].map((id) => readMissReason(id, undefined))).toEqual([
+    'noId', 'sharedId', 'noAnswer', 'noPrice', 'failedBatch', 'notSaved', 'failedLookup', null,
   ]);
 });
 

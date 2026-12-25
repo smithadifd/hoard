@@ -14,6 +14,7 @@ const FOLLOWED_PRICE_STALE_DAYS = 3;
 /** How a "Checked daily" line ends. The reasons that pass by themselves are not named. */
 const MISS_TEXT: Record<MissReason, string | null> = {
   noId: 'not found on IsThereAnyDeal',
+  failedLookup: null,
   sharedId: 'another game has the same IsThereAnyDeal link',
   noAnswer: 'IsThereAnyDeal returned nothing for it',
   noPrice: 'IsThereAnyDeal has no current US dollar price',

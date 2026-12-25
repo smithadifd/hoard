@@ -45,6 +45,8 @@ const foreign = (id: string) => ({
 let known: Set<string>;
 let foreignIds: Set<string>;
 let brokenIds: Set<string>;
+/** Steam app ids whose lookup fails; ITAD knows no other game, unless a test says so. */
+let failingLookups: Set<number>;
 let nextAppId: number;
 let log: MockInstance<typeof console.log>;
 
@@ -79,6 +81,7 @@ beforeEach(() => {
   known = new Set(['live-entry', 'current-entry']);
   foreignIds = new Set();
   brokenIds = new Set();
+  failingLookups = new Set();
   getOverview.mockImplementation(async (ids: string[], _country?: string, onFailedBatch?: (failed: string[]) => void) => {
     const lost = ids.filter((id) => brokenIds.has(id));
     if (lost.length > 0) onFailedBatch?.(lost);
@@ -87,7 +90,10 @@ beforeEach(() => {
       return foreignIds.has(id) ? [foreign(id)] : [];
     });
   });
-  lookupBySteamAppIds.mockResolvedValue(new Map());
+  lookupBySteamAppIds.mockImplementation(async (ids: number[], _progress, _signal, _titles, onFailedLookup) => {
+    for (const id of ids) if (failingLookups.has(id)) onFailedLookup?.(id);
+    return new Map();
+  });
 });
 
 afterEach(() => {
@@ -129,6 +135,17 @@ describe('a followed game whose stored id ITAD no longer answers for', () => {
 
     expect(link(dead.id)).toBe('old-entry');
     expect(stats).toEqual({ attempted: 2, succeeded: 1, failed: 0, skipped: 1 });
+  });
+
+  it('keeps its stored id and stays "no answer" when the lookup fails, with the number in the log', async () => {
+    failingLookups.add(dead.steamAppId);
+
+    const { stats } = await run();
+
+    expect(link(dead.id)).toBe('old-entry');
+    expect(stats).toEqual({ attempted: 2, succeeded: 1, failed: 0, skipped: 1 });
+    expect(missLines()[0]).toContain('no answer 1: "Renamed Game"');
+    expect(log).toHaveBeenCalledWith('[PriceSync] 1 of 1 lookups of unanswered games failed');
   });
 
   it('keeps its stored id when another game holds the id the lookup returns', async () => {
@@ -320,6 +337,10 @@ describe('each followed game left without a price', () => {
       seed: () => { follow('No Id', null); },
     },
     {
+      reason: 'failed lookup', title: 'Lookup Lost', stats: { attempted: 2, succeeded: 1, failed: 1, skipped: 0 },
+      seed: () => { failingLookups.add(follow('Lookup Lost', null).steamAppId); },
+    },
+    {
       reason: 'shared id', title: 'Live Game', stats: { attempted: 2, succeeded: 1, failed: 0, skipped: 1 },
       seed: () => { follow('Live Game', 'live-entry'); },
     },
@@ -363,21 +384,21 @@ describe('each followed game left without a price', () => {
     follow('No Id', null);
     const sharedA = follow('Shared A', 'live-entry');
     const sharedB = follow('Shared B', 'live-entry');
-    for (const { seed } of cases.slice(2)) seed();
+    for (const { reason, seed } of cases) if (reason !== 'no id' && reason !== 'shared id') seed();
 
     const result = await run();
 
-    expect(result.stats).toEqual({ attempted: 7, succeeded: 2, failed: 2, skipped: 3 });
+    expect(result.stats).toEqual({ attempted: 8, succeeded: 2, failed: 3, skipped: 3 });
     expect(result.message).toBe(
-      'Priced 2 of 7 linked games. Without a price: no id 1, shared id 1, no answer 1, no usable price 1, failed batch 1, not saved 1.',
+      'Priced 2 of 7 linked games. Without a price: no id 1, failed lookup 1, shared id 1, no answer 1, no usable price 1, failed batch 1, not saved 1.',
     );
     expect(missLines()).toHaveLength(1);
     expect(missLines()[0]).toMatch(
-      /^\[PriceSync\] Without a price: no id 1: "No Id"; shared id 1: "Shared [AB]"; no answer 1: "Silent"; no usable price 1: "Foreign"; failed batch 1: "Batch Lost"; not saved 1: "Unsaved"$/,
+      /^\[PriceSync\] Without a price: no id 1: "No Id"; failed lookup 1: "Lookup Lost"; shared id 1: "Shared [AB]"; no answer 1: "Silent"; no usable price 1: "Foreign"; failed batch 1: "Batch Lost"; not saved 1: "Unsaved"$/,
     );
     expect(days(anchor.id)).toBe(1);
     expect(days(sharedA.id) + days(sharedB.id)).toBe(1);
-    expect(db.select({ failed: syncLog.itemsFailed }).from(syncLog).where(eq(syncLog.id, result.syncLogId)).get()?.failed).toBe(2);
+    expect(db.select({ failed: syncLog.itemsFailed }).from(syncLog).where(eq(syncLog.id, result.syncLogId)).get()?.failed).toBe(3);
   });
 
   it('is reported when no followed game has an id', async () => {
@@ -388,6 +409,16 @@ describe('each followed game left without a price', () => {
     expect(result.stats).toEqual({ attempted: 0, succeeded: 0, failed: 0, skipped: 0 });
     expect(result.message).toContain('no id 1');
     expect(missLines()[0]).toContain('no id 1: "No Id"');
+  });
+
+  it('is not called unknown when its lookup failed and no followed game has an id', async () => {
+    failingLookups.add(follow('Lookup Lost', null).steamAppId);
+    follow('No Id', null);
+
+    const result = await run();
+
+    expect(result.stats).toEqual({ attempted: 1, succeeded: 0, failed: 1, skipped: 0 });
+    expect(missLines()[0]).toContain('no id 1: "No Id"; failed lookup 1: "Lookup Lost"');
   });
 
   it('is named up to 20 titles per reason', async () => {

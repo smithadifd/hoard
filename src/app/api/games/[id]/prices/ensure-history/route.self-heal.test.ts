@@ -24,7 +24,8 @@ vi.mock('@/lib/config', () => ({
 }));
 
 const mockGetPriceHistory = vi.fn();
-vi.mock('@/lib/itad/client', () => ({
+vi.mock('@/lib/itad/client', async () => ({
+  ...(await vi.importActual<typeof import('@/lib/itad/client')>('@/lib/itad/client')),
   getITADClient: vi.fn(() => ({ getPriceHistory: mockGetPriceHistory, lookupBySteamAppId: vi.fn() })),
   getAndResetItadApiCalls: vi.fn(() => 1),
 }));

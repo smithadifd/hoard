@@ -25,7 +25,7 @@ import {
   incrementPriceHistoryMissCount,
 } from '../db/queries';
 import { syncPriceHistoryBackfill, primePriceHistory } from './price-history-backfill';
-import { ITADApiError } from '../itad/client';
+import { ITADApiError, ITADLookupError } from '../itad/client';
 
 const mockBackfill = vi.mocked(backfillPriceHistory);
 const mockGetGames = vi.mocked(getGamesForPriceHistoryBackfill);
@@ -112,10 +112,13 @@ describe('price-history-backfill orchestrator', () => {
     expect(result.stats).toMatchObject({ attempted: 2, succeeded: 1, failed: 1 });
   });
 
-  it('an ITAD 5xx counts as a failed item but does not raise the game\'s miss count', async () => {
+  it.each([
+    ['5xx', new ITADApiError(521, '')],
+    ['failed lookup', new ITADLookupError(4242, new Error('no answer'))],
+  ])('an ITAD %s counts as a failed item, but neither stamps the game nor raises its miss count', async (_case, error) => {
     mockGetGames.mockReturnValueOnce([game(1), game(2)]).mockReturnValue([]);
     mockBackfill
-      .mockRejectedValueOnce(new ITADApiError(521, ''))
+      .mockRejectedValueOnce(error)
       .mockResolvedValueOnce({ inserted: 5 } as never);
 
     const promise = syncPriceHistoryBackfill();
@@ -123,6 +126,7 @@ describe('price-history-backfill orchestrator', () => {
     const result = await promise;
 
     expect(mockIncrementMiss).not.toHaveBeenCalled();
+    expect(mockMarkBackfilled.mock.calls).toEqual([[2, 'itad-2']]);
     expect(result.stats).toMatchObject({ attempted: 2, succeeded: 1, failed: 1 });
   });
 
