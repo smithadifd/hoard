@@ -115,6 +115,7 @@ export async function GET(request: NextRequest) {
           service: def.service,
           supportsManualRun: def.supportsManualRun,
           manualRunType: def.manualRunType ?? null,
+          ...(def.runNote ? { runNote: def.runNote } : {}),
           task: task
             ? {
                 name: task.name,

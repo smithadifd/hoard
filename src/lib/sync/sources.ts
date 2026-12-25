@@ -25,6 +25,8 @@ export interface SyncSourceDef {
   supportsManualRun: boolean;
   /** Manual run type for POST /api/sync (only when supportsManualRun is true). */
   manualRunType?: string;
+  /** What a manual run covers, shown on the source's card. No note, no line. */
+  runNote?: string;
 }
 
 export const SYNC_SOURCES: SyncSourceDef[] = [
@@ -71,6 +73,11 @@ export const SYNC_SOURCES: SyncSourceDef[] = [
     taskName: 'price-history-backfill',
     supportsManualRun: true,
     manualRunType: 'price-history-backfill',
+    // "Still need it" is selectBatch in price-history-backfill.ts. "May skip it" is
+    // selfHealDisposition, which the ensure-history route asks on every page open: a
+    // game tried before is sometimes due again and sometimes never.
+    runNote:
+      "Run fetches price history for one batch of games that still need it. Opening a game's page fetches that game's history too, but may skip it if Hoard already has it or has tried before.",
   },
   {
     key: 'price-history-prime',
