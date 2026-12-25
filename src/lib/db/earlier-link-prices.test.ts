@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq, getTableColumns } from 'drizzle-orm';
 import { createTestDb, seedGame, seedPriceAlert, seedPriceSnapshot, seedUserGame } from './test-helpers';
 import type { TestDb } from './test-helpers';
-import { priceSnapshots } from './schema';
+import { games, priceSnapshots } from './schema';
 import { alreadyNotifiedForObservedLow } from '../sync/alerts';
 
 // A price fetched with an earlier link of a game belongs to another entry: no read
@@ -17,16 +17,22 @@ vi.mock('./index', async () => ({
 
 import {
   bulkInsertPriceSnapshots,
+  bulkUpdateGameItadIds,
   getActivePriceAlerts,
   getAutoAlertCandidates,
   getDealsCount,
   getEnrichedGameById,
   getEnrichedGames,
+  getGameBackfillState,
   getLatestPriceSnapshots,
   getPriceHistory,
+  getPriceHistoryRetryCandidates,
   getPriceRecurrenceInputs,
   getRecentAtlEvents,
   insertPriceSnapshot,
+  markPriceHistoryBackfilled,
+  recomputeAllLatestDealScores,
+  recomputeLatestSnapshotDealScore,
 } from './queries';
 
 const EARLIER = 'earlier-entry';
@@ -212,6 +218,137 @@ describe('a price of an earlier link changes no read, and the same price without
   });
 });
 
+/** Links the game to `link` the way the price check does. */
+function linkTo(gameId: number, link: string): void {
+  const row = db.select({ steamAppId: games.steamAppId }).from(games).where(eq(games.id, gameId)).get();
+  if (!row) throw new Error(`No game ${gameId}`);
+  bulkUpdateGameItadIds([{ steamAppId: row.steamAppId, itadGameId: link }]);
+}
+
+/** A price from the time the game had its earlier link: the replacement itself gives it that link. */
+function priceBeforeReplacement(gameId: number, days: number, priceCurrent: number, over: PriceValues = {}): number {
+  linkTo(gameId, EARLIER);
+  const id = price(gameId, days, priceCurrent, { ...over, fetchedItadId: null });
+  linkTo(gameId, NOW);
+  expect(db.select().from(priceSnapshots).where(eq(priceSnapshots.id, id)).get()?.fetchedItadId).toBe(EARLIER);
+  return id;
+}
+
+describe('after a real replacement, a price of the earlier link changes none of these, and one without a link does', () => {
+  const heatingUp = () =>
+    getEnrichedGames({ view: 'heating-up', sortBy: 'belowAvgPercent', sortOrder: 'desc' }, 1, 50, 'default').games;
+  const titles = (list: ReturnType<typeof heatingUp>) => list.map(({ title }) => title);
+  /** `today` against a price of 20 from 40 days ago. */
+  const cheaperNow = (title: string, today: number) => {
+    const id = game(title);
+    price(id, 40, 20);
+    price(id, 0, today);
+    return id;
+  };
+  const complete = () => {
+    const { games: listed, total } = getEnrichedGames({ view: 'wishlist', requireCompleteData: true }, 1, 50, 'default');
+    return { titles: titles(listed), total };
+  };
+  /** A game with a price before it, so that no price has the id of its own game. */
+  const historyFrom = (days: number) => {
+    price(game('Another game'), 700, 30);
+    const id = game('Short history');
+    price(id, days, 20);
+    price(id, 0, 15);
+    return id;
+  };
+
+  const CASES: Record<string, { seed: () => number; extra: [days: number, price: number]; read: (gameId: number) => unknown; without: unknown }> = {
+    'Heating up: a dearer price does not put a game on the list': {
+      seed: () => cheaperNow('Hardly cheaper', 18), extra: [60, 100], read: () => titles(heatingUp()), without: [],
+    },
+    'Heating up: a cheaper price does not take a game off it': {
+      seed: () => cheaperNow('Cheaper', 10), extra: [60, 1], read: () => titles(heatingUp()), without: ['Cheaper'],
+    },
+    'Heating up: the order': {
+      seed: () => {
+        cheaperNow('Much cheaper', 5);
+        return cheaperNow('Cheaper', 10);
+      },
+      extra: [60, 400],
+      read: () => titles(heatingUp()),
+      without: ['Much cheaper', 'Cheaper'],
+    },
+    'Heating up: the percentage on the card': {
+      seed: () => cheaperNow('Cheaper', 10),
+      extra: [60, 60],
+      read: () => heatingUp().map((g) => g.belowAvgPercent),
+      without: [33],
+    },
+    'games with complete data: the list and its count': {
+      seed: () => game('No price yet'), extra: [5, 10], read: complete, without: { titles: [], total: 0 },
+    },
+    'the first day of the history, for an opened page': {
+      seed: () => historyFrom(20),
+      extra: [900, 30],
+      read: (id) => getGameBackfillState(id)?.earliestSnapshotDate,
+      without: ago(20),
+    },
+    'the first day of the history, for the nightly job': {
+      seed: () => historyFrom(20),
+      extra: [900, 30],
+      read: (id) => {
+        markPriceHistoryBackfilled(id, NOW);
+        const [candidate] = getPriceHistoryRetryCandidates(new Date(Date.now() + 1000));
+        return [candidate.id === id, candidate.earliestSnapshotDate];
+      },
+      without: [true, ago(20)],
+    },
+  };
+
+  it.each(Object.keys(CASES))('%s', (name) => {
+    const { seed, extra: [days, amount], read, without } = CASES[name];
+    const id = seed();
+    expect(read(id)).toEqual(without);
+
+    const row = priceBeforeReplacement(id, days, amount, { store: 'gog' });
+    expect(read(id)).toEqual(without);
+
+    db.update(priceSnapshots).set({ fetchedItadId: null }).where(eq(priceSnapshots.id, row)).run();
+    expect(read(id)).not.toEqual(without);
+  });
+});
+
+describe('the refresh of the stored deal score', () => {
+  const STALE = { dealScore: 1 };
+  const scores = () =>
+    Object.fromEntries(db.select().from(priceSnapshots).all().map((row) => [row.store, row.dealScore]));
+
+  it.each([
+    ['of one game', (id: number) => recomputeLatestSnapshotDealScore(id)],
+    ['of every game', () => recomputeAllLatestDealScores() === 1],
+  ])('%s: reaches every counting price of the newest counting day, and no price of an earlier link', (_name, refresh) => {
+    const id = game('Linked again');
+    priceBeforeReplacement(id, 0, 2, { ...STALE, store: 'earlier, newer day' });
+    priceBeforeReplacement(id, 1, 2, { ...STALE, store: 'earlier, same day' });
+    price(id, 1, 10, { ...STALE, store: 'current' });
+    price(id, 1, 10, { ...STALE, store: 'no link', fetchedItadId: null });
+    price(id, 2, 10, { ...STALE, store: 'day before' });
+
+    expect(refresh(id)).toBe(true);
+
+    const after = scores();
+    expect(after.current).toBeGreaterThan(1);
+    expect(after['no link']).toBe(after.current);
+    expect(after).toMatchObject({ 'earlier, newer day': 1, 'earlier, same day': 1, 'day before': 1 });
+    expect(refresh(id)).toBe(false);
+  });
+
+  it('changes nothing for a game with prices of an earlier link only', () => {
+    const id = game('Just linked again');
+    priceBeforeReplacement(id, 0, 2, { ...STALE, store: 'earlier' });
+
+    expect(recomputeLatestSnapshotDealScore(id)).toBe(false);
+    expect(recomputeAllLatestDealScores()).toBe(0);
+    expect(scores()).toEqual({ earlier: 1 });
+  });
+});
+
 // An alert row without the field would be sent and marked without the check of its link.
 it.each([['the link', NOW], ['null for a game without one', null]])(
   'both alert queries always return %s',
@@ -236,31 +373,24 @@ it.each([['the link', NOW], ['null for a game without one', null]])(
  * from the shared pick, which carries it. Any other read needs its reason here.
  */
 describe('every read of the table leaves out earlier links or says why not', () => {
-  const HISTORY = 'whether the history is complete is not changed yet';
-  const AVERAGE = 'the 90-day average is not changed yet';
-  const SCORE = 'refreshes the stored score of the newest rows, not changed yet';
-  const UNUSED = 'the previous low is read but no longer used';
   // The one exception; price-history-origin.test.ts checks its days and its marks.
   const CHART = 'condition, or a day before the first one that has it: the chart shows those prices marked';
   const EXPECTED: Record<string, string> = {
     'latestSnapshotIdSql ps_pick': 'condition',
-    'previousSnapshotIdSql ps_pick x2': UNUSED,
     'notifiedLowPriceSql ps_note': 'latest',
     'capturePricePaidSuggestions priceSnapshots': 'latest',
     'noEarlierRowAtOrUnderSql ps_prior': 'condition',
     'newLowSql ps_prior': 'condition',
+    'averagePriceSql ps_avg': 'condition',
     'buildGameFilterConditions ps_atl x2': 'condition',
     'buildGameFilterConditions ps x3': 'latest',
     'buildGameFilterConditions ps_latest': 'latest',
-    'buildGameFilterConditions ps_avg x2': AVERAGE,
-    'recomputeLatestSnapshotDealScore priceSnapshots x2': SCORE,
-    'recomputeLatestSnapshotDealScore ps2': SCORE,
-    'recomputeAllLatestDealScores priceSnapshots': SCORE,
-    'getEnrichedGames ps x8': 'condition x4, latest x3, and the "has a price" filter, not changed yet',
-    'getEnrichedGames ps_avg x2': AVERAGE,
+    'recomputeLatestSnapshotDealScore priceSnapshots': 'condition',
+    'recomputeLatestSnapshotDealScore ps2': 'condition',
+    'recomputeAllLatestDealScores priceSnapshots': 'only names the games; recomputeLatestSnapshotDealScore picks the prices',
+    'getEnrichedGames ps x8': 'condition x5, latest x3',
     'getEnrichedGames ps_latest x2': 'latest',
-    'getPriceHistoryRetryCandidates ps': HISTORY,
-    'getGameBackfillState ps': HISTORY,
+    'earliestPriceDaySql ps': 'condition',
     'getLatestPriceSnapshots priceSnapshots': 'latest',
     'getPriceHistory ps': 'the row ids come from ps2, and the condition sets the mark',
     'getPriceHistory ps2': CHART,
@@ -268,12 +398,10 @@ describe('every read of the table leaves out earlier links or says why not', () 
     'getPriceRecurrenceInputs ps': 'condition',
     'getDealsCount priceSnapshots': 'latest',
     'getGamesForTriage ps': 'latest',
-    'getActivePriceAlerts ps_prev': UNUSED,
     'getActivePriceAlerts ps_all': 'condition',
     'getActivePriceAlerts ps_first': 'condition',
     'getActivePriceAlerts ps': 'latest',
     'getAllPriceAlertsWithGames ps': 'latest',
-    'getAutoAlertCandidates ps_prev': UNUSED,
     'getAutoAlertCandidates ps_all': 'condition',
     'getAutoAlertCandidates ps_first': 'condition',
     'getAutoAlertCandidates ps': 'latest',
@@ -316,14 +444,15 @@ describe('every read of the table leaves out earlier links or says why not', () 
     for (const [key, how] of Object.entries(EXPECTED)) {
       const [name, alias, times] = key.split(' ');
       const count = Number(times?.slice(1) ?? 1);
-      const conditions = bodies[name].split(`currentLinkSql(sql\`${alias}\`)`).length - 1;
+      const row = alias === 'priceSnapshots' ? '${priceSnapshots}' : alias;
+      const conditions = bodies[name].split(`currentLinkSql(sql\`${row}\`)`).length - 1;
       const picks = [...bodies[name].matchAll(LATEST)].length;
       if (how === 'condition' || how === CHART) {
         // The two checks of a new low share their condition.
         const shared = bodies[name].includes('usableEarlierRowSql(') ? 1 : 0;
         expect({ key, conditions: conditions + shared }).toEqual({ key, conditions: count });
-      } else if (how.startsWith('condition x4')) {
-        expect({ key, conditions }).toEqual({ key, conditions: 4 });
+      } else if (how === 'condition x5, latest x3') {
+        expect({ key, conditions, picked: picks >= 3 }).toEqual({ key, conditions: 5, picked: true });
       } else if (how === 'latest') {
         expect({ key, picked: picks >= count }).toEqual({ key, picked: true });
       }
@@ -332,10 +461,16 @@ describe('every read of the table leaves out earlier links or says why not', () 
     expect(Object.keys(EXPECTED).filter((key) => EXPECTED[key] === CHART)).toEqual(['getPriceHistory ps2']);
   });
 
+  const files = readdirSync(SRC, { recursive: true, encoding: 'utf8' })
+    .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file))
+    .map((file) => join(SRC, file));
+
+  it('nothing outside tests names the previous low that alerts used to be judged by', () => {
+    const named = files.filter((file) => /previousSnapshotId|prevHistoricalLow|ps_prev/.test(readFileSync(file, 'utf8')));
+    expect(named).toEqual([]);
+  });
+
   it('no other file under src reads the table', () => {
-    const files = readdirSync(SRC, { recursive: true, encoding: 'utf8' })
-      .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file))
-      .map((file) => join(SRC, file));
     expect(files.length).toBeGreaterThan(100);
     const readers = files.filter((file) => Object.keys(readsOf(readFileSync(file, 'utf8')).reads).length > 0);
     expect(readers.map((file) => relative(SRC, file)).sort()).toEqual([
