@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ensureSchema } from '@/lib/db';
+import { PAGE_READS } from '@/lib/pageCheck';
 import { buildPageCheckWorker } from '../../scripts/build-page-check.mjs';
 import { DEFAULT_LIMIT_MS, parseLimitMs, runCheck } from '../../scripts/page-check.mjs';
 
@@ -519,6 +520,12 @@ describe('the bundled queries on a migrated database', () => {
       expect(line).toMatch(/^ {2}(database|account|(dashboard|library)\.\w+): \d+\.\d ms$/);
     }
     expect(output).not.toMatch(LIBRARY_DATA);
+  }, 40_000);
+
+  it('runs every read of both lists, in order', async () => {
+    const { output } = await runBundle(filled);
+    const names = output.split('\n').slice(0, -1).map((line) => line.trim().split(':')[0]);
+    expect(names).toEqual(['database', 'account', ...PAGE_READS.map(([name]) => name)]);
   }, 40_000);
 
   it('fails on a page read the database cannot answer, still without data', async () => {
