@@ -33,8 +33,15 @@ vi.mock('../discord/client', () => ({
 }));
 vi.mock('../onboarding/milestones', () => ({ milestones: { firstDeal: vi.fn() } }));
 
-import { bulkUpdateGameItadIds } from '../db/queries';
-import { checkPriceAlerts } from './alerts';
+import {
+  bulkInsertPriceSnapshots,
+  bulkUpdateGameItadIds,
+  insertPriceSnapshot,
+  markPriceHistoryBackfilled,
+  updateAlertLastNotified,
+  updateAutoAlertLastNotified,
+} from '../db/queries';
+import { checkPriceAlerts, localDateKey } from './alerts';
 
 const FIRST = 'First in the queue';
 const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
@@ -75,11 +82,12 @@ function seedFirst(): void {
   db.update(priceAlerts).set({ targetPrice: 50 }).where(eq(priceAlerts.gameId, gameId)).run();
 }
 
-const replaceLink = (title: string) => {
+const setLink = (title: string, itadGameId: string) => {
   const steamAppId = appIds.get(title);
   if (steamAppId === undefined) throw new Error(`No game ${title}`);
-  bulkUpdateGameItadIds([{ steamAppId, itadGameId: 'another entry' }]);
+  bulkUpdateGameItadIds([{ steamAppId, itadGameId }]);
 };
+const replaceLink = (title: string) => setLink(title, 'another entry');
 
 const announced = (gameId: number, kind: Kind) =>
   kind === 'explicit'
@@ -169,17 +177,16 @@ describe('a link replaced while the alert waits for an earlier message', () => {
 describe('a link replaced while the message is on its way', () => {
   const BEFORE = { at: '2026-01-01T00:00:00.000Z', price: 7 };
 
-  it.each(CASES)('%s, %s: the announced price and time stay as they were', async (kind, type) => {
+  it.each(CASES)('%s, %s: the announced price and time are cleared and stay so', async (kind, type) => {
     const gameId = seedAlert('On its way', kind, type);
     db.update(priceAlerts).set({ lastNotifiedAt: BEFORE.at, notifiedPrice: 12 }).run();
     db.update(userGames).set({ lastAutoAlertAt: BEFORE.at, lastAutoAlertPrice: 12 }).run();
-    const before = announced(gameId, kind);
     duringSend = () => replaceLink('On its way');
 
     await checkPriceAlerts(undefined, 'default');
 
     expect(sent).toEqual([['On its way']]);
-    expect(announced(gameId, kind)).toEqual(before);
+    expect(announced(gameId, kind)).toEqual(NOTHING);
   });
 
   it('in a burst: only the replaced game stays as it was', async () => {
@@ -191,6 +198,80 @@ describe('a link replaced while the message is on its way', () => {
 
     expect(sent).toEqual([['New 1', 'New 2']]);
     expect(ids.map((id) => announced(id, 'auto'))).toEqual([{ at: expect.any(String), price: 9 }, NOTHING]);
+  });
+});
+
+describe('a low above the price announced last', () => {
+  const TITLE = 'Announced before';
+
+  /** A game with 2.00 announced, by the write that follows a real send, and no stored price. */
+  function announceTwo(kind: Kind): number {
+    const steamAppId = nextAppId++;
+    appIds.set(TITLE, steamAppId);
+    const gameId = seedGame(db, {
+      steamAppId, title: TITLE, itadGameId: `${TITLE} link`, isReleased: true, releaseDate: ago(40),
+    });
+    seedUserGame(db, gameId, { isWishlisted: true, isWatchlisted: true });
+    if (kind === 'explicit') updateAlertLastNotified(seedPriceAlert(db, gameId, { targetPrice: null }), 2);
+    else updateAutoAlertLastNotified(gameId, 'default', 2);
+    expect(announced(gameId, kind)).toEqual({ at: expect.any(String), price: 2 });
+    // The daily digest repeats lows on purpose; here it went out already.
+    seedSetting(db, 'last_atl_digest_date', localDateKey(new Date()));
+    return gameId;
+  }
+
+  /** What a price check stores today for `link`: a low of 15.00. */
+  const storeToday = (gameId: number, link: string) =>
+    insertPriceSnapshot({
+      gameId, store: 'A', priceCurrent: 15, priceRegular: 30, discountPercent: 50, isHistoricalLow: true,
+      historicalLowPrice: 15, dealScore: 90, fetchedItadId: link,
+    });
+
+  /** The first history and price of `link`, all dearer than 2.00. Today's is a new low. */
+  function storePrices(gameId: number, link: string): void {
+    const past = { gameId, store: 'A', priceRegular: 30, discountPercent: 0 };
+    expect(bulkInsertPriceSnapshots([
+      { ...past, snapshotDate: ago(40), priceCurrent: 30 },
+      { ...past, snapshotDate: ago(20), priceCurrent: 20 },
+    ], link)).toEqual({ inserted: 2, skipped: 0 });
+    markPriceHistoryBackfilled(gameId, link);
+    expect(storeToday(gameId, link)).toBe('stored');
+  }
+
+  it.each(KINDS)('%s: is announced once when the link was replaced since', async (kind) => {
+    const gameId = announceTwo(kind);
+    replaceLink(TITLE);
+    storePrices(gameId, 'another entry');
+
+    await checkPriceAlerts(undefined, 'default');
+    expect(sent).toEqual([[TITLE]]);
+    expect(announced(gameId, kind)).toEqual({ at: expect.any(String), price: 15 });
+
+    // The next price check of the day sees the same low.
+    storeToday(gameId, 'another entry');
+    await checkPriceAlerts(undefined, 'default');
+    expect(sent).toEqual([[TITLE]]);
+  });
+
+  it.each(KINDS.flatMap((kind) => [
+    [kind, 'the link stayed', () => {}] as const,
+    [kind, 'the same link was saved again', () => setLink(TITLE, `${TITLE} link`)] as const,
+    [kind, 'the link of another game was replaced', () => {
+      const other = seedAlert('Other game', kind, 'digest');
+      db.update(userGames).set({ autoAlertDisabled: true }).where(eq(userGames.gameId, other)).run();
+      db.update(priceAlerts).set({ isActive: false }).where(eq(priceAlerts.gameId, other)).run();
+      replaceLink('Other game');
+    }] as const,
+  ]))('%s: is not announced when %s', async (kind, _name, change) => {
+    const gameId = announceTwo(kind);
+    const before = announced(gameId, kind);
+    change();
+    storePrices(gameId, `${TITLE} link`);
+
+    await checkPriceAlerts(undefined, 'default');
+
+    expect(sent).toEqual([]);
+    expect(announced(gameId, kind)).toEqual(before);
   });
 });
 
