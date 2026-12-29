@@ -1,24 +1,49 @@
 // @vitest-environment jsdom
 import { StrictMode } from 'react';
-import type { PropsWithChildren } from 'react';
+import type { PropsWithChildren, ReactElement } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { refresh } = vi.hoisted(() => ({ refresh: vi.fn() }));
 // A new router object on every render: the provider must not depend on its identity.
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh }) }));
-vi.mock('recharts', () => ({
-  ResponsiveContainer: ({ children }: PropsWithChildren) => <>{children}</>,
-  AreaChart: ({ data }: { data: Array<{ snapshotDate: string }> }) => (
-    <div data-testid="chart">{data.map((row) => row.snapshotDate).join(' ')}</div>
-  ),
-  Area: () => null,
-  XAxis: () => null,
-  YAxis: () => null,
-  Tooltip: () => null,
-  ReferenceLine: () => null,
-  CartesianGrid: () => null,
-}));
+// Stands in for the drawing: the days, the values of each line ("-" where it has none), the
+// tooltip of every point and the height of the low line.
+vi.mock('recharts', async () => {
+  const { cloneElement, createContext, useContext } = await import('react');
+  type Point = { snapshotDate: string };
+  interface AreaProps {
+    dataKey: (point: Point) => number | null;
+    name: string;
+    stroke: string;
+    strokeOpacity?: number;
+    dot?: object | false;
+  }
+  const Points = createContext<Point[]>([]);
+  return {
+    ResponsiveContainer: ({ children }: PropsWithChildren) => <>{children}</>,
+    AreaChart: ({ data, children }: PropsWithChildren<{ data: Point[] }>) => (
+      <Points.Provider value={data}>
+        <div data-testid="chart">{data.map((row) => row.snapshotDate).join(' ')}</div>
+        {children}
+      </Points.Provider>
+    ),
+    Area: ({ dataKey, name, stroke, strokeOpacity = 1, dot = false }: AreaProps) => (
+      <div data-testid={`line: ${name}`} data-stroke={stroke} data-opacity={strokeOpacity} data-dot={Boolean(dot)}>
+        {useContext(Points).map((point) => dataKey(point) ?? '-').join(' ')}
+      </div>
+    ),
+    Tooltip: ({ content }: { content: ReactElement<Record<string, unknown>> }) => useContext(Points).map((point, i) => (
+      <div key={i} data-testid="tooltip">
+        {cloneElement(content, { active: true, label: point.snapshotDate, payload: [{ payload: point }] })}
+      </div>
+    )),
+    ReferenceLine: ({ y }: { y: number }) => <div data-testid="low line">{y}</div>,
+    XAxis: () => null,
+    YAxis: () => null,
+    CartesianGrid: () => null,
+  };
+});
 
 import { NoPriceHistoryCard } from './PriceHistoryEmpty';
 import { PriceHistoryChart } from './PriceHistoryChart';
@@ -201,6 +226,7 @@ describe('no refresh and no second chart read', () => {
     ['cooling-down', ensured({ status: 'cooling-down', inserted: 3, itadLinked: true, missCount: 1 })],
     ['gave-up', ensured({ status: 'gave-up', inserted: 3, itadLinked: true, missCount: 3 })],
     ['no-itad-link', ensured({ status: 'no-itad-link', inserted: 3, itadLinked: false, missCount: 1 })],
+    ['lookup-failed', ensured({ status: 'lookup-failed', inserted: 3, itadLinked: false, missCount: 0 })],
     ['in-progress', ensured({ status: 'in-progress', inserted: 3, itadLinked: true, missCount: 0 })],
     ['an unknown status', ensured({ ...BACKFILLED, status: 'surprise' })],
     ['an HTTP error', failureWith(BACKFILLED)],
@@ -227,6 +253,7 @@ describe.each([
     ['the reply leaves out the miss count', ensured({ ...NOTHING_DUE, missCount: undefined }), COULD_NOT_FETCH, ['Try again']],
     ['the reply leaves out what was added', ensured({ ...BACKFILLED, inserted: undefined }), COULD_NOT_FETCH, ['Try again']],
     ['the game is not linked, even with misses', ensured({ status: 'no-itad-link', itadLinked: false, missCount: 2 }), NOT_LINKED, []],
+    ['the game could not be looked up', ensured({ status: 'lookup-failed', itadLinked: false, missCount: 0 }), COULD_NOT_FETCH, ['Try again']],
     ['earlier fetches missed', ensured({ status: 'gave-up', itadLinked: true, missCount: 3 }), COULD_NOT_FETCH, ['Try again']],
     ['there is no history', ensured(NOTHING_DUE), NO_HISTORY, ['Check again']],
   ])('%s', async (_case, reply, message, shownButtons) => {
@@ -292,6 +319,59 @@ describe('the buttons', () => {
     expect(sent(MANUAL)).toHaveLength(1);
     expect(counts()).toEqual({ ensure: 1, reads: 0, refreshes });
     expect(emptyMessages()).toEqual([message]);
+  });
+});
+
+describe('"Try again" after the game could not be looked up', () => {
+  const lookupFailed = ensured({ status: 'lookup-failed', itadLinked: false, missCount: 0 });
+
+  async function openThenPress(page: () => ReactElement, second: Reply) {
+    ensure = lookupFailed;
+    render(page());
+    await settle();
+    ensure = second;
+    await press('Try again');
+  }
+
+  it.each([['chart', chartPage], ['no-price card', noPricePage]])(
+    'repeats the automatic fetch, which can look the game up, in the %s',
+    async (_host, page) => {
+      await openThenPress(page, ensured(BACKFILLED));
+      expect(sent(ENSURE)).toHaveLength(2);
+      expect(sent(MANUAL)).toHaveLength(0);
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(emptyMessages()).toEqual([NO_HISTORY]);
+    },
+  );
+
+  it('shows the prices it added in the chart', async () => {
+    reads = [prices(), prices('2026-12-02', '2026-12-01')];
+    await openThenPress(chartPage, ensured(BACKFILLED));
+    expect(screen.getByTestId('chart').textContent).toBe('2026-12-01 2026-12-02');
+  });
+
+  it('says that the game is not linked once IsThereAnyDeal says so', async () => {
+    await openThenPress(noPricePage, ensured({ status: 'no-itad-link', itadLinked: false, missCount: 1 }));
+    expect(emptyMessages()).toEqual([NOT_LINKED]);
+    expect(buttons()).toEqual([]);
+  });
+
+  it.each<[string, Reply]>([
+    ['the lookup failed again', lookupFailed],
+    ['the network failed', () => Promise.reject(new TypeError('offline'))],
+  ])('repeats it once more when %s', async (_case, second) => {
+    await openThenPress(noPricePage, second);
+    expect(emptyMessages()).toEqual([COULD_NOT_FETCH]);
+    await press('Try again');
+    expect(sent(ENSURE)).toHaveLength(3);
+    expect(sent(MANUAL)).toHaveLength(0);
+  });
+
+  it('asks for the history itself again once the game is linked', async () => {
+    await openThenPress(noPricePage, ensured({ status: 'gave-up', itadLinked: true, missCount: 3 }));
+    await press('Try again');
+    expect(sent(ENSURE)).toHaveLength(2);
+    expect(sent(MANUAL)).toHaveLength(1);
   });
 });
 
@@ -545,5 +625,127 @@ describe('a failed reload', () => {
     expect(screen.queryByTestId('chart')).toBeNull();
     expect(screen.getByText(READ_FAILED)).toBeTruthy();
     expect(screen.queryByText(NOT_LATEST)).toBeNull();
+  });
+});
+
+describe('prices of an earlier IsThereAnyDeal entry', () => {
+  type Values = { priceRegular?: number; historicalLowPrice?: number; store?: string; isEarlierLink?: boolean };
+  const now = (snapshotDate: string, priceCurrent: number, over: Values = {}) =>
+    ({ ...row(snapshotDate), priceCurrent, priceRegular: 20, isEarlierLink: false, ...over });
+  const before = (snapshotDate: string, priceCurrent: number, over: Values = {}) =>
+    now(snapshotDate, priceCurrent, { priceRegular: 60, store: 'Old store', isEarlierLink: true, ...over });
+
+  const lines = () => Object.fromEntries(
+    ['Price', 'Regular', 'Earlier entry, price', 'Earlier entry, regular']
+      .map((name) => [name, screen.getByTestId(`line: ${name}`).textContent]),
+  );
+  const tooltips = () => screen.getAllByTestId('tooltip').map((tooltip) => tooltip.textContent);
+  const sentences = () => screen.queryAllByText(/earlier IsThereAnyDeal entry and may be/).map((line) => line.textContent);
+  const MARK = 'From an earlier IsThereAnyDeal entry';
+  const LOW_LABEL = /All-Time Low/;
+
+  /** Draws all of `oldestFirst`; the default range would depend on today's date. */
+  async function draw(...oldestFirst: Array<ReturnType<typeof now>>) {
+    reads = [() => Response.json({ data: [...oldestFirst].reverse() })];
+    render(chartPage());
+    await settle();
+    await press('All');
+  }
+
+  it('have muted lines of their own and a mark in the tooltip', async () => {
+    await draw(before('2026-11-01', 4), before('2026-11-05', 6), now('2026-12-10', 12), now('2026-12-11', 10));
+
+    expect(lines()).toEqual({
+      'Price': '- - 12 10',
+      'Regular': '- - 20 20',
+      'Earlier entry, price': '4 6 - -',
+      'Earlier entry, regular': '60 60 - -',
+    });
+    for (const [current, muted] of [['Price', 'Earlier entry, price'], ['Regular', 'Earlier entry, regular']]) {
+      expect(Number(screen.getByTestId(`line: ${current}`).dataset.opacity)).toBe(1);
+      expect(Number(screen.getByTestId(`line: ${muted}`).dataset.opacity)).toBeLessThanOrEqual(0.5);
+    }
+    const stroke = (name: string) => screen.getByTestId(`line: ${name}`).dataset.stroke;
+    expect(stroke('Earlier entry, price')).not.toBe(stroke('Price'));
+
+    expect(tooltips().map((text) => text?.includes(MARK))).toEqual([true, true, false, false]);
+    const priceColour = (n: number) => screen.getAllByText(/^Price: /)[n].style.color;
+    expect(priceColour(0)).toBe(priceColour(1));
+    expect(priceColour(1)).not.toBe(priceColour(2));
+  });
+
+  it('get one sentence with the first day that counts, whatever range is shown, and a chart without them gets none', async () => {
+    const current = [now('2026-12-10', 12), now('2026-12-11', 10), now('2026-12-12', 11)];
+    await draw(before('2025-11-01', 4), before('2026-01-05', 6), ...current);
+    const sentence = 'Prices before Dec 10, 2026 come from an earlier IsThereAnyDeal entry and may be for another '
+      + 'edition. Hoard does not use them for lows, scores or alerts.';
+    expect(sentences()).toEqual([sentence]);
+    expect(screen.getByText('Historical data from Dec 2026')).toBeTruthy();
+
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-20T12:00:00') });
+    try {
+      await press('30d');
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(screen.getByTestId('chart').textContent).toBe('2026-12-10 2026-12-11 2026-12-12');
+    expect(sentences()).toEqual([sentence]);
+
+    cleanup();
+    await draw(...current);
+    expect(screen.getByTestId('chart').textContent).toBe('2026-12-10 2026-12-11 2026-12-12');
+    expect(sentences()).toEqual([]);
+    expect(tooltips().some((text) => text?.includes(MARK))).toBe(false);
+  });
+
+  it('give no all-time low, neither as a number nor as a line', async () => {
+    await draw(before('2026-11-01', 2, { historicalLowPrice: 2 }), now('2026-12-10', 12), now('2026-12-11', 10));
+    expect(screen.queryByText(LOW_LABEL)).toBeNull();
+    expect(screen.queryByTestId('low line')).toBeNull();
+  });
+
+  it('leave the all-time low of the current entry as it is', async () => {
+    await draw(
+      before('2026-11-01', 2, { historicalLowPrice: 2 }),
+      now('2026-12-10', 12, { historicalLowPrice: 8 }),
+      now('2026-12-11', 10),
+    );
+    expect(screen.getByText(LOW_LABEL).textContent).toBe('All-Time Low ($8.00)');
+    expect(screen.getByTestId('low line').textContent).toBe('8');
+  });
+
+  it.each([
+    ['week', '2025-06-02', '2025-06-02 2026-12-07 2026-12-07 2026-12-21'],
+    ['month', '2022-06-15', '2022-06-01 2026-12-01 2026-12-01 2027-01-01'],
+  ])('never share a %s with current prices', async (_name, first, days) => {
+    await draw(
+      before(first, 30),
+      before('2026-12-08', 4),
+      now('2026-12-10', 12, { priceRegular: 24 }),
+      now('2026-12-11', 10),
+      now(days.endsWith('2026-12-21') ? '2026-12-22' : '2027-01-05', 15),
+    );
+
+    expect(screen.getByTestId('chart').textContent).toBe(days);
+    expect(lines()).toEqual({
+      'Price': '- - 10 15',
+      'Regular': '- - 22 20',
+      'Earlier entry, price': '30 4 - -',
+      'Earlier entry, regular': '60 60 - -',
+    });
+    expect(tooltips().map((text) => [text?.includes(MARK), /Store: (Old store|Steam)/.exec(text ?? '')?.[1]]))
+      .toEqual([[true, 'Old store'], [true, 'Old store'], [false, 'Steam'], [false, 'Steam']]);
+    expect(sentences()).toEqual([expect.stringContaining('Prices before Dec 10, 2026 come')]);
+  });
+
+  it.each([
+    ['the first current price', [before('2026-11-01', 4), before('2026-11-05', 6), now('2026-12-10', 12)], 'true', 'false'],
+    ['the only earlier price', [before('2026-11-05', 6), now('2026-12-10', 12), now('2026-12-11', 10)], 'false', 'true'],
+  ])('%s is drawn as a dot, because one point makes no line', async (_name, rows, current, earlier) => {
+    await draw(...rows);
+    expect(screen.getByTestId('line: Price').dataset.dot).toBe(current);
+    expect(screen.getByTestId('line: Regular').dataset.dot).toBe(current);
+    expect(screen.getByTestId('line: Earlier entry, price').dataset.dot).toBe(earlier);
+    expect(screen.getByTestId('line: Earlier entry, regular').dataset.dot).toBe(earlier);
   });
 });

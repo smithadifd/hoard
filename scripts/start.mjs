@@ -26,6 +26,7 @@ const RELEASE_STATUS_MIGRATION_TAG = '0020_release_status';
 const OBSERVED_AT_MIGRATION_TAG = '0022_observed_at';
 const NOTIFICATION_PRICES_MIGRATION_TAG = '0023_notification_prices';
 const PLAYTIME_SOURCE_CHOSEN_AT_MIGRATION_TAG = '0024_playtime_source_chosen_at';
+const PRICE_LINK_MIGRATION_TAG = '0025_price_link';
 
 /**
  * Inspect and alter under the same write lock, then journal in that transaction.
@@ -191,7 +192,8 @@ export async function runMigrations({
         tag !== RELEASE_STATUS_MIGRATION_TAG &&
         tag !== OBSERVED_AT_MIGRATION_TAG &&
         tag !== NOTIFICATION_PRICES_MIGRATION_TAG &&
-        tag !== PLAYTIME_SOURCE_CHOSEN_AT_MIGRATION_TAG
+        tag !== PLAYTIME_SOURCE_CHOSEN_AT_MIGRATION_TAG &&
+        tag !== PRICE_LINK_MIGRATION_TAG
       ) continue;
 
       if (tag === ACCOUNT_ISSUER_MIGRATION_TAG) {
@@ -241,6 +243,11 @@ export async function runMigrations({
         if (migrateAdditiveColumns(db, tag, [
           ['user_games', 'playtime_source_chosen_at', 'TEXT'],
         ])) migrationsRan++;
+        continue;
+      }
+
+      if (tag === PRICE_LINK_MIGRATION_TAG) {
+        if (migrateAdditiveColumns(db, tag, [['price_snapshots', 'fetched_itad_id', 'TEXT']])) migrationsRan++;
         continue;
       }
 

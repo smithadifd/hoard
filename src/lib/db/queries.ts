@@ -903,15 +903,15 @@ export function reconcileOwnership(ownedGameIds: number[], userId: string): numb
 }
 
 /**
- * The latest-price order over `ps_pick`: newest snapshot_date, then newest
- * observed_at (NULL backfill last), then lowest price_current, then highest id.
- * Shared by latestSnapshotIdSql and previousSnapshotIdSql so they cannot drift.
+ * The shared condition for reads of stored prices: the row was fetched with the link
+ * (IsThereAnyDeal id) its game has now, or carries no link because it is older than that
+ * column. A price of an earlier link belongs to another entry, so it counts for nothing.
+ * `row` is the alias of the price_snapshots row.
  */
-const LATEST_PRICE_ORDER = sql`ps_pick.snapshot_date DESC,
-             ps_pick.observed_at IS NULL ASC,
-             ps_pick.observed_at DESC,
-             ps_pick.price_current ASC,
-             ps_pick.id DESC`;
+export function currentLinkSql(row: SQL): SQL {
+  return sql`(${row}.fetched_itad_id IS NULL
+        OR ${row}.fetched_itad_id = (SELECT link.itad_game_id FROM games link WHERE link.id = ${row}.game_id))`;
+}
 
 /**
  * Id of the one price_snapshots row that is the latest price for `gameIdExpr`.
@@ -920,8 +920,9 @@ const LATEST_PRICE_ORDER = sql`ps_pick.snapshot_date DESC,
  * then lowest price_current, then highest id. `asOf` (YYYY-MM-DD, inclusive)
  * keeps only rows on or before that date. `createdAtOrBefore` keeps only rows
  * whose created_at is at or before that stamp (the existence clock; the column
- * is never rewritten). No qualifying row yields no id — never a row from
- * another game or date.
+ * changes only when a price of the current link replaces one of an earlier link).
+ * Rows of an earlier link are left out (currentLinkSql). No qualifying row yields
+ * no id — never a row from another game or date.
  *
  * Correlate `gameIdExpr` to a game (a games row or a bound id), never to a
  * scanned price_snapshots row: the pick reads and sorts the game's whole
@@ -941,14 +942,21 @@ export function latestSnapshotIdSql(
     createdAtOrBefore === undefined
       ? sql``
       : sql` AND ps_pick.created_at <= strftime('%Y-%m-%d %H:%M:%S', replace(substr(${createdAtOrBefore}, 1, 19), 'T', ' '))`;
+  // Every date is after ''. The bound keeps SQLite on the (game_id, snapshot_date) index, so
+  // the pick stops at the newest day; with only the link condition it sorts the whole history.
   const where =
     asOf === undefined
-      ? sql`ps_pick.game_id = ${gameIdExpr}${createdBound}`
+      ? sql`ps_pick.game_id = ${gameIdExpr} AND ps_pick.snapshot_date > ''${createdBound}`
       : sql`ps_pick.game_id = ${gameIdExpr} AND ps_pick.snapshot_date <= ${asOf}${createdBound}`;
   return sql`(
     SELECT ps_pick.id FROM price_snapshots ps_pick
     WHERE ${where}
-    ORDER BY ${LATEST_PRICE_ORDER}
+      AND ${currentLinkSql(sql`ps_pick`)}
+    ORDER BY ps_pick.snapshot_date DESC,
+             ps_pick.observed_at IS NULL ASC,
+             ps_pick.observed_at DESC,
+             ps_pick.price_current ASC,
+             ps_pick.id DESC
     LIMIT 1
   )`;
 }
@@ -960,44 +968,6 @@ export function latestSnapshotIdSql(
 function latestSnapshotIdsSql(gameIds?: number[]): SQL {
   const where = gameIds === undefined ? sql`` : sql` WHERE ${inArray(sql`g.id`, gameIds)}`;
   return sql`(SELECT ${latestSnapshotIdSql(sql`g.id`)} FROM games g${where})`;
-}
-
-/**
- * Id of the new-all-time-low baseline for `gameIdExpr`.
- *
- * Prefer the latest-price row dated before `currentDateExpr` among rows with
- * a known (non-NULL) historical low. A known earlier-date low always wins over
- * a same-day row, which keeps an unannounced same-day low eligible after a
- * store change. A NULL historical low (ITAD reported the low in another
- * currency, or a backfill row) is no baseline, so it is skipped rather than
- * allowed to hide a known low. Only when no earlier-date row has a known low
- * does the pick fall back to the latest same-date row with a known historical
- * low and observed_at strictly earlier than `currentObservedAtExpr`. NULL or
- * equal/later observation times never qualify for that fallback. No
- * qualifying row yields no id.
- */
-export function previousSnapshotIdSql(
-  gameIdExpr: SQLWrapper,
-  currentDateExpr: SQLWrapper,
-  currentObservedAtExpr: SQLWrapper,
-): SQL {
-  return sql`COALESCE(
-    (SELECT ps_pick.id FROM price_snapshots ps_pick
-    WHERE ps_pick.game_id = ${gameIdExpr}
-      AND ps_pick.snapshot_date <= date(${currentDateExpr}, '-1 day')
-      AND ps_pick.historical_low_price IS NOT NULL
-    ORDER BY ${LATEST_PRICE_ORDER}
-    LIMIT 1
-    ),
-    (SELECT ps_pick.id FROM price_snapshots ps_pick
-    WHERE ps_pick.game_id = ${gameIdExpr}
-      AND ps_pick.snapshot_date = ${currentDateExpr}
-      AND ps_pick.observed_at < ${currentObservedAtExpr}
-      AND ps_pick.historical_low_price IS NOT NULL
-    ORDER BY ${LATEST_PRICE_ORDER}
-    LIMIT 1
-    )
-  )`;
 }
 
 /**
@@ -1401,14 +1371,20 @@ function computeDataCompleteness(
 }
 
 /**
- * The new-atls predicate: no earlier usable row for the game at or under
- * `priceExpr`, dated before `beforeDateExpr`. Usable means USD and not a
- * temporary free row (price 0, regular above 0), the same rows the
- * price-recurrence rule (src/lib/scoring/priceRecurrence.ts) keeps, so the
- * new-atls view and that rule's `new` verdict agree. The one copy: the
- * new-atls filter, sort and hit date, and the activity feed's new-low events
- * (getRecentAtlEvents), all go through it.
+ * What a row dated before `beforeDateExpr` must be to count as an earlier price of the
+ * game: of the current link, in USD, and not a temporary free row (price 0, regular
+ * above 0). The same rows the price-recurrence rule (src/lib/scoring/priceRecurrence.ts)
+ * keeps.
  */
+function usableEarlierRowSql(gameIdExpr: SQLWrapper, beforeDateExpr: SQLWrapper): SQL {
+  return sql`ps_prior.game_id = ${gameIdExpr}
+      AND ps_prior.snapshot_date < ${beforeDateExpr}
+      AND COALESCE(ps_prior.currency, 'USD') = 'USD'
+      AND NOT (ps_prior.price_current = 0 AND ps_prior.price_regular > 0)
+      AND ${currentLinkSql(sql`ps_prior`)}`;
+}
+
+/** No usable earlier row for the game at or under `priceExpr`. */
 export function noEarlierRowAtOrUnderSql(
   gameIdExpr: SQLWrapper,
   beforeDateExpr: SQLWrapper,
@@ -1416,11 +1392,34 @@ export function noEarlierRowAtOrUnderSql(
 ): SQL {
   return sql`NOT EXISTS (
     SELECT 1 FROM price_snapshots ps_prior
-    WHERE ps_prior.game_id = ${gameIdExpr}
-      AND ps_prior.snapshot_date < ${beforeDateExpr}
-      AND ps_prior.price_current <= ${priceExpr}
-      AND COALESCE(ps_prior.currency, 'USD') = 'USD'
-      AND NOT (ps_prior.price_current = 0 AND ps_prior.price_regular > 0)
+    WHERE ps_prior.price_current <= ${priceExpr}
+      AND ${usableEarlierRowSql(gameIdExpr, beforeDateExpr)}
+  )`;
+}
+
+/**
+ * The new-atls predicate: the game has a usable price from an earlier day, and none of
+ * them is at or under `priceExpr`. One price alone is never a new low, so a newly
+ * followed game, or one whose link was replaced, has none on its first day. That makes
+ * the view agree with the price-recurrence rule's `new` verdict, which calls such a
+ * price `first-recorded`. The one copy: the new-atls filter, sort and hit date, and the
+ * activity feed's new-low events (getRecentAtlEvents), all go through it.
+ */
+export function newLowSql(gameIdExpr: SQLWrapper, beforeDateExpr: SQLWrapper, priceExpr: SQLWrapper): SQL {
+  return sql`${noEarlierRowAtOrUnderSql(gameIdExpr, beforeDateExpr, priceExpr)}
+        AND EXISTS (
+          SELECT 1 FROM price_snapshots ps_prior
+          WHERE ${usableEarlierRowSql(gameIdExpr, beforeDateExpr)}
+        )`;
+}
+
+/** The game's average price over the last 90 days, over the prices that count (currentLinkSql). */
+function averagePriceSql(): SQL {
+  return sql`(
+    SELECT AVG(ps_avg.price_current) FROM price_snapshots ps_avg
+    WHERE ps_avg.game_id = ${games.id}
+      AND ps_avg.snapshot_date >= date('now', '-90 days')
+      AND ${currentLinkSql(sql`ps_avg`)}
   )`;
 }
 
@@ -1450,18 +1449,20 @@ function buildGameFilterConditions(filters: GameFilters, userId: string): SQL[] 
       WHERE ps_atl.game_id = ${games.id}
         AND ps_atl.is_historical_low = 1
         AND ps_atl.snapshot_date >= date('now', '-' || ${days} || ' days')
+        AND ${currentLinkSql(sql`ps_atl`)}
     )`);
   }
   if (filters.view === 'new-atls') {
     // Games whose FIRST-EVER hit at the current ATL price falls within the window.
-    // "First-ever" means no prior snapshot has a price equal to or lower than this one.
+    // "First-ever" means there are earlier prices and none is equal to or lower than this one.
     const days = Math.floor(filters.daysBack && filters.daysBack > 0 ? filters.daysBack : 14);
     conditions.push(sql`EXISTS (
       SELECT 1 FROM price_snapshots ps_atl
       WHERE ps_atl.game_id = ${games.id}
         AND ps_atl.is_historical_low = 1
         AND ps_atl.snapshot_date >= date('now', '-' || ${days} || ' days')
-        AND ${noEarlierRowAtOrUnderSql(sql`ps_atl.game_id`, sql`ps_atl.snapshot_date`, sql`ps_atl.price_current`)}
+        AND ${currentLinkSql(sql`ps_atl`)}
+        AND ${newLowSql(sql`ps_atl.game_id`, sql`ps_atl.snapshot_date`, sql`ps_atl.price_current`)}
     )`);
   }
   if (filters.view === 'deepest-discounts') {
@@ -1486,16 +1487,7 @@ function buildGameFilterConditions(filters: GameFilters, userId: string): SQL[] 
       SELECT 1 FROM price_snapshots ps_latest
       WHERE ps_latest.game_id = ${games.id}
         AND ps_latest.id = ${latestSnapshotIdSql(games.id)}
-        AND (
-          SELECT AVG(ps_avg.price_current) FROM price_snapshots ps_avg
-          WHERE ps_avg.game_id = ${games.id}
-            AND ps_avg.snapshot_date >= date('now', '-90 days')
-        ) IS NOT NULL
-        AND ps_latest.price_current <= 0.85 * (
-          SELECT AVG(ps_avg.price_current) FROM price_snapshots ps_avg
-          WHERE ps_avg.game_id = ${games.id}
-            AND ps_avg.snapshot_date >= date('now', '-90 days')
-        )
+        AND ps_latest.price_current <= 0.85 * ${averagePriceSql()}
     )`);
   }
 
@@ -1902,7 +1894,9 @@ function applySnapshotToGame(
  *
  * All snapshots sharing the latest `snapshot_date` are refreshed (each from its
  * own price) so the value is correct regardless of which same-day row a given
- * query picks for the badge vs. the sort.
+ * query picks for the badge vs. the sort. Prices of an earlier link count for
+ * nothing here (currentLinkSql): a newer one does not hide the latest price, and
+ * each keeps the score it was stored with.
  *
  * `userId` reads that user's membership. Without it, any membership of the game
  * is used, which is the same row on a one-account install.
@@ -1910,15 +1904,24 @@ function applySnapshotToGame(
 export function recomputeLatestSnapshotDealScore(gameId: number, userId?: string): boolean {
   const db = getDb();
 
+  const latest = db
+    .select()
+    .from(priceSnapshots)
+    .where(
+      and(
+        eq(priceSnapshots.gameId, gameId),
+        sql`${priceSnapshots.snapshotDate} = (
+          SELECT MAX(ps2.snapshot_date) FROM price_snapshots ps2
+          WHERE ps2.game_id = ${gameId}
+            AND ${currentLinkSql(sql`ps2`)}
+        )`,
+        currentLinkSql(sql`${priceSnapshots}`),
+      ),
+    )
+    .all();
   // Most callers (every new membership among them) hit games with no price
   // yet; skip the scoring reads entirely then.
-  const anySnapshot = db
-    .select({ id: priceSnapshots.id })
-    .from(priceSnapshots)
-    .where(eq(priceSnapshots.gameId, gameId))
-    .limit(1)
-    .get();
-  if (!anySnapshot) return false;
+  if (latest.length === 0) return false;
 
   const game = db
     .select({
@@ -1953,21 +1956,6 @@ export function recomputeLatestSnapshotDealScore(gameId: number, userId?: string
     steamPlaytimeSampleSize: game.steamPlaytimeSampleSize,
     isReleased: game.isReleased,
   }).hours;
-
-  const latest = db
-    .select()
-    .from(priceSnapshots)
-    .where(
-      and(
-        eq(priceSnapshots.gameId, gameId),
-        sql`${priceSnapshots.snapshotDate} = (
-          SELECT MAX(ps2.snapshot_date) FROM price_snapshots ps2
-          WHERE ps2.game_id = ${priceSnapshots.gameId}
-        )`,
-      ),
-    )
-    .all();
-  if (latest.length === 0) return false;
 
   const { weights, thresholds } = getScoringConfig();
   let changed = false;
@@ -2150,7 +2138,13 @@ export function getEnrichedGames(
     // low-confidence deal badge (see GameCard / the game detail page) so the
     // missing $/hr value signal is disclosed rather than hidden.
     conditions.push(sql`${games.reviewScore} IS NOT NULL`);
-    conditions.push(sql`${games.id} IN (SELECT ps.game_id FROM price_snapshots ps)`);
+    // Not EXISTS: SQLite turns that into a join, and with many prices the list takes ten times as long.
+    conditions.push(sql`(
+      SELECT ps.id FROM price_snapshots ps
+      WHERE ps.game_id = ${games.id}
+        AND ${currentLinkSql(sql`ps`)}
+      LIMIT 1
+    ) IS NOT NULL`);
   }
 
   if (filters.hideUnreleased) {
@@ -2188,16 +2182,13 @@ export function getEnrichedGames(
           SELECT MAX(ps.snapshot_date) FROM price_snapshots ps
           WHERE ps.game_id = ${games.id}
             AND ps.is_historical_low = 1
-            AND ${noEarlierRowAtOrUnderSql(sql`ps.game_id`, sql`ps.snapshot_date`, sql`ps.price_current`)}
+            AND ${currentLinkSql(sql`ps`)}
+            AND ${newLowSql(sql`ps.game_id`, sql`ps.snapshot_date`, sql`ps.price_current`)}
         )`
-      : sql`(SELECT MAX(ps.snapshot_date) FROM price_snapshots ps WHERE ps.game_id = ${games.id} AND ps.is_historical_low = 1)`,
+      : sql`(SELECT MAX(ps.snapshot_date) FROM price_snapshots ps WHERE ps.game_id = ${games.id} AND ps.is_historical_low = 1 AND ${currentLinkSql(sql`ps`)})`,
     discount: sql`(SELECT ps.discount_percent FROM price_snapshots ps WHERE ps.id = ${latestSnapshotIdSql(games.id)})`,
     belowAvgPercent: sql`(
-      SELECT 100.0 * (1.0 - ps_latest.price_current / NULLIF((
-        SELECT AVG(ps_avg.price_current) FROM price_snapshots ps_avg
-        WHERE ps_avg.game_id = ${games.id}
-          AND ps_avg.snapshot_date >= date('now', '-90 days')
-      ), 0))
+      SELECT 100.0 * (1.0 - ps_latest.price_current / NULLIF(${averagePriceSql()}, 0))
       FROM price_snapshots ps_latest
       WHERE ps_latest.id = ${latestSnapshotIdSql(games.id)}
     )`,
@@ -2291,13 +2282,14 @@ export function getEnrichedGames(
       abandonedAt: userGames.abandonedAt,
       atlHitDate:
         filters.view === 'recent-deals'
-          ? sql<string | null>`(SELECT MAX(ps.snapshot_date) FROM price_snapshots ps WHERE ps.game_id = ${games.id} AND ps.is_historical_low = 1)`
+          ? sql<string | null>`(SELECT MAX(ps.snapshot_date) FROM price_snapshots ps WHERE ps.game_id = ${games.id} AND ps.is_historical_low = 1 AND ${currentLinkSql(sql`ps`)})`
           : filters.view === 'new-atls'
           ? sql<string | null>`(
               SELECT MAX(ps.snapshot_date) FROM price_snapshots ps
               WHERE ps.game_id = ${games.id}
                 AND ps.is_historical_low = 1
-                AND ${noEarlierRowAtOrUnderSql(sql`ps.game_id`, sql`ps.snapshot_date`, sql`ps.price_current`)}
+                AND ${currentLinkSql(sql`ps`)}
+                AND ${newLowSql(sql`ps.game_id`, sql`ps.snapshot_date`, sql`ps.price_current`)}
             )`
           : sql<string | null>`NULL`,
       belowAvgPercent:
@@ -2305,11 +2297,7 @@ export function getEnrichedGames(
           ? sql<number | null>`(
               SELECT
                 ROUND(
-                  100.0 * (1.0 - ps_latest.price_current / NULLIF((
-                    SELECT AVG(ps_avg.price_current) FROM price_snapshots ps_avg
-                    WHERE ps_avg.game_id = ${games.id}
-                      AND ps_avg.snapshot_date >= date('now', '-90 days')
-                  ), 0))
+                  100.0 * (1.0 - ps_latest.price_current / NULLIF(${averagePriceSql()}, 0))
                 )
               FROM price_snapshots ps_latest
               WHERE ps_latest.id = ${latestSnapshotIdSql(games.id)}
@@ -2747,6 +2735,27 @@ export function getRecentSyncStats(source: string, limit: number = 5) {
     .all();
 }
 
+/**
+ * The runs of one source that started before the run with this `sync_log` id, latest first.
+ * `limit` counts rows, whatever their status, so the read stays small in a long log.
+ */
+export function getSyncRunsBefore(source: string, syncLogId: number, limit: number) {
+  const db = getDb();
+  return db
+    .select({
+      status: syncLog.status,
+      itemsProcessed: syncLog.itemsProcessed,
+      itemsAttempted: syncLog.itemsAttempted,
+      itemsFailed: syncLog.itemsFailed,
+    })
+    .from(syncLog)
+    .where(and(eq(syncLog.source, source), lt(syncLog.id, syncLogId)))
+    // Start times have a resolution of one second; the id settles a tie.
+    .orderBy(desc(syncLog.startedAt), desc(syncLog.id))
+    .limit(limit)
+    .all();
+}
+
 export function getSyncLogsSince(source: string, sinceDate: string) {
   const db = getDb();
   return db
@@ -2854,6 +2863,8 @@ export interface PriceSnapshotRow {
   snapshotDate: string;
   // Live observation time; set by getLatestPriceSnapshots for the stale-price rule.
   observedAt?: string | null;
+  // Fetched with an earlier link of the game, so it counts for nothing; set by getPriceHistory only.
+  isEarlierLink?: boolean;
 }
 
 export function getGamesForPriceSync(userId: string): Array<{
@@ -2969,6 +2980,16 @@ export function getGamesByIdsForPriceFetch(gameIds: number[]): Array<{
     .all();
 }
 
+/**
+ * Store the link (IsThereAnyDeal id) of each game, all or nothing.
+ *
+ * Replacing a stored link starts the game over with the new entry. In the same
+ * transaction its history stamp and miss count, the price and time last announced for
+ * each of its alerts, and the suggested purchase price are cleared, because all of them
+ * rest on prices of the outgoing entry. Nothing else is: a price the user recorded, its
+ * dates, and the settings of an alert stay. A first link and the same link again clear
+ * nothing.
+ */
 export function bulkUpdateGameItadIds(updates: Array<{ steamAppId: number; itadGameId: string }>): void {
   const db = getDb();
   const now = new Date().toISOString();
@@ -2976,6 +2997,25 @@ export function bulkUpdateGameItadIds(updates: Array<{ steamAppId: number; itadG
 
   const runUpdates = sqlite.transaction(() => {
     for (const { steamAppId, itadGameId } of updates) {
+      // The game when this replaces its link; no row for a first link (old value NULL)
+      // or an unchanged one. Read before the new link is stored.
+      const replaced = sql`(SELECT id FROM games WHERE steam_app_id = ${steamAppId} AND itad_game_id <> ${itadGameId})`;
+      // Give the game's prices that carry no link the outgoing one, before it is gone.
+      db.run(sql`
+        UPDATE price_snapshots
+        SET fetched_itad_id = (SELECT itad_game_id FROM games WHERE id = price_snapshots.game_id)
+        WHERE fetched_itad_id IS NULL AND game_id = ${replaced}
+      `);
+      // A low announced for the outgoing entry must not silence one of the new entry.
+      db.run(sql`
+        UPDATE price_alerts SET last_notified_at = NULL, notified_price = NULL
+        WHERE game_id = ${replaced}
+      `);
+      db.run(sql`
+        UPDATE user_games
+        SET last_auto_alert_at = NULL, last_auto_alert_price = NULL, price_paid_suggested = NULL
+        WHERE game_id = ${replaced}
+      `);
       db.update(games)
         .set({
           itadGameId,
@@ -3583,6 +3623,19 @@ export function incrementPriceHistoryMissCount(gameId: number, itadGameId: strin
 }
 
 /**
+ * The first day the game has a price that counts (currentLinkSql). `games.id` is written
+ * out: in a select from one table Drizzle leaves the table name off a column, and SQLite
+ * would take the bare `id` for the id of the price.
+ */
+function earliestPriceDaySql(): SQL<string | null> {
+  return sql<string | null>`(
+    SELECT MIN(ps.snapshot_date) FROM price_snapshots ps
+    WHERE ps.game_id = games.id
+      AND ${currentLinkSql(sql`ps`)}
+  )`;
+}
+
+/**
  * Stamped games whose backfill stamp is older than `stampedBefore` — the retry
  * pool for the reach-aware self-heal. Returns the launch string and earliest
  * snapshot day so the caller can apply `assessHistoryReach` (release dates are
@@ -3609,7 +3662,7 @@ export function getPriceHistoryRetryCandidates(
       title: games.title,
       itadGameId: games.itadGameId,
       releaseDate: games.releaseDate,
-      earliestSnapshotDate: sql<string | null>`(SELECT MIN(ps.snapshot_date) FROM price_snapshots ps WHERE ps.game_id = ${games.id})`,
+      earliestSnapshotDate: earliestPriceDaySql(),
       priceHistoryBackfilledAt: games.priceHistoryBackfilledAt,
       priceHistoryMissCount: games.priceHistoryMissCount,
     })
@@ -3642,13 +3695,43 @@ export function getPriceHistoryRetryCandidates(
   }));
 }
 
+/** Whether `itadGameId` is still the stored link. A write that depends on it calls this in its transaction. */
+export function isStoredLink(gameId: number, itadGameId: string): boolean {
+  const row = getDb().select({ link: games.itadGameId }).from(games).where(eq(games.id, gameId)).get();
+  return row?.link === itadGameId;
+}
+
+/** Runs `write` only while `itadGameId` is still the stored link: the check and the write share one transaction. */
+export function writeWhileLinked(gameId: number, itadGameId: string, write: () => void): void {
+  getDb().transaction(
+    () => {
+      if (isStoredLink(gameId, itadGameId)) write();
+    },
+    { behavior: 'immediate' },
+  );
+}
+
+/**
+ * created_at for a price that replaces one of an earlier link, in the column's own text
+ * form plus milliseconds. An alert is stamped in milliseconds, so without them a price
+ * stored later in the same second would read as already announced.
+ */
+function takeoverCreatedAt(): string {
+  return new Date().toISOString().slice(0, 23).replace('T', ' ');
+}
+
 /**
  * Record today's live price for one store. The price check runs twice a day
  * and both writes share the UTC date, so a conflict upserts the live fields
- * instead of dropping the later check. snapshot_date, game_id, store and
- * created_at are left alone. observed_at is stamped on the insert and on the
- * conflict update so the later check is the newest observation. History
- * backfill goes through bulkInsertPriceSnapshots, which leaves observed_at NULL.
+ * instead of dropping the later check. snapshot_date, game_id and store are left
+ * alone. So is created_at, unless the stored row is a price of an earlier link: then
+ * this is a new price, and it gets a new created_at. observed_at is stamped on the
+ * insert and on the conflict update so the later check is the newest observation.
+ * History backfill goes through bulkInsertPriceSnapshots, which leaves observed_at NULL.
+ *
+ * `fetchedItadId` is the link the price was requested with. It is stored with the
+ * price. When the game has another link by now, nothing is written and the result
+ * is 'refused'.
  */
 export function insertPriceSnapshot(data: {
   gameId: number;
@@ -3661,7 +3744,8 @@ export function insertPriceSnapshot(data: {
   isHistoricalLow: boolean;
   historicalLowPrice?: number;
   dealScore?: number;
-}): void {
+  fetchedItadId: string;
+}): 'stored' | 'refused' {
   const db = getDb();
   const now = new Date().toISOString().split('T')[0]; // YYYY-MM-DD
   const observedAt = new Date().toISOString();
@@ -3672,36 +3756,47 @@ export function insertPriceSnapshot(data: {
   const historicalLowPrice = data.historicalLowPrice ?? null;
   const dealScore = data.dealScore ?? null;
 
-  db.insert(priceSnapshots)
-    .values({
-      gameId: data.gameId,
-      store: data.store,
-      priceCurrent: data.priceCurrent,
-      priceRegular: data.priceRegular,
-      discountPercent: data.discountPercent,
-      currency,
-      url,
-      isHistoricalLow: data.isHistoricalLow,
-      historicalLowPrice,
-      dealScore,
-      snapshotDate: now,
-      observedAt,
-    })
-    .onConflictDoUpdate({
-      target: [priceSnapshots.gameId, priceSnapshots.store, priceSnapshots.snapshotDate],
-      set: {
-        priceCurrent: data.priceCurrent,
-        priceRegular: data.priceRegular,
-        discountPercent: data.discountPercent,
-        currency,
-        url,
-        isHistoricalLow: data.isHistoricalLow,
-        historicalLowPrice,
-        dealScore,
-        observedAt,
-      },
-    })
-    .run();
+  return db.transaction(
+    (): 'stored' | 'refused' => {
+      if (!isStoredLink(data.gameId, data.fetchedItadId)) return 'refused';
+      db.insert(priceSnapshots)
+        .values({
+          gameId: data.gameId,
+          store: data.store,
+          priceCurrent: data.priceCurrent,
+          priceRegular: data.priceRegular,
+          discountPercent: data.discountPercent,
+          currency,
+          url,
+          isHistoricalLow: data.isHistoricalLow,
+          historicalLowPrice,
+          dealScore,
+          snapshotDate: now,
+          observedAt,
+          fetchedItadId: data.fetchedItadId,
+        })
+        .onConflictDoUpdate({
+          target: [priceSnapshots.gameId, priceSnapshots.store, priceSnapshots.snapshotDate],
+          set: {
+            priceCurrent: data.priceCurrent,
+            priceRegular: data.priceRegular,
+            discountPercent: data.discountPercent,
+            currency,
+            url,
+            isHistoricalLow: data.isHistoricalLow,
+            historicalLowPrice,
+            dealScore,
+            observedAt,
+            // SET reads the row as it was; no stored link gives NULL, which keeps created_at.
+            createdAt: sql`CASE WHEN ${priceSnapshots.fetchedItadId} <> ${data.fetchedItadId} THEN ${takeoverCreatedAt()} ELSE ${priceSnapshots.createdAt} END`,
+            fetchedItadId: data.fetchedItadId,
+          },
+        })
+        .run();
+      return 'stored';
+    },
+    { behavior: 'immediate' },
+  );
 }
 
 export interface PriceSnapshotInsert {
@@ -3719,40 +3814,73 @@ export interface PriceSnapshotInsert {
  * with the (gameId, store, snapshotDate) unique index. observed_at is left
  * NULL: backfill is not a live observation, and the latest-price rule sorts
  * NULL after any stamped observed_at. Returns inserted vs skipped.
+ *
+ * A collision with a price of an earlier link is not ignored: the new row takes its
+ * place, with every column as a fresh insert would store it, and counts as inserted.
+ *
+ * `fetchedItadId` is the link the history was requested with, stored with every
+ * row. When a game in `rows` has another link by now, nothing is written and the
+ * result is 'refused'. The check and all rows share one transaction, so a failure
+ * leaves none of them.
  */
 export function bulkInsertPriceSnapshots(
-  rows: PriceSnapshotInsert[]
-): { inserted: number; skipped: number } {
+  rows: PriceSnapshotInsert[],
+  fetchedItadId: string,
+): { inserted: number; skipped: number } | 'refused' {
   if (rows.length === 0) return { inserted: 0, skipped: 0 };
   const db = getDb();
+  const gameIds = [...new Set(rows.map((r) => r.gameId))];
 
-  let inserted = 0;
   // Chunk to keep SQLite happy with very large arrays (e.g. multi-store
   // multi-year history can run into the thousands per game).
   const CHUNK = 500;
-  for (let i = 0; i < rows.length; i += CHUNK) {
-    const chunk = rows.slice(i, i + CHUNK);
-    const result = db
-      .insert(priceSnapshots)
-      .values(
-        chunk.map((r) => ({
-          gameId: r.gameId,
-          store: r.store,
-          priceCurrent: r.priceCurrent,
-          priceRegular: r.priceRegular,
-          discountPercent: r.discountPercent,
-          currency: r.currency ?? 'USD',
-          snapshotDate: r.snapshotDate,
-        }))
-      )
-      .onConflictDoNothing({
-        target: [priceSnapshots.gameId, priceSnapshots.store, priceSnapshots.snapshotDate],
-      })
-      .run();
-    inserted += result.changes;
-  }
+  return db.transaction(
+    (): { inserted: number; skipped: number } | 'refused' => {
+      if (!gameIds.every((gameId) => isStoredLink(gameId, fetchedItadId))) return 'refused';
 
-  return { inserted, skipped: rows.length - inserted };
+      const createdAt = takeoverCreatedAt();
+      let inserted = 0;
+      for (let i = 0; i < rows.length; i += CHUNK) {
+        const chunk = rows.slice(i, i + CHUNK);
+        const result = db
+          .insert(priceSnapshots)
+          .values(
+            chunk.map((r) => ({
+              gameId: r.gameId,
+              store: r.store,
+              priceCurrent: r.priceCurrent,
+              priceRegular: r.priceRegular,
+              discountPercent: r.discountPercent,
+              currency: r.currency ?? 'USD',
+              snapshotDate: r.snapshotDate,
+              fetchedItadId,
+            }))
+          )
+          .onConflictDoUpdate({
+            target: [priceSnapshots.gameId, priceSnapshots.store, priceSnapshots.snapshotDate],
+            set: {
+              priceCurrent: sql`excluded.price_current`,
+              priceRegular: sql`excluded.price_regular`,
+              discountPercent: sql`excluded.discount_percent`,
+              currency: sql`excluded.currency`,
+              url: null,
+              isHistoricalLow: false,
+              historicalLowPrice: null,
+              dealScore: null,
+              observedAt: null,
+              createdAt,
+              fetchedItadId,
+            },
+            // Only a price of an earlier link; false for the same link and for none.
+            setWhere: sql`${priceSnapshots.fetchedItadId} <> ${fetchedItadId}`,
+          })
+          .run();
+        inserted += result.changes;
+      }
+      return { inserted, skipped: rows.length - inserted };
+    },
+    { behavior: 'immediate' },
+  );
 }
 
 export function getGameItadInfo(
@@ -3798,7 +3926,7 @@ export function getGameBackfillState(gameId: number): {
       priceHistoryBackfilledAt: games.priceHistoryBackfilledAt,
       priceHistoryMissCount: games.priceHistoryMissCount,
       releaseDate: games.releaseDate,
-      earliestSnapshotDate: sql<string | null>`(SELECT MIN(ps.snapshot_date) FROM price_snapshots ps WHERE ps.game_id = ${games.id})`,
+      earliestSnapshotDate: earliestPriceDaySql(),
     })
     .from(games)
     .where(eq(games.id, gameId))
@@ -3845,10 +3973,16 @@ export function getLatestPriceSnapshots(gameIds: number[]): Map<number, PriceSna
   return result;
 }
 
+/**
+ * The chart's prices: the lowest one of each day across all stores, newest day first.
+ *
+ * The one read that also returns prices of an earlier link, marked `isEarlierLink`, and only for
+ * days before the first day with a price that counts (currentLinkSql). That day is found over all
+ * stored prices, before `limit`. Without such a day there is no price to return.
+ */
 export function getPriceHistory(gameId: number, limit: number = 90): PriceSnapshotRow[] {
   const db = getDb();
 
-  // Aggregate best (lowest) price per snapshot date across all stores
   interface RawRow {
     id: number;
     gameId: number;
@@ -3862,6 +3996,7 @@ export function getPriceHistory(gameId: number, limit: number = 90): PriceSnapsh
     historicalLowPrice: number | null;
     dealScore: number | null;
     snapshotDate: string;
+    isCurrentLink: number | null;
   }
 
   const rows = db.all(sql`
@@ -3877,13 +4012,19 @@ export function getPriceHistory(gameId: number, limit: number = 90): PriceSnapsh
       ps.is_historical_low as isHistoricalLow,
       ps.historical_low_price as historicalLowPrice,
       ps.deal_score as dealScore,
-      ps.snapshot_date as snapshotDate
+      ps.snapshot_date as snapshotDate,
+      ${currentLinkSql(sql`ps`)} as isCurrentLink
     FROM price_snapshots ps
     WHERE ps.game_id = ${gameId}
       AND ps.id = (
         SELECT ps2.id FROM price_snapshots ps2
         WHERE ps2.game_id = ${gameId}
           AND ps2.snapshot_date = ps.snapshot_date
+          AND (${currentLinkSql(sql`ps2`)}
+            OR ps2.snapshot_date < (
+              SELECT MIN(ps_first.snapshot_date) FROM price_snapshots ps_first
+              WHERE ps_first.game_id = ${gameId} AND ${currentLinkSql(sql`ps_first`)}
+            ))
         ORDER BY ps2.price_current ASC
         LIMIT 1
       )
@@ -3904,6 +4045,7 @@ export function getPriceHistory(gameId: number, limit: number = 90): PriceSnapsh
     historicalLowPrice: row.historicalLowPrice,
     dealScore: row.dealScore,
     snapshotDate: row.snapshotDate,
+    isEarlierLink: !row.isCurrentLink,
   }));
 }
 
@@ -3913,7 +4055,8 @@ export function getPriceHistory(gameId: number, limit: number = 90): PriceSnapsh
  * One statement returns every price row on or before `asOf` for `gameIds`,
  * tagged with the game's shared latest-price row id (latestSnapshotIdSql, the
  * row cards show), its launch string and backfill stamp, and whether each row
- * is live (observed_at set, or created on its own snapshot day). Games with no
+ * is live (observed_at set, or created on its own snapshot day). Rows of an earlier
+ * link are left out (currentLinkSql), as if they were not stored. Games with no
  * row get no entry. Only USD rows reach the rule; the snapshot count, reach and
  * continuity read every row, as the alert floor does.
  */
@@ -3970,6 +4113,7 @@ export function getPriceRecurrenceInputs(gameIds: number[], asOf: string): Map<n
     FROM cur
     INNER JOIN price_snapshots ps
       ON ps.game_id = cur.game_id AND ps.snapshot_date <= ${asOf}
+    WHERE ${currentLinkSql(sql`ps`)}
     ORDER BY cur.game_id, ps.snapshot_date, ps.id
   `) as RawRow[];
 
@@ -5765,6 +5909,8 @@ export interface ActiveAlertRow extends PriceAlertRow {
   title: string;
   headerImageUrl: string | null;
   steamAppId: number;
+  // The link these prices were read with. An alert is dropped when the game has another one by the time it is sent.
+  itadGameId?: string | null;
   reviewDescription: string | null;
   hltbMain: number | null;
   // Purchase-basis inputs: the alert's $/hr uses the same basis as its score.
@@ -5781,12 +5927,11 @@ export interface ActiveAlertRow extends PriceAlertRow {
   isHistoricalLow: boolean;
   store: string;
   storeUrl: string | null;
-  // Previous snapshot's ATL for new-vs-still-at-ATL classification
-  prevHistoricalLowPrice: number | null;
-  // Total snapshots observed for this game (gate against firing alerts on too little history)
+  // Stored prices of the current link (gate against firing alerts on too little history)
   snapshotCount: number;
-  // created_at of the picked latest-price row. Never rewritten, so a repeated
-  // read of that snapshot keeps the same identity.
+  // created_at of the picked latest-price row. Rewritten only when the row takes the
+  // place of a price of an earlier link, so a repeated read of that snapshot keeps the
+  // same identity.
   latestSnapshotAt: string | null;
   // Price announced by the last individual alert, with legacy reconstruction
   // for pre-migration stamps. Only a strictly lower current price is new.
@@ -5900,6 +6045,7 @@ export function getActivePriceAlerts(userId: string, now: Date = new Date()): Ac
     title: string;
     headerImageUrl: string | null;
     steamAppId: number;
+    itadGameId: string | null;
     reviewDescription: string | null;
     hltbMain: number | null;
     hltbManual: number | null;
@@ -5914,7 +6060,6 @@ export function getActivePriceAlerts(userId: string, now: Date = new Date()): Ac
     isHistoricalLow: number;
     store: string;
     storeUrl: string | null;
-    prevHistoricalLowPrice: number | null;
     snapshotCount: number;
     latestSnapshotAt: string | null;
     notifiedLowPrice: number | null;
@@ -5934,6 +6079,7 @@ export function getActivePriceAlerts(userId: string, now: Date = new Date()): Ac
       g.title,
       g.header_image_url as headerImageUrl,
       g.steam_app_id as steamAppId,
+      g.itad_game_id as itadGameId,
       g.review_description as reviewDescription,
       g.hltb_main as hltbMain,
       g.hltb_manual as hltbManual,
@@ -5948,15 +6094,11 @@ export function getActivePriceAlerts(userId: string, now: Date = new Date()): Ac
       ps.is_historical_low as isHistoricalLow,
       ps.store,
       ps.url as storeUrl,
-      (SELECT ps_prev.historical_low_price
-       FROM price_snapshots ps_prev
-       WHERE ps_prev.id = ${previousSnapshotIdSql(sql`g.id`, sql`ps.snapshot_date`, sql`ps.observed_at`)}
-      ) as prevHistoricalLowPrice,
-      (SELECT COUNT(*) FROM price_snapshots ps_all WHERE ps_all.game_id = g.id) as snapshotCount,
+      (SELECT COUNT(*) FROM price_snapshots ps_all WHERE ps_all.game_id = g.id AND ${currentLinkSql(sql`ps_all`)}) as snapshotCount,
       ps.created_at as latestSnapshotAt,
       ${notifiedLowPriceSql(sql`g.id`, sql`pa.last_notified_at`, sql`pa.notified_price`)} as notifiedLowPrice,
       g.release_date as releaseDate,
-      (SELECT MIN(ps_first.snapshot_date) FROM price_snapshots ps_first WHERE ps_first.game_id = g.id) as earliestSnapshotDate
+      (SELECT MIN(ps_first.snapshot_date) FROM price_snapshots ps_first WHERE ps_first.game_id = g.id AND ${currentLinkSql(sql`ps_first`)}) as earliestSnapshotDate
     FROM price_alerts pa
     INNER JOIN games g ON pa.game_id = g.id
     INNER JOIN user_games ug ON g.id = ug.game_id AND ug.user_id = ${userId}
@@ -5979,6 +6121,7 @@ export function getActivePriceAlerts(userId: string, now: Date = new Date()): Ac
     title: r.title,
     headerImageUrl: r.headerImageUrl,
     steamAppId: r.steamAppId,
+    itadGameId: r.itadGameId,
     reviewDescription: r.reviewDescription,
     hltbMain: r.hltbMain,
     hltbManual: r.hltbManual === null ? null : Boolean(r.hltbManual),
@@ -5993,7 +6136,6 @@ export function getActivePriceAlerts(userId: string, now: Date = new Date()): Ac
     isHistoricalLow: Boolean(r.isHistoricalLow),
     store: r.store,
     storeUrl: r.storeUrl,
-    prevHistoricalLowPrice: r.prevHistoricalLowPrice,
     snapshotCount: r.snapshotCount,
     latestSnapshotAt: r.latestSnapshotAt,
     notifiedLowPrice: r.notifiedLowPrice,
@@ -6150,6 +6292,8 @@ export interface AutoAlertCandidate {
   title: string;
   headerImageUrl: string | null;
   steamAppId: number;
+  // The link these prices were read with. An alert is dropped when the game has another one by the time it is sent.
+  itadGameId?: string | null;
   reviewDescription: string | null;
   hltbMain: number | null;
   // Purchase-basis inputs: the alert's $/hr uses the same basis as its score.
@@ -6166,12 +6310,11 @@ export interface AutoAlertCandidate {
   store: string;
   storeUrl: string | null;
   lastAutoAlertAt: string | null;
-  // Previous snapshot's ATL for new-vs-still-at-ATL classification
-  prevHistoricalLowPrice: number | null;
-  // Total snapshots observed for this game (gate against firing alerts on too little history)
+  // Stored prices of the current link (gate against firing alerts on too little history)
   snapshotCount: number;
-  // created_at of the picked latest-price row. Never rewritten, so a repeated
-  // read of that snapshot keeps the same identity.
+  // created_at of the picked latest-price row. Rewritten only when the row takes the
+  // place of a price of an earlier link, so a repeated read of that snapshot keeps the
+  // same identity.
   latestSnapshotAt: string | null;
   // Price announced by the last individual auto alert, with the same legacy
   // fallback as ActiveAlertRow.notifiedLowPrice.
@@ -6196,6 +6339,7 @@ export function getAutoAlertCandidates(userId: string, minDealScore: number, now
     title: string;
     headerImageUrl: string | null;
     steamAppId: number;
+    itadGameId: string | null;
     reviewDescription: string | null;
     hltbMain: number | null;
     hltbManual: number | null;
@@ -6211,7 +6355,6 @@ export function getAutoAlertCandidates(userId: string, minDealScore: number, now
     store: string;
     storeUrl: string | null;
     lastAutoAlertAt: string | null;
-    prevHistoricalLowPrice: number | null;
     snapshotCount: number;
     latestSnapshotAt: string | null;
     notifiedLowPrice: number | null;
@@ -6225,6 +6368,7 @@ export function getAutoAlertCandidates(userId: string, minDealScore: number, now
       g.title,
       g.header_image_url as headerImageUrl,
       g.steam_app_id as steamAppId,
+      g.itad_game_id as itadGameId,
       g.review_description as reviewDescription,
       g.hltb_main as hltbMain,
       g.hltb_manual as hltbManual,
@@ -6240,15 +6384,11 @@ export function getAutoAlertCandidates(userId: string, minDealScore: number, now
       ps.store,
       ps.url as storeUrl,
       ug.last_auto_alert_at as lastAutoAlertAt,
-      (SELECT ps_prev.historical_low_price
-       FROM price_snapshots ps_prev
-       WHERE ps_prev.id = ${previousSnapshotIdSql(sql`g.id`, sql`ps.snapshot_date`, sql`ps.observed_at`)}
-      ) as prevHistoricalLowPrice,
-      (SELECT COUNT(*) FROM price_snapshots ps_all WHERE ps_all.game_id = g.id) as snapshotCount,
+      (SELECT COUNT(*) FROM price_snapshots ps_all WHERE ps_all.game_id = g.id AND ${currentLinkSql(sql`ps_all`)}) as snapshotCount,
       ps.created_at as latestSnapshotAt,
       ${notifiedLowPriceSql(sql`g.id`, sql`ug.last_auto_alert_at`, sql`ug.last_auto_alert_price`)} as notifiedLowPrice,
       g.release_date as releaseDate,
-      (SELECT MIN(ps_first.snapshot_date) FROM price_snapshots ps_first WHERE ps_first.game_id = g.id) as earliestSnapshotDate
+      (SELECT MIN(ps_first.snapshot_date) FROM price_snapshots ps_first WHERE ps_first.game_id = g.id AND ${currentLinkSql(sql`ps_first`)}) as earliestSnapshotDate
     FROM user_games ug
     INNER JOIN games g ON ug.game_id = g.id
     INNER JOIN price_snapshots ps ON ps.id = ${latestSnapshotIdSql(sql`g.id`)}
@@ -6770,9 +6910,9 @@ export function getRecentPlayed(userId: string, limit = 10): ActivityEvent[] {
 
 /**
  * New all-time-low events from the past N days. A NEW ATL is a snapshot where
- * is_historical_low=1 AND no prior snapshot (including backfilled history) had
- * a price equal to or lower than this one. Filters out games sitting at a
- * previously-known ATL — those are not news.
+ * is_historical_low=1 AND the game has prices from earlier days (including backfilled
+ * history) AND none of them is equal to or lower than this one. Filters out games
+ * sitting at a previously-known ATL, and first prices — those are not news.
  *
  * One event per game: its newest qualifying day, and the cheapest store when
  * several qualify that day (equal prices: the lowest snapshot id). The text prints
@@ -6799,7 +6939,8 @@ export function getRecentAtlEvents(
             AND ps_new.is_historical_low = 1
             AND ps_new.snapshot_date >= date('now', '-' || ${daysBack} || ' days')
             AND COALESCE(ps_new.currency, 'USD') = 'USD'
-            AND ${noEarlierRowAtOrUnderSql(sql`ps_new.game_id`, sql`ps_new.snapshot_date`, sql`ps_new.price_current`)}
+            AND ${currentLinkSql(sql`ps_new`)}
+            AND ${newLowSql(sql`ps_new.game_id`, sql`ps_new.snapshot_date`, sql`ps_new.price_current`)}
           ORDER BY ps_new.snapshot_date DESC, ps_new.price_current ASC, ps_new.id ASC
           LIMIT 1
         ) AS snapshot_id

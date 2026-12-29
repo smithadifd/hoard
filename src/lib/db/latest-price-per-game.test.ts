@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { and, eq, inArray, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import * as schema from './schema';
 import { priceSnapshots } from './schema';
@@ -21,7 +22,6 @@ import {
   getRecentAtlEvents,
   latestSnapshotIdSql,
   noEarlierRowAtOrUnderSql,
-  previousSnapshotIdSql,
 } from './queries';
 
 beforeEach(() => {
@@ -62,6 +62,14 @@ function dealsCountPerPriceRow(): number | undefined {
     .get()?.count;
 }
 
+/** One price alone is never a new low: the day must follow a paid USD price. No case here has a replaced link. */
+const hasEarlierPrice = (row: SQL) => sql`${row}.snapshot_date > (
+  SELECT MIN(ps_prior.snapshot_date) FROM price_snapshots ps_prior
+  WHERE ps_prior.game_id = ${row}.game_id
+    AND IFNULL(ps_prior.currency, 'USD') = 'USD'
+    AND (ps_prior.price_current > 0 OR ps_prior.price_regular = 0)
+)`;
+
 /**
  * The nested-MAX form getRecentAtlEvents used before; kept only as the reference answer.
  * SQL finds every low of a game's newest day; the store, order and limit are chosen here
@@ -78,6 +86,7 @@ function recentAtlEventsPerPriceRow(daysBack = 14, limit = 10) {
       AND ps.snapshot_date >= date('now', '-' || ${daysBack} || ' days')
       AND (ug.is_owned = 1 OR (ug.is_wishlisted = 1 AND ug.wishlist_removed_at IS NULL))
       AND ${noEarlierRowAtOrUnderSql(sql`ps.game_id`, sql`ps.snapshot_date`, sql`ps.price_current`)}
+      AND ${hasEarlierPrice(sql`ps`)}
       AND ps.snapshot_date = (
         SELECT MAX(ps_latest.snapshot_date) FROM price_snapshots ps_latest
         WHERE ps_latest.game_id = ps.game_id
@@ -85,6 +94,7 @@ function recentAtlEventsPerPriceRow(daysBack = 14, limit = 10) {
           AND (ps_latest.currency IS NULL OR ps_latest.currency = 'USD')
           AND ps_latest.snapshot_date >= date('now', '-' || ${daysBack} || ' days')
           AND ${noEarlierRowAtOrUnderSql(sql`ps_latest.game_id`, sql`ps_latest.snapshot_date`, sql`ps_latest.price_current`)}
+          AND ${hasEarlierPrice(sql`ps_latest`)}
       )
   `) as Array<{ gameId: number; title: string; id: number; price: number; discount: number; date: string }>;
 
@@ -215,6 +225,17 @@ describe('each price pick runs once per game, not once per price row', () => {
     }
   });
 
+  it('the pick walks the prices from the newest day, and does not sort the whole history', () => {
+    for (const run of [() => getLatestPriceSnapshots([1, 2, 3]), () => getDealsCount()]) {
+      const { query, params } = priceStatement(run);
+      const plan = testDb.$client.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...params) as PlanRow[];
+      const steps = plan.map(({ detail }) => detail);
+      expect(steps).toContainEqual(expect.stringMatching(/^SEARCH ps_pick USING INDEX ps_game_snapshot_idx /));
+      // SQLite sorts only within a day.
+      expect(steps.filter((step) => step.includes('ORDER BY'))).toEqual(['USE TEMP B-TREE FOR LAST 4 TERMS OF ORDER BY']);
+    }
+  });
+
   it('the plan check recognises the per-price-row form', () => {
     const perPriceRow = [{ drivenBy: ['price_snapshots'], nestedInCorrelated: false }];
     expect(pricePicks(() => latestRowsPerPriceRow([1, 2, 3]))).toEqual(perPriceRow);
@@ -295,7 +316,7 @@ describe('the per-game reads return the same rows as the per-price-row form', ()
 
     for (const ids of [all, [single, saleOver], [single, single], [noPrices], [9999], []]) {
       const got = getLatestPriceSnapshots(ids);
-      const reference = latestRowsPerPriceRow(ids).map(({ createdAt: _createdAt, ...row }) => row);
+      const reference = latestRowsPerPriceRow(ids).map(({ createdAt: _createdAt, fetchedItadId: _fetchedItadId, ...row }) => row);
       expect(byGame(got.values())).toEqual(byGame(reference));
       expect([...got].every(([gameId, row]) => gameId === row.gameId)).toBe(true);
     }
@@ -365,26 +386,24 @@ describe('the per-game reads return the same rows as the per-price-row form', ()
 
 describe('the shared latest-price order', () => {
   /*
-   * The reads of the latest row cannot show this rule at work: they walk the
-   * (game_id, snapshot_date) index backwards, which already visits the highest id
-   * first. The same-day baseline fixes the date, so SQLite walks the index forwards
-   * and visits the lowest id first; only the last sort key makes the highest id win.
+   * With the (game_id, snapshot_date) index this rule cannot be seen at work: the pick
+   * walks it backwards, which already visits the highest id first. Without that index
+   * SQLite visits the prices by store, and only the last sort key makes the highest id win.
    */
   it('the highest id wins when date, observation and price all tie', () => {
-    // Both store orders, so an index on the store cannot give the right row by luck.
+    testDb.$client.exec('DROP INDEX ps_game_snapshot_idx');
+    // Both store orders, so the index on the store cannot give the right row by luck.
     for (const [i, stores] of [['steam', 'humble', 'gog'], ['gog', 'humble', 'steam']].entries()) {
       const gameId = seedGame(testDb, { steamAppId: 1 + i, title: stores.join() });
       const ids = stores.map((store) =>
         seedPriceSnapshot(testDb, gameId, {
           store,
           priceCurrent: 5,
-          historicalLowPrice: 5,
           snapshotDate: '2026-12-20',
           observedAt: '2026-12-20T08:00:00.000Z',
         }),
       );
-      const pick = previousSnapshotIdSql(sql`${gameId}`, sql`${'2026-12-20'}`, sql`${'2026-12-20T18:00:00.000Z'}`);
-      expect(testDb.all(sql`SELECT ${pick} AS id`)).toEqual([{ id: Math.max(...ids) }]);
+      expect(testDb.all(sql`SELECT ${latestSnapshotIdSql(sql`${gameId}`)} AS id`)).toEqual([{ id: Math.max(...ids) }]);
     }
   });
 });
@@ -393,9 +412,15 @@ describe('getRecentAtlEvents returns the same events as the per-price-row form',
   const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
   let nextAppId = 1;
   /** `membership` null leaves the game untracked. */
-  const game = (title: string, membership: Parameters<typeof seedUserGame>[2] | null = { isOwned: true }) => {
+  const gameWithoutPrices = (title: string, membership: Parameters<typeof seedUserGame>[2] | null = { isOwned: true }) => {
     const id = seedGame(testDb, { steamAppId: nextAppId++, title });
     if (membership) seedUserGame(testDb, id, membership);
+    return id;
+  };
+  /** With a dearer price before every window, because one price alone is never a new low. */
+  const game = (...args: Parameters<typeof gameWithoutPrices>) => {
+    const id = gameWithoutPrices(...args);
+    seedPriceSnapshot(testDb, id, { store: 'first', priceCurrent: 90, priceRegular: 90, snapshotDate: ago(90) });
     return id;
   };
   /** A row flagged as a low. The discount is part of the event, so a different one tells rows apart. */
@@ -517,7 +542,17 @@ describe('getRecentAtlEvents returns the same events as the per-price-row form',
     low(game('Neither owned nor wishlisted', {}), 2, 'steam', 10, 50);
     low(game("Another user's game", { userId: 'someone-else', isOwned: true }), 2, 'steam', 10, 50);
     low(game('Untracked', null), 2, 'steam', 10, 50);
-    game('No prices');
+    gameWithoutPrices('No prices');
+
+    low(gameWithoutPrices('One price alone'), 2, 'steam', 10, 50);
+
+    const onlyGiveaway = gameWithoutPrices('Only a giveaway before');
+    low(onlyGiveaway, 5, 'epic', 0, 100);
+    low(onlyGiveaway, 2, 'steam', 10, 50);
+
+    const onlyForeign = gameWithoutPrices('Only another currency before');
+    low(onlyForeign, 5, 'gog', 20, 50, { currency: 'EUR' });
+    low(onlyForeign, 2, 'steam', 10, 50);
 
     return expected;
   }

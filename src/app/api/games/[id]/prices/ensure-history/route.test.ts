@@ -13,7 +13,8 @@ vi.mock('@/lib/db/queries', () => ({
   PRICE_HISTORY_GIVE_UP_MISSES: 3,
 }));
 
-vi.mock('@/lib/itad/client', () => ({
+vi.mock('@/lib/itad/client', async () => ({
+  ...(await vi.importActual<typeof import('@/lib/itad/client')>('@/lib/itad/client')),
   getITADClient: vi.fn(() => ({ lookupBySteamAppId: mockLookup })),
 }));
 
@@ -27,6 +28,7 @@ import {
   markPriceHistoryBackfilled,
   incrementPriceHistoryMissCount,
 } from '@/lib/db/queries';
+import { ITADApiError, ITADLookupError } from '@/lib/itad/client';
 import { backfillPriceHistory } from '@/lib/sync/prices-history';
 
 const mockState = vi.mocked(getGameBackfillState);
@@ -126,6 +128,44 @@ describe('POST /api/games/:id/prices/ensure-history', () => {
     const res = await post('1');
     expect(res.status).toBe(500);
     expect(mockMiss).toHaveBeenCalledWith(1, 'tf2');
+    expect(mockMarkDone).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['fails', new ITADLookupError(440, new Error('no answer'))],
+    ['is refused for the key', new ITADApiError(403, 'Forbidden')],
+  ])('counts no miss when the lookup %s, and says so', async (_case, error) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    mockState.mockReturnValue({
+      id: 1, steamAppId: 440, itadGameId: null,
+      priceHistoryBackfilledAt: null, priceHistoryMissCount: 2,
+      releaseDate: null, earliestSnapshotDate: null,
+    });
+    mockLookup.mockRejectedValue(error);
+
+    const body = await (await post('1')).json();
+
+    expect(body.data).toEqual({ status: 'lookup-failed', itadLinked: false, missCount: 2 });
+    expect(mockMiss).not.toHaveBeenCalled();
+    expect(mockMarkDone).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a 503', new ITADApiError(503, ''), 0],
+    ['a refused key', new ITADApiError(401, ''), 0],
+    ['a failed lookup of a linked game', new ITADLookupError(440, new Error('no answer')), 0],
+    ['any other error', new Error('no answer'), 1],
+  ])('after %s from the history fetch counts the right number of misses', async (_case, error, misses) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    mockState.mockReturnValue({
+      id: 1, steamAppId: 440, itadGameId: 'tf2',
+      priceHistoryBackfilledAt: null, priceHistoryMissCount: 1,
+      releaseDate: null, earliestSnapshotDate: null,
+    });
+    mockBackfill.mockRejectedValue(error);
+
+    expect((await post('1')).status).toBe(500);
+    expect(mockMiss).toHaveBeenCalledTimes(misses);
     expect(mockMarkDone).not.toHaveBeenCalled();
   });
 

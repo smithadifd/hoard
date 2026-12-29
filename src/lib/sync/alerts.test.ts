@@ -77,17 +77,9 @@ function rec(kind: PriceRecurrenceKind, extra: Partial<PriceRecurrence> = {}): P
   return { kind, priorEpisodes: 0, lastSeen: null, previousLow: null, trackingSince: '2025-03-14', ...extra };
 }
 
-/**
- * The fixtures' default classification. The suites below were written when a drop in the
- * provider's historical low meant a new low; a fixture that models that drop defaults to
- * `new`, anything else to a `repeat`. Tests about the classification set it explicitly.
- */
-function legacyRecurrence(row: { prevHistoricalLowPrice?: unknown; historicalLowPrice?: unknown }): PriceRecurrence {
-  const prev = row.prevHistoricalLowPrice;
+/** The fixtures' default classification: a `repeat` of their low. A test of anything else gives it in the row. */
+function repeatOfLow(row: { historicalLowPrice?: unknown }): PriceRecurrence {
   const low = row.historicalLowPrice;
-  if (typeof prev === 'number' && typeof low === 'number' && low < prev) {
-    return rec('new', { previousLow: prev });
-  }
   return rec('repeat', { priorEpisodes: 1, lastSeen: '2025-11-20', previousLow: typeof low === 'number' ? low : null });
 }
 
@@ -103,14 +95,14 @@ function recurrenceForMockedRows(gameIds: number[]): Map<number, PriceRecurrence
   for (const row of [...lastRows(mockGetAlerts), ...lastRows(mockGetAutoAlertCandidates)]) {
     const gameId = row.gameId as number;
     if (!gameIds.includes(gameId)) continue;
-    result.set(gameId, (row.priceRecurrence as PriceRecurrence | undefined) ?? legacyRecurrence(row));
+    result.set(gameId, (row.priceRecurrence as PriceRecurrence | undefined) ?? repeatOfLow(row));
   }
   return result;
 }
 
 function makeAlert(overrides: Record<string, unknown> = {}) {
   const row = makeAlertRow(overrides);
-  return { priceRecurrence: legacyRecurrence(row) as PriceRecurrence | null, ...row };
+  return { priceRecurrence: repeatOfLow(row) as PriceRecurrence | null, ...row };
 }
 
 function makeAlertRow(overrides: Record<string, unknown> = {}) {
@@ -143,7 +135,6 @@ function makeAlertRow(overrides: Record<string, unknown> = {}) {
     notifyOnAllTimeLow: true,
     isHistoricalLow: false,
     lastNotifiedAt: null as string | null,
-    prevHistoricalLowPrice: null as number | null,
     // Default to plenty of history so existing tests bypass the min-snapshot gate
     snapshotCount: 10,
     // Default null = "unknown snapshot age", which never suppresses the new-ATL bypass.
@@ -375,7 +366,7 @@ describe('checkPriceAlerts', () => {
       notifyOnAllTimeLow: true,
       isHistoricalLow: true,
       historicalLowPrice: 3.99,
-      prevHistoricalLowPrice: 4.99, // Was 4.99, now 3.99 = new ATL
+      priceRecurrence: rec('new', { previousLow: 4.99 }),
     });
     mockGetAlerts.mockReturnValue([alert]);
     const mockDiscord = makeMockDiscord();
@@ -396,7 +387,7 @@ describe('checkPriceAlerts', () => {
         gameId: 795420,
         title: 'The Darkside Detective: A Fumble in the Dark',
         currentPrice: 3.99, regularPrice: 12.99, discountPercent: 69,
-        historicalLowPrice: 3.99, prevHistoricalLowPrice: 4.54,
+        historicalLowPrice: 3.99, priceRecurrence: rec('new', { previousLow: 4.54 }),
         releaseDate: 'Apr 15, 2021', earliestSnapshotDate: '2026-02-06',
       }),
     ]);
@@ -460,7 +451,6 @@ describe('checkPriceAlerts', () => {
       notifyOnAllTimeLow: true,
       isHistoricalLow: true,
       historicalLowPrice: 4.99,
-      prevHistoricalLowPrice: 4.99, // Same as before = still at ATL
     });
     mockGetAlerts.mockReturnValue([alert]);
     const mockDiscord = makeMockDiscord();
@@ -486,7 +476,6 @@ describe('checkPriceAlerts', () => {
       notifyOnAllTimeLow: true,
       isHistoricalLow: true,
       historicalLowPrice: 4.99,
-      prevHistoricalLowPrice: null,
       snapshotCount: 10,
     });
     mockGetAlerts.mockReturnValue([alert]);
@@ -514,7 +503,6 @@ describe('checkPriceAlerts', () => {
       notifyOnAllTimeLow: true,
       isHistoricalLow: true,
       historicalLowPrice: 19.99,
-      prevHistoricalLowPrice: 19.99,
       snapshotCount: 10,
     });
     mockGetAlerts.mockReturnValue([alert]);
@@ -539,7 +527,6 @@ describe('checkPriceAlerts', () => {
       notifyOnAllTimeLow: true,
       isHistoricalLow: true,
       historicalLowPrice: 4.99,
-      prevHistoricalLowPrice: null,
       snapshotCount: 1,
     });
     mockGetAlerts.mockReturnValue([alert]);
@@ -563,7 +550,6 @@ describe('checkPriceAlerts', () => {
       notifyOnAllTimeLow: true,
       isHistoricalLow: true,
       historicalLowPrice: 4.99,
-      prevHistoricalLowPrice: null,
       snapshotCount: 1,
     });
     mockGetAlerts.mockReturnValue([alert]);
@@ -599,7 +585,6 @@ describe('checkPriceAlerts', () => {
         store: 'Steam',
         storeUrl: 'https://store.steam/app/999',
         lastAutoAlertAt: null,
-        prevHistoricalLowPrice: null,
         snapshotCount: 1,
         // null = unknown snapshot age; alerts.ts:64 treats null and undefined alike.
         latestSnapshotAt: null as string | null,
@@ -629,7 +614,6 @@ describe('checkPriceAlerts', () => {
       notifyOnAllTimeLow: true,
       isHistoricalLow: true,
       historicalLowPrice: 4.99,
-      prevHistoricalLowPrice: 4.99, // Would be digest if only ATL
     });
     mockGetAlerts.mockReturnValue([alert]);
     const mockDiscord = makeMockDiscord();
@@ -703,7 +687,7 @@ describe('checkPriceAlerts', () => {
       notifyOnAllTimeLow: true,
       isHistoricalLow: true,
       historicalLowPrice: 21.49,
-      prevHistoricalLowPrice: 22.49, // Real drop = new ATL
+      priceRecurrence: rec('new', { previousLow: 22.49 }),
       lastNotifiedAt: recent,
     });
     mockGetAlerts.mockReturnValue([alert]);
@@ -737,7 +721,7 @@ describe('checkPriceAlerts', () => {
       notifyOnAllTimeLow: true,
       isHistoricalLow: true,
       historicalLowPrice: 33.45,
-      prevHistoricalLowPrice: 33.49, // previous-day baseline, looks like a "new" ATL
+      priceRecurrence: rec('new', { previousLow: 33.49 }),
       lastNotifiedAt: notifiedAt,
       latestSnapshotAt: snapshotAt,
     });
@@ -768,7 +752,7 @@ describe('checkPriceAlerts', () => {
         notifyOnAllTimeLow: true,
         isHistoricalLow: true,
         historicalLowPrice: 9.99,
-        prevHistoricalLowPrice: 20,
+        priceRecurrence: rec('new', { previousLow: 20 }),
         lastNotifiedAt: at,
         latestSnapshotAt: at,
         snapshotCount: 4,
@@ -801,7 +785,7 @@ describe('checkPriceAlerts', () => {
       notifyOnAllTimeLow: true,
       isHistoricalLow: true,
       historicalLowPrice: 19.99,
-      prevHistoricalLowPrice: 22.49, // real drop = new ATL
+      priceRecurrence: rec('new', { previousLow: 22.49 }),
       lastNotifiedAt: notifiedAt,
       latestSnapshotAt: snapshotAt,
     });
@@ -829,7 +813,6 @@ describe('checkPriceAlerts', () => {
       notifyOnAllTimeLow: true,
       isHistoricalLow: true,
       historicalLowPrice: 4.99,
-      prevHistoricalLowPrice: 4.99,
       lastNotifiedAt: recent,
     });
     mockGetAlerts.mockReturnValue([alert]);
@@ -861,7 +844,6 @@ describe('checkPriceAlerts', () => {
       notifyOnAllTimeLow: true,
       isHistoricalLow: true,
       historicalLowPrice: 4.99,
-      prevHistoricalLowPrice: 4.99,
     });
     const newAtl = makeAlert({
       id: 2,
@@ -873,7 +855,7 @@ describe('checkPriceAlerts', () => {
       notifyOnAllTimeLow: true,
       isHistoricalLow: true,
       historicalLowPrice: 3.99,
-      prevHistoricalLowPrice: 4.99,
+      priceRecurrence: rec('new', { previousLow: 4.99 }),
     });
     mockGetAlerts.mockReturnValue([stillAtl, newAtl]);
     const mockDiscord = makeMockDiscord();
@@ -900,7 +882,6 @@ describe('checkPriceAlerts', () => {
       notifyOnAllTimeLow: true,
       isHistoricalLow: true,
       historicalLowPrice: 4.99,
-      prevHistoricalLowPrice: 4.99,
     });
     mockGetAlerts.mockReturnValue([alert]);
     const mockDiscord = makeMockDiscord();
@@ -930,7 +911,6 @@ describe('checkPriceAlerts', () => {
       notifyOnAllTimeLow: true,
       isHistoricalLow: true,
       historicalLowPrice: 4.99,
-      prevHistoricalLowPrice: 4.99,
     });
     mockGetAlerts.mockReturnValue([alert]);
     const mockDiscord = makeMockDiscord();
@@ -950,7 +930,6 @@ describe('checkPriceAlerts', () => {
       notifyOnAllTimeLow: true,
       isHistoricalLow: true,
       historicalLowPrice: 4.99,
-      prevHistoricalLowPrice: 4.99,
     });
     mockGetAlerts.mockReturnValue([alert]);
     const mockDiscord = makeMockDiscord();
@@ -967,7 +946,7 @@ describe('checkPriceAlerts', () => {
 
   it('auto-alert: new ATL fires individually, still-at-ATL goes to the daily digest', async () => {
     mockGetAutoAlertCandidates.mockReturnValue([
-      {
+      makeCandidate({
         gameId: 100,
         title: 'Atomfall',
         headerImageUrl: null,
@@ -988,15 +967,15 @@ describe('checkPriceAlerts', () => {
         storeUrl: 'https://fanatical.com/atomfall',
         // Digest from yesterday burned the throttle, but this run is a real new ATL.
         lastAutoAlertAt: new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString(),
-        prevHistoricalLowPrice: 22.49,
+        priceRecurrence: rec('new', { previousLow: 22.49 }),
         snapshotCount: 200,
         // null = unknown snapshot age; alerts.ts:64 treats null and undefined alike.
         latestSnapshotAt: null as string | null,
         notifiedLowPrice: null,
         releaseDate: null,
         earliestSnapshotDate: null,
-      },
-      {
+      }),
+      makeCandidate({
         gameId: 101,
         title: 'Steady Sale',
         headerImageUrl: null,
@@ -1016,14 +995,13 @@ describe('checkPriceAlerts', () => {
         store: 'Steam',
         storeUrl: 'https://store.steampowered.com/app/101',
         lastAutoAlertAt: new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString(),
-        prevHistoricalLowPrice: 4.99, // Same as before — still at ATL
         snapshotCount: 200,
         // null = unknown snapshot age; alerts.ts:64 treats null and undefined alike.
         latestSnapshotAt: null as string | null,
         notifiedLowPrice: null,
         releaseDate: null,
         earliestSnapshotDate: null,
-      },
+      }),
     ]);
     const mockDiscord = makeMockDiscord();
     mockGetDiscordClient.mockReturnValue(mockDiscord);
@@ -1057,7 +1035,7 @@ describe('checkPriceAlerts', () => {
         isHistoricalLow: true,
         currentPrice: 5 + i,
         historicalLowPrice: 5 + i,
-        prevHistoricalLowPrice: 12 + i, // strictly higher than current = genuine new ATL
+        priceRecurrence: rec('new', { previousLow: 12 + i }),
       });
     }
 
@@ -1178,7 +1156,6 @@ describe('checkPriceAlerts', () => {
           notifyOnAllTimeLow: true,
           isHistoricalLow: true,
           historicalLowPrice: 4.99,
-          prevHistoricalLowPrice: 4.99, // still at ATL → daily digest path
         }),
       ]);
       const mockDiscord = makeMockDiscord();
@@ -1263,7 +1240,6 @@ describe('checkPriceAlerts', () => {
       notifyOnAllTimeLow: true,
       isHistoricalLow: true,
       historicalLowPrice: 4.99,
-      prevHistoricalLowPrice: 4.99,
     });
     mockGetAlerts.mockReturnValue([alert]);
     const mockDiscord = makeMockDiscord({
@@ -1293,7 +1269,6 @@ describe('checkPriceAlerts', () => {
       notifyOnAllTimeLow: true,
       isHistoricalLow: true,
       historicalLowPrice: 4.99,
-      prevHistoricalLowPrice: 4.99,
     });
     mockGetAlerts.mockReturnValue([alert]);
     const mockDiscord = makeMockDiscord({
@@ -1322,7 +1297,6 @@ describe('checkPriceAlerts', () => {
       notifyOnAllTimeLow: true,
       isHistoricalLow: true,
       historicalLowPrice: 4.99,
-      prevHistoricalLowPrice: 4.99,
     });
     mockGetAlerts.mockReturnValue([alert]);
     const mockDiscord = makeMockDiscord();
@@ -1350,7 +1324,7 @@ describe('checkPriceAlerts', () => {
         regularPrice: 12.99,
         discountPercent: 69,
         historicalLowPrice: 3.99,
-        prevHistoricalLowPrice: 4.54,
+        priceRecurrence: rec('new', { previousLow: 4.54 }),
         releaseDate: 'Apr 15, 2021',
         earliestSnapshotDate: '2026-02-06',
       }),
@@ -1379,7 +1353,6 @@ describe('checkPriceAlerts', () => {
       notifyOnAllTimeLow: true,
       isHistoricalLow: true,
       historicalLowPrice: 4.99,
-      prevHistoricalLowPrice: 4.99,
     });
   }
 
@@ -1586,9 +1559,9 @@ describe('checkPriceAlerts', () => {
   it('mixes individual and digest alerts correctly', async () => {
     const alerts = [
       // New ATL = individual
-      makeAlert({ id: 1, title: 'New ATL Game', currentPrice: 3.99, targetPrice: null, notifyOnThreshold: false, notifyOnAllTimeLow: true, isHistoricalLow: true, historicalLowPrice: 3.99, prevHistoricalLowPrice: 4.99 }),
+      makeAlert({ id: 1, title: 'New ATL Game', currentPrice: 3.99, targetPrice: null, notifyOnThreshold: false, notifyOnAllTimeLow: true, isHistoricalLow: true, historicalLowPrice: 3.99, priceRecurrence: rec('new', { previousLow: 4.99 }) }),
       // Still at ATL = digest
-      makeAlert({ id: 2, gameId: 2, title: 'Still ATL Game', currentPrice: 4.99, targetPrice: null, notifyOnThreshold: false, notifyOnAllTimeLow: true, isHistoricalLow: true, historicalLowPrice: 4.99, prevHistoricalLowPrice: 4.99 }),
+      makeAlert({ id: 2, gameId: 2, title: 'Still ATL Game', currentPrice: 4.99, targetPrice: null, notifyOnThreshold: false, notifyOnAllTimeLow: true, isHistoricalLow: true, historicalLowPrice: 4.99 }),
     ];
     mockGetAlerts.mockReturnValue(alerts);
     const mockDiscord = makeMockDiscord();
@@ -1801,7 +1774,7 @@ type AutoAlertCandidateLike = ReturnType<typeof makeCandidate>;
 
 function makeCandidate(overrides: Record<string, unknown> = {}) {
   const row = makeCandidateRow(overrides);
-  return { priceRecurrence: legacyRecurrence(row) as PriceRecurrence | null, ...row };
+  return { priceRecurrence: repeatOfLow(row) as PriceRecurrence | null, ...row };
 }
 
 function makeCandidateRow(overrides: Record<string, unknown> = {}) {
@@ -1825,7 +1798,6 @@ function makeCandidateRow(overrides: Record<string, unknown> = {}) {
     store: 'Steam',
     storeUrl: 'https://store.steam/app/500',
     lastAutoAlertAt: null as string | null,
-    prevHistoricalLowPrice: null as number | null,
     snapshotCount: 10,
     latestSnapshotAt: null as string | null,
     notifiedLowPrice: null as number | null,
@@ -1855,19 +1827,19 @@ describe('evaluateExplicitAlerts (extraction fidelity)', () => {
       makeAlert({ id: 2, gameId: 2, currentPrice: 9.99, targetPrice: 10, notifyOnThreshold: true, notifyOnAllTimeLow: false }),
       makeAlert({
         id: 3, gameId: 3, currentPrice: 3.99, targetPrice: null, notifyOnThreshold: false,
-        notifyOnAllTimeLow: true, isHistoricalLow: true, historicalLowPrice: 3.99, prevHistoricalLowPrice: 4.99,
+        notifyOnAllTimeLow: true, isHistoricalLow: true, historicalLowPrice: 3.99, priceRecurrence: rec('new', { previousLow: 4.99 }),
       }),
       makeAlert({
         id: 4, gameId: 4, currentPrice: 4.99, targetPrice: null, notifyOnThreshold: false,
-        notifyOnAllTimeLow: true, isHistoricalLow: true, historicalLowPrice: 4.99, prevHistoricalLowPrice: 4.99, discountPercent: 50,
+        notifyOnAllTimeLow: true, isHistoricalLow: true, historicalLowPrice: 4.99, discountPercent: 50,
       }),
       makeAlert({
         id: 5, gameId: 5, currentPrice: 19.99, regularPrice: 19.99, discountPercent: 0, targetPrice: null,
-        notifyOnThreshold: false, notifyOnAllTimeLow: true, isHistoricalLow: true, historicalLowPrice: 19.99, prevHistoricalLowPrice: 19.99,
+        notifyOnThreshold: false, notifyOnAllTimeLow: true, isHistoricalLow: true, historicalLowPrice: 19.99,
       }),
       makeAlert({
         id: 6, gameId: 6, currentPrice: 4.99, targetPrice: null, notifyOnThreshold: false,
-        notifyOnAllTimeLow: true, isHistoricalLow: true, historicalLowPrice: 4.99, prevHistoricalLowPrice: null, snapshotCount: 1,
+        notifyOnAllTimeLow: true, isHistoricalLow: true, historicalLowPrice: 4.99, snapshotCount: 1,
       }),
       makeAlert({
         id: 7, gameId: 7, currentPrice: 8.00, targetPrice: 8.00, notifyOnThreshold: true, notifyOnAllTimeLow: false,
@@ -1899,7 +1871,7 @@ describe('evaluateExplicitAlerts (extraction fidelity)', () => {
     const alerts = [
       makeAlert({
         gameId: 10, currentPrice: 3.99, targetPrice: null, notifyOnThreshold: false,
-        notifyOnAllTimeLow: true, isHistoricalLow: true, historicalLowPrice: 3.99, prevHistoricalLowPrice: 4.99,
+        notifyOnAllTimeLow: true, isHistoricalLow: true, historicalLowPrice: 3.99, priceRecurrence: rec('new', { previousLow: 4.99 }),
         lastNotifiedAt: '2026-06-03T11:00:00Z', // 1h ago — would throttle a non-new-ATL trigger
         latestSnapshotAt: '2026-06-03T11:30:00Z', // recorded AFTER the last notification — this snapshot is unnotified
       }),
@@ -1913,7 +1885,7 @@ describe('evaluateExplicitAlerts (extraction fidelity)', () => {
     const alerts = [
       makeAlert({
         gameId: 20, currentPrice: 4.99, targetPrice: null, notifyOnThreshold: false,
-        notifyOnAllTimeLow: true, isHistoricalLow: true, historicalLowPrice: 4.99, prevHistoricalLowPrice: 4.99, discountPercent: 50,
+        notifyOnAllTimeLow: true, isHistoricalLow: true, historicalLowPrice: 4.99, discountPercent: 50,
       }),
       makeAlert({ gameId: 21, currentPrice: 0, notifyOnThreshold: false, notifyOnAllTimeLow: false }),
     ];
@@ -1951,12 +1923,12 @@ describe('evaluateAutoAlertCandidates (extraction fidelity)', () => {
   it('matches the frozen pre-extraction reference across a representative batch (free, new-ATL, still-at-ATL digest, non-deal skip, insufficient-history, throttled)', () => {
     const candidates = [
       makeCandidate({ gameId: 1, currentPrice: 0 }),
-      makeCandidate({ gameId: 2, currentPrice: 3.99, historicalLowPrice: 3.99, prevHistoricalLowPrice: 4.99 }),
-      makeCandidate({ gameId: 3, currentPrice: 4.99, historicalLowPrice: 4.99, prevHistoricalLowPrice: 4.99, discountPercent: 50 }),
-      makeCandidate({ gameId: 4, currentPrice: 19.99, regularPrice: 19.99, discountPercent: 0, historicalLowPrice: 19.99, prevHistoricalLowPrice: 19.99 }),
+      makeCandidate({ gameId: 2, currentPrice: 3.99, historicalLowPrice: 3.99, priceRecurrence: rec('new', { previousLow: 4.99 }) }),
+      makeCandidate({ gameId: 3, currentPrice: 4.99, historicalLowPrice: 4.99, discountPercent: 50 }),
+      makeCandidate({ gameId: 4, currentPrice: 19.99, regularPrice: 19.99, discountPercent: 0, historicalLowPrice: 19.99 }),
       makeCandidate({ gameId: 5, snapshotCount: 1 }),
       makeCandidate({
-        gameId: 6, currentPrice: 8.0, historicalLowPrice: 8.0, prevHistoricalLowPrice: 8.0, discountPercent: 0,
+        gameId: 6, currentPrice: 8.0, historicalLowPrice: 8.0, discountPercent: 0,
         lastAutoAlertAt: null,
       }),
       makeCandidate({
@@ -1997,7 +1969,7 @@ describe('evaluateAutoAlertCandidates (extraction fidelity)', () => {
   it('a genuine new-ATL auto-candidate bypasses the throttle despite a recent lastAutoAlertAt', () => {
     const candidates = [
       makeCandidate({
-        gameId: 41, currentPrice: 3.99, historicalLowPrice: 3.99, prevHistoricalLowPrice: 4.99,
+        gameId: 41, currentPrice: 3.99, historicalLowPrice: 3.99, priceRecurrence: rec('new', { previousLow: 4.99 }),
         lastAutoAlertAt: '2026-06-03T11:00:00Z', // 1h ago
         latestSnapshotAt: '2026-06-03T11:30:00Z', // recorded AFTER the last auto-alert — this snapshot is unnotified
       }),
@@ -2009,7 +1981,7 @@ describe('evaluateAutoAlertCandidates (extraction fidelity)', () => {
 
   it('suppresses still-at-ATL digest entries when digestSend is false', () => {
     const candidates = [
-      makeCandidate({ gameId: 50, currentPrice: 4.99, historicalLowPrice: 4.99, prevHistoricalLowPrice: 4.99, discountPercent: 50 }),
+      makeCandidate({ gameId: 50, currentPrice: 4.99, historicalLowPrice: 4.99, discountPercent: 50 }),
     ];
     const real = evaluateAutoAlertCandidates(candidates, minSnapshots, now, alertThrottleHours, false, effectiveUserId);
     expect(real.notifications).toEqual([]);
@@ -2046,7 +2018,7 @@ describe('short-history check (S6)', () => {
       title: 'The Darkside Detective: A Fumble in the Dark',
       currentPrice: 3.99,
       historicalLowPrice: 3.99,
-      prevHistoricalLowPrice: 4.54, // provider low dropped → would be a "new ATL"
+      priceRecurrence: rec('new', { previousLow: 4.54 }),
       discountPercent: 69,
       regularPrice: 12.99,
       snapshotCount: 10, // well past the min-snapshot gate; span, not count, is the problem
@@ -2086,7 +2058,7 @@ describe('short-history check (S6)', () => {
 
     it('also keeps a short-history game out of the still-at-ATL digest', () => {
       const real = evaluateAutoAlertCandidates(
-        [makeCandidate({ ...atLow, prevHistoricalLowPrice: 3.99, ...REPRO })],
+        [makeCandidate({ ...atLow, priceRecurrence: rec('repeat'), ...REPRO })],
         minSnapshots, now, alertThrottleHours, true, effectiveUserId,
       );
       expect(real.notifications.map((n) => n.type)).toEqual(['short-history']);
@@ -2122,7 +2094,7 @@ describe('short-history check (S6)', () => {
   describe('evaluateExplicitAlerts', () => {
     const atLow = {
       id: 9, gameId: 795420, title: 'The Darkside Detective: A Fumble in the Dark',
-      currentPrice: 3.99, historicalLowPrice: 3.99, prevHistoricalLowPrice: 4.54, isHistoricalLow: true,
+      currentPrice: 3.99, historicalLowPrice: 3.99, priceRecurrence: rec('new', { previousLow: 4.54 }), isHistoricalLow: true,
       discountPercent: 69, regularPrice: 12.99, targetPrice: null, notifyOnThreshold: false, notifyOnAllTimeLow: true,
       snapshotCount: 10,
     };
@@ -2155,30 +2127,29 @@ describe('short-history check (S6)', () => {
 });
 
 // ============================================================================
-// New low or repeat: the shared price-recurrence classification, not the
-// provider's historical-low drop, decides the immediate alert and the digest
-// group. Every row below models a provider-low drop (4.99 -> 3.99), which the
-// old comparison called a new all-time low.
+// New low or repeat: the shared price-recurrence classification alone decides
+// the immediate alert and the digest group. Every row below is at its low, so
+// only the classification each test gives tells them apart.
 // ============================================================================
 describe('price recurrence decides new low vs repeat', () => {
   const now = new Date('2026-06-03T12:00:00Z');
   const minSnapshots = 3;
   const alertThrottleHours = 24;
   const effectiveUserId = 'user-1';
-  const providerDrop = {
+  const atItsLow = {
     currentPrice: 3.99, regularPrice: 19.99, discountPercent: 80,
-    historicalLowPrice: 3.99, prevHistoricalLowPrice: 4.99,
+    historicalLowPrice: 3.99,
   };
   const watching = { targetPrice: null, notifyOnThreshold: false, notifyOnAllTimeLow: true, isHistoricalLow: true };
 
   it('fires the immediate new-low alert for kind new (explicit and auto)', () => {
     const explicit = evaluateExplicitAlerts(
-      [makeAlert({ gameId: 70, ...providerDrop, ...watching, priceRecurrence: rec('new', { previousLow: 4.99 }) })],
+      [makeAlert({ gameId: 70, ...atItsLow, ...watching, priceRecurrence: rec('new', { previousLow: 4.99 }) })],
       minSnapshots, now, alertThrottleHours, true,
     );
     expect(toDecisions(explicit.notifications)).toEqual([{ type: 'individual', gameId: 70, individualKind: 'new-atl' }]);
     const auto = evaluateAutoAlertCandidates(
-      [makeCandidate({ gameId: 71, ...providerDrop, priceRecurrence: rec('new', { previousLow: 4.99 }) })],
+      [makeCandidate({ gameId: 71, ...atItsLow, priceRecurrence: rec('new', { previousLow: 4.99 }) })],
       minSnapshots, now, alertThrottleHours, true, effectiveUserId,
     );
     expect(toDecisions(auto.notifications)).toEqual([{ type: 'individual', gameId: 71, individualKind: 'new-atl' }]);
@@ -2191,13 +2162,13 @@ describe('price recurrence decides new low vs repeat', () => {
     ['no classification', null, 'too-short'],
   ] as const)('a %s price never fires the immediate alert; it joins the daily digest', (_label, recurrence, group) => {
     const explicit = evaluateExplicitAlerts(
-      [makeAlert({ gameId: 72, ...providerDrop, ...watching, priceRecurrence: recurrence })],
+      [makeAlert({ gameId: 72, ...atItsLow, ...watching, priceRecurrence: recurrence })],
       minSnapshots, now, alertThrottleHours, true,
     );
     expect(explicit.notifications.map((n) => n.type)).toEqual(['digest']);
     expect(explicit.notifications[0].digestGame?.group).toBe(group);
     const auto = evaluateAutoAlertCandidates(
-      [makeCandidate({ gameId: 73, ...providerDrop, priceRecurrence: recurrence })],
+      [makeCandidate({ gameId: 73, ...atItsLow, priceRecurrence: recurrence })],
       minSnapshots, now, alertThrottleHours, true, effectiveUserId,
     );
     expect(auto.notifications.map((n) => n.type)).toEqual(['digest']);
@@ -2206,7 +2177,7 @@ describe('price recurrence decides new low vs repeat', () => {
 
   it('on a non-digest run a repeat produces nothing at all', () => {
     const real = evaluateExplicitAlerts(
-      [makeAlert({ gameId: 74, ...providerDrop, ...watching, priceRecurrence: rec('repeat', { priorEpisodes: 1 }) })],
+      [makeAlert({ gameId: 74, ...atItsLow, ...watching, priceRecurrence: rec('repeat', { priorEpisodes: 1 }) })],
       minSnapshots, now, alertThrottleHours, false,
     );
     expect(real.notifications).toEqual([]);
@@ -2233,7 +2204,7 @@ describe('price recurrence decides new low vs repeat', () => {
     });
 
     it('classifies with getPriceRecurrence for the run\'s date', async () => {
-      mockGetAlerts.mockReturnValue([makeAlert({ gameId: 80, ...providerDrop, ...watching })]);
+      mockGetAlerts.mockReturnValue([makeAlert({ gameId: 80, ...atItsLow, ...watching })]);
       mockGetPriceRecurrence.mockReturnValue(new Map([[80, rec('new', { previousLow: 4.99 })]]));
       mockGetDiscordClient.mockReturnValue(makeMockDiscord());
 
@@ -2243,7 +2214,7 @@ describe('price recurrence decides new low vs repeat', () => {
     });
 
     it('the new-low alert carries "New low" and the previous low on both channels', async () => {
-      mockGetAlerts.mockReturnValue([makeAlert({ gameId: 81, title: 'Fresh Low', ...providerDrop, ...watching })]);
+      mockGetAlerts.mockReturnValue([makeAlert({ gameId: 81, title: 'Fresh Low', ...atItsLow, ...watching })]);
       mockGetPriceRecurrence.mockReturnValue(new Map([[81, rec('new', { previousLow: 4.99 })]]));
       const mockDiscord = makeMockDiscord();
       mockGetDiscordClient.mockReturnValue(mockDiscord);
@@ -2259,8 +2230,8 @@ describe('price recurrence decides new low vs repeat', () => {
       expect(mockDiscord.sendAtlDigest).not.toHaveBeenCalled();
     });
 
-    it('a repeat never fires the immediate alert even though the provider low dropped', async () => {
-      mockGetAlerts.mockReturnValue([makeAlert({ gameId: 82, title: 'Again', ...providerDrop, ...watching })]);
+    it('a repeat never fires the immediate alert', async () => {
+      mockGetAlerts.mockReturnValue([makeAlert({ gameId: 82, title: 'Again', ...atItsLow, ...watching })]);
       mockGetPriceRecurrence.mockReturnValue(
         new Map([[82, rec('repeat', { priorEpisodes: 2, lastSeen: '2025-11-20', previousLow: 3.99 })]]),
       );
@@ -2281,10 +2252,10 @@ describe('price recurrence decides new low vs repeat', () => {
     it('the daily digest is headed with the count and runs new lows, repeats, then too-short history', async () => {
       mockGetAlerts.mockReturnValue([
         // Listed in reverse of the digest order on purpose.
-        makeAlert({ id: 1, gameId: 91, title: 'Short', ...providerDrop, ...watching }),
-        makeAlert({ id: 2, gameId: 92, title: 'Repeat', ...providerDrop, ...watching }),
+        makeAlert({ id: 1, gameId: 91, title: 'Short', ...atItsLow, ...watching }),
+        makeAlert({ id: 2, gameId: 92, title: 'Repeat', ...atItsLow, ...watching }),
         // A new low already announced at this price stays out of the immediate path.
-        makeAlert({ id: 3, gameId: 93, title: 'Still New', ...providerDrop, ...watching, notifiedLowPrice: 3.99 }),
+        makeAlert({ id: 3, gameId: 93, title: 'Still New', ...atItsLow, ...watching, notifiedLowPrice: 3.99 }),
       ]);
       mockGetPriceRecurrence.mockReturnValue(new Map([
         [91, rec('unknown', { trackingSince: '2026-02-06' })],
@@ -2314,10 +2285,10 @@ describe('price recurrence decides new low vs repeat', () => {
     it('a game whose history is short of launch joins the same digest, last', async () => {
       mockGetAutoAlertCandidates.mockReturnValue([
         makeCandidate({
-          gameId: 95, title: 'Short Span', ...providerDrop,
+          gameId: 95, title: 'Short Span', ...atItsLow,
           releaseDate: 'Apr 15, 2021', earliestSnapshotDate: '2026-02-06',
         }),
-        makeCandidate({ gameId: 96, title: 'Repeat', ...providerDrop }),
+        makeCandidate({ gameId: 96, title: 'Repeat', ...atItsLow }),
       ]);
       mockGetPriceRecurrence.mockReturnValue(new Map([
         [95, rec('unknown', { trackingSince: '2026-02-06' })],

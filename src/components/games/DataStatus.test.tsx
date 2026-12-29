@@ -60,7 +60,7 @@ describe('the price line in Data Status', () => {
     expect(screen.getByText(`Checked daily, but no price found yet: ${text}.`)).toBeTruthy();
   });
 
-  it.each(['failedBatch', 'notSaved'] as const)('keeps the plain lines for %s, which passes by itself', (missReason) => {
+  it.each(['failedLookup', 'failedBatch', 'notSaved'] as const)('keeps the plain lines for %s, which passes by itself', (missReason) => {
     show({ missReason, priceLastUpdated: '2026-04-20' });
     expect(screen.getByText('Checked daily, but no new price for 61 days.')).toBeTruthy();
     cleanup();

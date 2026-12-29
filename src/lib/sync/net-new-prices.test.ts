@@ -87,6 +87,7 @@ describe('fetchNetNewPrices', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockInsertSnapshot.mockReturnValue('stored');
     mockGetConfig.mockReturnValue({ itadApiKey: 'key' } as ReturnType<typeof getEffectiveConfig>);
     mockGetITADClient.mockReturnValue({ lookupBySteamAppIds, getOverview } as unknown as ReturnType<typeof getITADClient>);
     mockGetScoringConfig.mockReturnValue({ weights: {}, thresholds: {} } as ReturnType<typeof getScoringConfig>);
@@ -117,11 +118,15 @@ describe('fetchNetNewPrices', () => {
 
     const result = await fetchNetNewPrices([1]);
 
-    expect(lookupBySteamAppIds).toHaveBeenCalledWith([440]);
+    expect(lookupBySteamAppIds).toHaveBeenCalledWith(
+      [440], undefined, undefined, undefined, expect.any(Function),
+    );
     expect(mockBulkUpdateItadIds).toHaveBeenCalledWith([{ steamAppId: 440, itadGameId: 'itad-abc' }]);
     expect(getOverview).toHaveBeenCalledWith(['itad-abc']);
     expect(mockInsertSnapshot).toHaveBeenCalledWith(
-      expect.objectContaining({ gameId: 1, priceCurrent: 9.99, priceRegular: 19.99, historicalLowPrice: 4.99 }),
+      expect.objectContaining({
+        gameId: 1, priceCurrent: 9.99, priceRegular: 19.99, historicalLowPrice: 4.99, fetchedItadId: 'itad-abc',
+      }),
     );
     expect(result).toEqual({ snapshotted: 1 });
   });
@@ -179,5 +184,21 @@ describe('fetchNetNewPrices', () => {
     expect(getOverview).not.toHaveBeenCalled();
     expect(mockInsertSnapshot).not.toHaveBeenCalled();
     expect(result).toEqual({ snapshotted: 0 });
+  });
+
+  it('logs how many lookups failed, and prices the games it found', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    mockGetGames.mockReturnValue([makeGame(1, 440), makeGame(2, 441)]);
+    lookupBySteamAppIds.mockImplementation(async (_ids, _progress, _signal, _titles, onFailedLookup) => {
+      onFailedLookup?.(440);
+      return new Map([[441, 'itad-abc']]);
+    });
+    getOverview.mockResolvedValue([makeOverview('itad-abc', 9.99, 19.99)]);
+
+    const result = await fetchNetNewPrices([1, 2]);
+
+    expect(result).toEqual({ snapshotted: 1 });
+    expect(log.mock.calls).toEqual([['[NetNewPrices] 1 of 2 ITAD lookups failed']]);
+    log.mockRestore();
   });
 });

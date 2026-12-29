@@ -48,6 +48,8 @@ interface AutomaticFetchResult {
   state: PriceHistoryState;
   /** True only when the fetch stored new prices, so there is something to reload. */
   added: boolean;
+  /** The game has no link yet, because looking it up failed. Not set when no reply could be read. */
+  lookupFailed?: boolean;
 }
 
 const FAILED: AutomaticFetchResult = { state: 'failed', added: false };
@@ -62,6 +64,7 @@ const FINISHED_STATUSES: readonly unknown[] = [
 
 /** Anything this does not recognise counts as a failed fetch. */
 function readEnsureReply(reply: EnsureHistoryReply | undefined): AutomaticFetchResult {
+  if (reply?.status === 'lookup-failed') return { ...FAILED, lookupFailed: true };
   if (reply?.status === 'in-progress') return { state: 'fetching', added: false };
   if (
     !reply ||
@@ -75,9 +78,10 @@ function readEnsureReply(reply: EnsureHistoryReply | undefined): AutomaticFetchR
 
   const added =
     reply.status === 'backfilled' && typeof reply.inserted === 'number' && reply.inserted > 0;
-  if (!reply.itadLinked) return { state: 'not-linked', added };
-  if (reply.missCount > 0) return { state: 'failed', added };
-  return { state: 'no-history', added };
+  const lookupFailed = false;
+  if (!reply.itadLinked) return { state: 'not-linked', added, lookupFailed };
+  if (reply.missCount > 0) return { state: 'failed', added, lookupFailed };
+  return { state: 'no-history', added, lookupFailed };
 }
 
 async function sendAutomaticFetch(gameId: number): Promise<AutomaticFetchResult> {
@@ -99,7 +103,8 @@ interface PriceHistoryProviderProps {
 /**
  * The one owner of the automatic price-history fetch on a game page. It asks the
  * server once per page open (the route decides whether a pull is due) and shares
- * the outcome with whichever child shows the price history.
+ * the outcome with whichever child shows the price history. While the game could
+ * not be looked up, a button press asks the same way again.
  *
  * Render it outside the branches for looked-up, priced and unpriced games: the
  * page refresh it asks for can swap those branches, and a provider inside one of
@@ -114,6 +119,7 @@ export function PriceHistoryProvider({ gameId, children }: PriceHistoryProviderP
   const [isRefreshing, startRefresh] = useTransition();
   const sentRef = useRef(false);
   const mountedRef = useRef(false);
+  const lookupFailedRef = useRef(false);
 
   const { mutate } = useApiMutation<{ since: 'all' }, { data?: { inserted?: unknown } }>(
     `/api/games/${gameId}/prices/history`,
@@ -122,28 +128,34 @@ export function PriceHistoryProvider({ gameId, children }: PriceHistoryProviderP
   const reloadChart = useCallback(() => setReloadKey((key) => key + 1), []);
   const refreshPage = useCallback(() => startRefresh(() => router.refresh()), [router]);
 
+  const fetchAutomatically = useCallback(async () => {
+    const { state, added, lookupFailed } = await sendAutomaticFetch(gameId);
+    // The reader may have left; a refresh now would reload some other page.
+    if (!mountedRef.current) return;
+    if (lookupFailed !== undefined) lookupFailedRef.current = lookupFailed;
+    setFetchState(state);
+    if (added) {
+      reloadChart();
+      refreshPage();
+    }
+  }, [gameId, reloadChart, refreshPage]);
+
   useEffect(() => {
     mountedRef.current = true;
     if (!sentRef.current) {
       sentRef.current = true;
-      void sendAutomaticFetch(gameId).then(({ state, added }) => {
-        // The reader may have left; a refresh now would reload some other page.
-        if (!mountedRef.current) return;
-        setFetchState(state);
-        if (added) {
-          reloadChart();
-          refreshPage();
-        }
-      });
+      void fetchAutomatically();
     }
     return () => {
       mountedRef.current = false;
     };
-  }, [gameId, reloadChart, refreshPage]);
+  }, [fetchAutomatically]);
 
   const retry = useCallback(
     async (host: PriceHistoryHost) => {
       setFetchState('fetching');
+      // The manual route refuses a game without a link; only the automatic fetch looks one up.
+      if (lookupFailedRef.current) return fetchAutomatically();
       const reply = await mutate({ since: 'all' });
       if (!mountedRef.current) return;
       const inserted = reply?.data?.inserted;
@@ -151,7 +163,7 @@ export function PriceHistoryProvider({ gameId, children }: PriceHistoryProviderP
       if (host === 'chart') reloadChart();
       else if (typeof inserted === 'number' && inserted > 0) refreshPage();
     },
-    [mutate, reloadChart, refreshPage],
+    [mutate, fetchAutomatically, reloadChart, refreshPage],
   );
 
   const state = isRefreshing ? 'fetching' : fetchState;

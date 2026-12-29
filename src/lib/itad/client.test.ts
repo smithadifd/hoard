@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { ITADClient } from './client';
+import { ITADApiError, ITADClient, ITADLookupError, isITADOutage } from './client';
 
 vi.mock('../config', () => ({
   getEffectiveConfig: () => ({
@@ -102,6 +102,66 @@ describe('ITADClient', () => {
       expect(result).toHaveLength(1);
       expect(result[0].id).toBe('itad-1');
     });
+  });
+
+  describe('a lookup', () => {
+    const reply = (body: string, status = 200, statusText = '') => async () => new Response(body, { status, statusText });
+    const FAILURES: Array<[string, () => Promise<Response>]> = [
+      ['a 500', reply('', 500, 'Server Error')],
+      ['a 404', reply('', 404, 'Not Found')],
+      ['a 429', reply('', 429, 'Too Many Requests')],
+      ['a network error', async () => { throw new TypeError('fetch failed'); }],
+      ['a body that is not JSON', reply('<html>')],
+      ['a reply that does not say whether the game was found', reply('{"message":"try later"}')],
+      ['an empty reply', reply('null')],
+    ];
+
+    it.each(FAILURES)('fails on %s, and does not call it "not found"', async (_case, answer) => {
+      vi.spyOn(global, 'fetch').mockImplementation(answer);
+
+      const error = await client.lookupBySteamAppId(4242).then(() => null, (thrown: unknown) => thrown);
+
+      expect(error).toBeInstanceOf(ITADLookupError);
+      expect((error as ITADLookupError).cause).toBeInstanceOf(Error);
+      expect(String(error)).not.toMatch(/ITAD API Key|not linked to ITAD|not found/i);
+    });
+
+    it.each([
+      ['found is false', '{"found":false}'],
+      ['there is no game id', '{"found":true,"game":null}'],
+    ])('gives no match when %s', async (_case, body) => {
+      vi.spyOn(global, 'fetch').mockImplementation(reply(body));
+
+      await expect(client.lookupBySteamAppId(4242)).resolves.toBeNull();
+    });
+
+    it('of several games reports only those that failed, and goes on after them', async () => {
+      const answers: Record<string, () => Promise<Response>> = {
+        10: reply('', 503),
+        20: reply('{"found":false}'),
+        30: reply('{"found":true,"game":{"id":"itad-30"}}'),
+      };
+      vi.spyOn(global, 'fetch').mockImplementation((url) =>
+        answers[new URL(String(url)).searchParams.get('appid')!]());
+      const onFailedLookup = vi.fn();
+
+      const found = await client.lookupBySteamAppIds([10, 20, 30], undefined, undefined, undefined, onFailedLookup);
+
+      expect(found).toEqual(new Map([[30, 'itad-30']]));
+      expect(onFailedLookup.mock.calls).toEqual([[10]]);
+    });
+  });
+
+  it.each<[string, unknown, boolean]>([
+    ['a failed lookup', new ITADLookupError(4242, new Error('no answer')), true],
+    ['a 503', new ITADApiError(503, ''), true],
+    ['a 401', new ITADApiError(401, ''), true],
+    ['a 403', new ITADApiError(403, ''), true],
+    ['a 404', new ITADApiError(404, ''), false],
+    ['a 429', new ITADApiError(429, ''), false],
+    ['any other error', new Error('no answer'), false],
+  ])('%s is an outage: %#', (_case, error, expected) => {
+    expect(isITADOutage(error)).toBe(expected);
   });
 
   it('stops a batch lookup between two games when it is cancelled, and keeps what it found', async () => {

@@ -185,6 +185,10 @@ export const priceSnapshots = sqliteTable('price_snapshots', {
   // predate this column; the latest-price rule sorts those after any stamp.
   // No default: a backfill insert must not inherit a clock time.
   observedAt: text('observed_at'),
+  // The IsThereAnyDeal id this price was fetched with. NULL on rows that predate
+  // this column; replacing a game's link fills those in with the outgoing one.
+  // Reads leave out rows whose id is no longer the game's (currentLinkSql in queries.ts).
+  fetchedItadId: text('fetched_itad_id'),
 }, (table) => ({
   gameSnapshotIdx: index('ps_game_snapshot_idx').on(table.gameId, table.snapshotDate),
   gameStoreSnapshotIdx: uniqueIndex('ps_game_store_snapshot_idx')

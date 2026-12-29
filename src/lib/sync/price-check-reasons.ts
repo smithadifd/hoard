@@ -9,7 +9,7 @@
 import { getSetting, setSetting } from '../db/queries';
 
 /** The order is the order of the price check's report. */
-export const MISS_REASONS = ['noId', 'sharedId', 'noAnswer', 'noPrice', 'failedBatch', 'notSaved'] as const;
+export const MISS_REASONS = ['noId', 'failedLookup', 'sharedId', 'noAnswer', 'noPrice', 'failedBatch', 'notSaved'] as const;
 
 export type MissReason = (typeof MISS_REASONS)[number];
 

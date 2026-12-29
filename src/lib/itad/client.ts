@@ -54,6 +54,24 @@ export function isITADServerError(error: unknown): error is ITADApiError {
   return error instanceof ITADApiError && error.status >= 500;
 }
 
+/**
+ * A lookup without a readable answer, which says nothing about whether ITAD knows the game.
+ * The message carries the status but not its text: the manual history route takes the words
+ * "not found" for a mistake of the user.
+ */
+export class ITADLookupError extends Error {
+  constructor(appId: number, cause: unknown) {
+    const status = cause instanceof ITADApiError ? ` with status ${cause.status}` : '';
+    super(`ITAD lookup of Steam app ${appId} failed${status}`, { cause });
+    this.name = 'ITADLookupError';
+  }
+}
+
+/** ITAD could not be asked: a failed lookup, a 5xx or a refused key. Never counts against a game. */
+export function isITADOutage(error: unknown): boolean {
+  return error instanceof ITADLookupError || isITADServerError(error) || isITADAuthError(error);
+}
+
 export class ITADClient {
   private async fetchWithTimeout(url: string, init?: RequestInit, timeoutMs = 30_000): Promise<Response> {
     apiCallCount++;
@@ -115,16 +133,19 @@ export class ITADClient {
 
   /**
    * Look up an ITAD game ID by Steam App ID.
+   * Null means that ITAD answered and does not know the game. A refused key throws
+   * as it is; anything else without a readable answer throws `ITADLookupError`.
    */
   async lookupBySteamAppId(appId: number): Promise<ITADGameLookup | null> {
     try {
-      const data = await this.request<ITADGameLookup>('/games/lookup/v1', {
+      const data = await this.request<ITADGameLookup | null>('/games/lookup/v1', {
         appid: appId.toString(),
       });
-      return data?.found ? data : null;
+      if (typeof data?.found !== 'boolean') throw new Error('The reply does not say whether the game was found');
+      return data.found && data.game?.id ? data : null;
     } catch (error) {
       if (isITADAuthError(error)) throw error;
-      return null;
+      throw new ITADLookupError(appId, error);
     }
   }
 
@@ -134,12 +155,15 @@ export class ITADClient {
    * Returns a Map of steamAppId → ITAD game ID (string).
    * An aborted `signal` stops before the next request; the ids found so far are returned.
    * A `titles` map, when given, is filled with ITAD's title for each game found.
+   * A failed lookup is skipped; `onFailedLookup` receives its app id, so a caller can
+   * tell it from a game ITAD does not know.
    */
   async lookupBySteamAppIds(
     appIds: number[],
     onProgress?: (done: number, total: number) => void,
     signal?: AbortSignal,
-    titles?: Map<number, string>
+    titles?: Map<number, string>,
+    onFailedLookup?: (appId: number) => void
   ): Promise<Map<number, string>> {
     const results = new Map<number, string>();
     if (appIds.length === 0) return results;
@@ -149,11 +173,8 @@ export class ITADClient {
       const appId = appIds[i];
 
       try {
-        const data = await this.request<ITADGameLookup>('/games/lookup/v1', {
-          appid: appId.toString(),
-        });
-
-        if (data?.found && data.game?.id) {
+        const data = await this.lookupBySteamAppId(appId);
+        if (data?.game) {
           results.set(appId, data.game.id);
           if (data.game.title) titles?.set(appId, data.game.title);
         }
@@ -161,6 +182,7 @@ export class ITADClient {
         // A bad or revoked key fails every lookup; surface it instead of
         // reporting a run of "not found". Other errors skip just this game.
         if (isITADAuthError(error)) throw error;
+        onFailedLookup?.(appId);
       }
 
       onProgress?.(i + 1, appIds.length);

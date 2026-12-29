@@ -91,7 +91,7 @@ import {
   recomputeAllLatestDealScores,
   getPriceRecurrence,
   getPriceRecurrenceInputs,
-  noEarlierRowAtOrUnderSql,
+  newLowSql,
   getRecentAtlEvents,
   markPriceHistoryBackfilled,
   incrementPriceHistoryMissCount,
@@ -2035,9 +2035,10 @@ describe('sync log', () => {
 
 describe('price snapshots', () => {
   it('inserts and retrieves latest snapshot', () => {
-    const gameId = seedGame(testDb, { steamAppId: 440, title: 'TF2' });
+    const gameId = seedGame(testDb, { steamAppId: 440, title: 'TF2', itadGameId: 'link' });
     insertPriceSnapshot({
       gameId,
+      fetchedItadId: 'link',
       store: 'steam',
       priceCurrent: 9.99,
       priceRegular: 19.99,
@@ -2076,9 +2077,10 @@ describe('price snapshots', () => {
   });
 
   it('keeps the second same-day live write for one game and store', () => {
-    const gameId = seedGame(testDb, { steamAppId: 440, title: 'TF2' });
+    const gameId = seedGame(testDb, { steamAppId: 440, title: 'TF2', itadGameId: 'link' });
     insertPriceSnapshot({
       gameId,
+      fetchedItadId: 'link',
       store: 'steam',
       priceCurrent: 9.99,
       priceRegular: 19.99,
@@ -2099,6 +2101,7 @@ describe('price snapshots', () => {
 
     insertPriceSnapshot({
       gameId,
+      fetchedItadId: 'link',
       store: 'steam',
       priceCurrent: 4.99,
       priceRegular: 29.99,
@@ -2128,7 +2131,7 @@ describe('price snapshots', () => {
   });
 
   it('overwrites a same-day backfill row with the live write', () => {
-    const gameId = seedGame(testDb, { steamAppId: 570, title: 'Dota 2' });
+    const gameId = seedGame(testDb, { steamAppId: 570, title: 'Dota 2', itadGameId: 'link' });
     const today = new Date().toISOString().split('T')[0];
     const backfill = bulkInsertPriceSnapshots([
       {
@@ -2140,11 +2143,12 @@ describe('price snapshots', () => {
         currency: 'GBP',
         snapshotDate: today,
       },
-    ]);
+    ], 'link');
     expect(backfill).toEqual({ inserted: 1, skipped: 0 });
 
     insertPriceSnapshot({
       gameId,
+      fetchedItadId: 'link',
       store: 'steam',
       priceCurrent: 5,
       priceRegular: 25,
@@ -2170,10 +2174,11 @@ describe('price snapshots', () => {
   });
 
   it('does not let a same-day backfill overwrite a live row', () => {
-    const gameId = seedGame(testDb, { steamAppId: 730, title: 'CS2' });
+    const gameId = seedGame(testDb, { steamAppId: 730, title: 'CS2', itadGameId: 'link' });
     const today = new Date().toISOString().split('T')[0];
     insertPriceSnapshot({
       gameId,
+      fetchedItadId: 'link',
       store: 'steam',
       priceCurrent: 14.99,
       priceRegular: 19.99,
@@ -2197,7 +2202,7 @@ describe('price snapshots', () => {
         currency: 'JPY',
         snapshotDate: today,
       },
-    ]);
+    ], 'link');
     expect(backfill).toEqual({ inserted: 0, skipped: 1 });
 
     const after = testDb.select().from(schema.priceSnapshots).all();
@@ -2205,9 +2210,10 @@ describe('price snapshots', () => {
   });
 
   it('keeps same-day rows for different stores separate', () => {
-    const gameId = seedGame(testDb, { steamAppId: 620, title: 'Portal 2' });
+    const gameId = seedGame(testDb, { steamAppId: 620, title: 'Portal 2', itadGameId: 'link' });
     insertPriceSnapshot({
       gameId,
+      fetchedItadId: 'link',
       store: 'steam',
       priceCurrent: 4.99,
       priceRegular: 9.99,
@@ -2220,6 +2226,7 @@ describe('price snapshots', () => {
     });
     insertPriceSnapshot({
       gameId,
+      fetchedItadId: 'link',
       store: 'gog',
       priceCurrent: 7.49,
       priceRegular: 9.99,
@@ -3264,30 +3271,6 @@ describe('getAutoAlertCandidates', () => {
     expect(candidates.map((c) => c.title)).toEqual(['Null Flag']);
   });
 
-  it('(e) prevHistoricalLowPrice resolves to the immediately-prior snapshot', () => {
-    const gameId = seedGame(testDb, { steamAppId: 1, title: 'Two Snapshots', isReleased: true });
-    seedUserGame(testDb, gameId, { userId: 'default', isWishlisted: true });
-    // Earlier snapshot: ATL was 19.99
-    seedPriceSnapshot(testDb, gameId, {
-      snapshotDate: '2026-05-01',
-      historicalLowPrice: 19.99,
-      dealScore: 60,
-      isHistoricalLow: true,
-    });
-    // Latest snapshot: ATL dropped to 9.99 — this is the candidate row
-    seedPriceSnapshot(testDb, gameId, {
-      snapshotDate: '2026-05-02',
-      historicalLowPrice: 9.99,
-      dealScore: 90,
-      isHistoricalLow: true,
-    });
-
-    const candidates = getAutoAlertCandidates('default', 50, new Date('2026-05-03T00:00:00Z'));
-    expect(candidates).toHaveLength(1);
-    expect(candidates[0].historicalLowPrice).toBe(9.99);
-    expect(candidates[0].prevHistoricalLowPrice).toBe(19.99);
-  });
-
   it('selects the shared latest-price row, not the higher deal_score', () => {
     const gameId = seedGame(testDb, { steamAppId: 1, title: 'Same-Day Tie', isReleased: true });
     seedUserGame(testDb, gameId, { userId: 'default', isWishlisted: true });
@@ -3808,8 +3791,7 @@ describe('one latest price', () => {
 
     const autos = getAutoAlertCandidates('default', 50, new Date('2026-12-21T15:00:00Z'));
     expect(autos).toHaveLength(1);
-    // Earlier-date history takes precedence over any same-day observation.
-    expect(autos[0]).toMatchObject({ gameId: tieId, store: 'gog', currentPrice: 12, dealScore: 70, prevHistoricalLowPrice: 20 });
+    expect(autos[0]).toMatchObject({ gameId: tieId, store: 'gog', currentPrice: 12, dealScore: 70 });
 
     const alertId = upsertPriceAlert(tieId, { notifyOnThreshold: false, notifyOnAllTimeLow: true }, 'default');
     testDb.update(schema.priceAlerts).set({ lastNotifiedAt: '2026-12-20T02:00:00.000Z' }).where(eq(schema.priceAlerts.id, alertId)).run();
@@ -3819,7 +3801,6 @@ describe('one latest price', () => {
       gameId: tieId,
       store: 'gog',
       currentPrice: 12,
-      prevHistoricalLowPrice: 20,
       latestSnapshotAt: '2026-12-20 18:00:00',
       notifiedLowPrice: 4.99,
     });
@@ -3887,10 +3868,11 @@ describe('one latest price', () => {
   });
 
   it('a same-day live upsert stamps observed_at, keeps created_at, and is the latest price', () => {
-    const gameId = seedGame(testDb, { steamAppId: 503, title: 'Upsert' });
+    const gameId = seedGame(testDb, { steamAppId: 503, title: 'Upsert', itadGameId: 'link' });
     const today = new Date().toISOString().split('T')[0];
     insertPriceSnapshot({
       gameId,
+      fetchedItadId: 'link',
       store: 'steam',
       priceCurrent: 4.99,
       priceRegular: 9.99,
@@ -3912,6 +3894,7 @@ describe('one latest price', () => {
 
     insertPriceSnapshot({
       gameId,
+      fetchedItadId: 'link',
       store: 'steam',
       priceCurrent: 9.99,
       priceRegular: 9.99,
@@ -4073,7 +4056,9 @@ describe('persisted notification prices', () => {
 
   function fixture(kind: 'explicit' | 'auto', price: number) {
     vi.useFakeTimers();
-    const gameId = seedGame(testDb, { steamAppId: 999, title: 'Ordinary multi-store sync', isReleased: true });
+    const gameId = seedGame(testDb, {
+      steamAppId: 999, title: 'Ordinary multi-store sync', isReleased: true, itadGameId: 'link',
+    });
     seedUserGame(testDb, gameId, { isWatchlisted: true, isWishlisted: true });
     seedPriceSnapshot(testDb, gameId, {
       store: 'steam', snapshotDate: '2026-12-19', priceCurrent: 20,
@@ -4086,7 +4071,7 @@ describe('persisted notification prices', () => {
     function observe(store: string, currentPrice: number, hour: string) {
       vi.setSystemTime(new Date(`2026-12-20T${hour}:00:00.000Z`));
       insertPriceSnapshot({
-        gameId, store, priceCurrent: currentPrice, priceRegular: 20,
+        gameId, fetchedItadId: 'link', store, priceCurrent: currentPrice, priceRegular: 20,
         discountPercent: 100 - currentPrice * 5, isHistoricalLow: true,
         historicalLowPrice: Math.min(price, currentPrice), dealScore: 90,
       });
@@ -4132,7 +4117,7 @@ describe('persisted notification prices', () => {
       // The original row keeps its creation time on live upsert.
       vi.setSystemTime(new Date('2026-12-20T18:00:00.000Z'));
       insertPriceSnapshot({
-        gameId, store: 'steam', priceCurrent: 5, priceRegular: 20,
+        gameId, fetchedItadId: 'link', store: 'steam', priceCurrent: 5, priceRegular: 20,
         discountPercent: 75, isHistoricalLow: true, historicalLowPrice: 5, dealScore: 90,
       });
       const next = evaluate().notifications;
@@ -4316,9 +4301,9 @@ describe('price recurrence', () => {
     return ids;
   }
 
-  function noEarlierRow(gameId: number, beforeDate: string, price: number): boolean {
+  function isNewLow(gameId: number, beforeDate: string, price: number): boolean {
     const rows = testDb.all(
-      sql`SELECT ${noEarlierRowAtOrUnderSql(sql`${gameId}`, sql`${beforeDate}`, sql`${price}`)} AS ok`,
+      sql`SELECT ${newLowSql(sql`${gameId}`, sql`${beforeDate}`, sql`${price}`)} AS ok`,
     ) as { ok: number }[];
     return rows[0].ok === 1;
   }
@@ -4352,9 +4337,9 @@ describe('price recurrence', () => {
         expect({ name: f.name, kind: recurrence.kind }).not.toEqual({ name: f.name, kind: 'new' });
         continue;
       }
-      const predicate = noEarlierRow(id, episodeStart!, input.current!.priceCurrent);
-      // No earlier usable row at or under the price <=> not a repeat.
-      expect({ name: f.name, predicate }).toEqual({ name: f.name, predicate: recurrence.kind !== 'repeat' });
+      const predicate = isNewLow(id, episodeStart!, input.current!.priceCurrent);
+      // Usable earlier rows, none at or under the price <=> new, neither a repeat nor a first price.
+      expect({ name: f.name, predicate }).toEqual({ name: f.name, predicate: recurrence.kind === 'new' });
     }
   });
 
@@ -4465,17 +4450,17 @@ describe('price recurrence', () => {
     seedPriceSnapshot(testDb, first, { snapshotDate: ago(1), priceCurrent: 10, priceRegular: 20, isHistoricalLow: true });
     seedPriceSnapshot(testDb, again, { snapshotDate: ago(30), priceCurrent: 10, priceRegular: 20 });
     seedPriceSnapshot(testDb, again, { snapshotDate: ago(1), priceCurrent: 10, priceRegular: 20, isHistoricalLow: true });
-    // A giveaway is not a price: it does not block the first hit at 10.
+    // A giveaway is not a price: the 10 after it is a first price, and one price alone is no new low.
     seedPriceSnapshot(testDb, afterFree, { snapshotDate: ago(30), priceCurrent: 0, priceRegular: 20 });
     seedPriceSnapshot(testDb, afterFree, { snapshotDate: ago(1), priceCurrent: 10, priceRegular: 20, isHistoricalLow: true });
 
     const view = getEnrichedGames({ view: 'new-atls', sortBy: 'atlHitDate' }, 1, 24, 'default').games;
-    expect(view.map((g) => g.title).sort()).toEqual(['After free', 'First']);
+    expect(view.map((g) => g.title)).toEqual(['First']);
     expect(view.every((g) => g.atlHitDate === ago(1))).toBe(true);
 
     // The activity feed's new-low events read the same predicate.
     const events = getRecentAtlEvents('default');
-    expect(events.map((e) => e.title).sort()).toEqual(['After free', 'First']);
+    expect(events.map((e) => e.title)).toEqual(['First']);
     expect(events.every((e) => e.date === ago(1))).toBe(true);
   });
 });
@@ -4501,7 +4486,7 @@ describe('same-day baseline when price history begins today', () => {
   }
 
   function seedWatchedGame(kind: Kind, steamAppId: number, title: string) {
-    const gameId = seedGame(testDb, { steamAppId, title, isReleased: true });
+    const gameId = seedGame(testDb, { steamAppId, title, isReleased: true, itadGameId: 'link' });
     seedUserGame(testDb, gameId, { isWatchlisted: true, isWishlisted: true });
     if (kind === 'explicit') {
       seedPriceAlert(testDb, gameId, { notifyOnThreshold: false, notifyOnAllTimeLow: true, targetPrice: null });
@@ -4518,7 +4503,7 @@ describe('same-day baseline when price history begins today', () => {
     function observe(store: string, currentPrice: number, hour: string) {
       vi.setSystemTime(new Date(`2026-12-21T${hour}:00:00.000Z`));
       insertPriceSnapshot({
-        gameId, store, priceCurrent: currentPrice, priceRegular: 20,
+        gameId, fetchedItadId: 'link', store, priceCurrent: currentPrice, priceRegular: 20,
         discountPercent: 100 - currentPrice * 5, isHistoricalLow: true,
         historicalLowPrice: currentPrice, dealScore: 90,
       });
@@ -4570,7 +4555,7 @@ describe('same-day baseline when price history begins today', () => {
 
       const sent = evaluateRun(kind, minSnapshots).notifications;
       expect(sent.map((n) => n.alertPayload?.currentPrice)).toEqual([4]);
-      expect(readRows(kind)[0]).toMatchObject({ store: 'steam', prevHistoricalLowPrice: 10, snapshotCount: 3 });
+      expect(readRows(kind)[0]).toMatchObject({ store: 'steam', snapshotCount: 3 });
       sent[0].onSent();
       expect(evaluateRun(kind, minSnapshots).notifications).toEqual([]);
     });
@@ -4594,8 +4579,7 @@ describe('same-day baseline when price history begins today', () => {
         observedAt: '2026-12-21T13:00:00.000Z',
       });
 
-      // The reader still finds the $10 baseline either way.
-      expect(readRows(kind)[0]).toMatchObject({ currentPrice: 5, prevHistoricalLowPrice: 10 });
+      expect(readRows(kind)[0]).toMatchObject({ currentPrice: 5 });
       const individual = evaluateRun(kind).notifications.filter((n) => n.type === 'individual');
       if (earlierDate) {
         expect(individual.map((n) => n.alertPayload?.currentPrice)).toEqual([5]);
@@ -4626,7 +4610,7 @@ describe('same-day baseline when price history begins today', () => {
         observedAt: '2026-12-21T13:00:00.000Z', createdAt: '2026-12-21 13:00:00',
       });
 
-      expect(readRows(kind)[0]).toMatchObject({ gameId, store: 'steam', currentPrice: 5, prevHistoricalLowPrice: 10 });
+      expect(readRows(kind)[0]).toMatchObject({ gameId, store: 'steam', currentPrice: 5 });
       const sent = evaluateRun(kind).notifications;
       expect(sent).toHaveLength(1);
       expect(sent[0]).toMatchObject({ type: 'individual', gameId, alertPayload: { currentPrice: 5 } });
@@ -4654,7 +4638,7 @@ describe('same-day baseline when price history begins today', () => {
         observedAt: '2026-12-21T13:00:00.000Z', createdAt: '2026-12-21 13:00:00',
       });
 
-      expect(readRows(kind)[0]).toMatchObject({ gameId, store: 'steam', currentPrice: 5, prevHistoricalLowPrice: 10 });
+      expect(readRows(kind)[0]).toMatchObject({ gameId, store: 'steam', currentPrice: 5 });
       const sent = evaluateRun(kind).notifications;
       expect(sent).toHaveLength(1);
       expect(sent[0]).toMatchObject({ type: 'individual', gameId, alertPayload: { currentPrice: 5 } });
@@ -4667,8 +4651,7 @@ describe('same-day baseline when price history begins today', () => {
 
       const rows = readRows(kind);
       expect(rows).toHaveLength(1);
-      // The reader's baseline is the $15 row observed earlier today.
-      expect(rows[0]).toMatchObject({ gameId, store: 'steam', currentPrice: 5, historicalLowPrice: 5, prevHistoricalLowPrice: 15 });
+      expect(rows[0]).toMatchObject({ gameId, store: 'steam', currentPrice: 5, historicalLowPrice: 5 });
 
       // History begins today, so the shared classification calls it the first recorded
       // price: no immediate new-low alert, on this run or the next.
@@ -4704,7 +4687,7 @@ describe('same-day baseline when price history begins today', () => {
 
       const rows = readRows(kind);
       expect(rows).toHaveLength(1);
-      expect(rows[0]).toMatchObject({ gameId, store: 'gog', currentPrice: 4, prevHistoricalLowPrice: 10 });
+      expect(rows[0]).toMatchObject({ gameId, store: 'gog', currentPrice: 4 });
       const sent = evaluateRun(kind).notifications;
       expect(sent).toHaveLength(1);
       expect(sent[0]).toMatchObject({ type: 'individual', gameId, alertPayload: { currentPrice: 4 } });
@@ -4725,7 +4708,7 @@ describe('same-day baseline when price history begins today', () => {
 
       const rows = readRows(kind);
       expect(rows).toHaveLength(1);
-      expect(rows[0]).toMatchObject({ gameId, currentPrice: 4, prevHistoricalLowPrice: 10 });
+      expect(rows[0]).toMatchObject({ gameId, currentPrice: 4 });
       const sent = evaluateRun(kind).notifications;
       expect(sent).toHaveLength(1);
       expect(sent[0]).toMatchObject({ type: 'individual', gameId, alertPayload: { currentPrice: 4 } });
@@ -4739,9 +4722,7 @@ describe('same-day baseline when price history begins today', () => {
         observedAt: '2026-12-21T18:00:00.000Z', createdAt: '2026-12-21 18:00:00',
       });
 
-      const rows = readRows(kind);
-      expect(rows).toHaveLength(1);
-      expect(rows[0].prevHistoricalLowPrice).toBeNull();
+      expect(readRows(kind)).toHaveLength(1);
       expect(evaluateRun(kind).notifications.filter((n) => n.type === 'individual')).toEqual([]);
     });
   }

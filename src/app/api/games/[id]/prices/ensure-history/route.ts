@@ -1,6 +1,6 @@
 import { backfillPriceHistory } from '@/lib/sync/prices-history';
 import { assessHistoryReach, selfHealDisposition } from '@/lib/sync/history-reach';
-import { getITADClient } from '@/lib/itad/client';
+import { getITADClient, isITADOutage } from '@/lib/itad/client';
 import {
   getGameBackfillState,
   bulkUpdateGameItadIds,
@@ -88,7 +88,18 @@ export async function POST(
       // Resolve the ITAD link on demand if missing (lookup games never have one).
       let itadGameId = game.itadGameId;
       if (!itadGameId) {
-        const lookup = await getITADClient().lookupBySteamAppId(game.steamAppId);
+        let lookup;
+        try {
+          lookup = await getITADClient().lookupBySteamAppId(game.steamAppId);
+        } catch (error) {
+          // No answer is not "no match": count nothing, so the next open asks again.
+          console.error('[POST /api/games/:id/prices/ensure-history] ITAD lookup failed:', error);
+          return apiSuccess({
+            status: 'lookup-failed',
+            itadLinked: false,
+            missCount: game.priceHistoryMissCount,
+          });
+        }
         if (lookup?.found && lookup.game?.id) {
           itadGameId = lookup.game.id;
           bulkUpdateGameItadIds([{ steamAppId: game.steamAppId, itadGameId }]);
@@ -122,7 +133,8 @@ export async function POST(
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       console.error('[POST /api/games/:id/prices/ensure-history]', message);
-      incrementPriceHistoryMissCount(gameId, fetchedLink);
+      // An ITAD outage says nothing about this game, so it is not a miss.
+      if (!isITADOutage(error)) incrementPriceHistoryMissCount(gameId, fetchedLink);
       return apiError('Failed to backfill price history');
     } finally {
       inFlight.delete(gameId);

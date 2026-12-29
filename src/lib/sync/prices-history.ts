@@ -6,7 +6,8 @@
  * sync — this backfill fills in everything ITAD has tracked before then.
  *
  * Idempotent: relies on the unique (gameId, store, snapshotDate) index
- * added in migration 0005 to drop duplicate change events on the same day.
+ * added in migration 0005 to drop duplicate change events on the same day. Only a
+ * price of an earlier link gives way to the new one.
  */
 
 import { getEffectiveConfig } from '../config';
@@ -26,12 +27,24 @@ export interface BackfillResult {
   gameId: number;
   /** Everything the last request returned: `inserted + skipped + unusable`. */
   events: number;
+  /** Stored, on a free store and day or in place of a price of an earlier link. */
   inserted: number;
   /** Not added: there was already a price from that store and day, maybe a different one. */
   skipped: number;
   /** Dropped by `mapHistoryToSnapshots`: no price, shop or date, or not in USD. */
   unusable: number;
   syncLogId: number;
+}
+
+/**
+ * The game got another link while its history was being fetched, so none of it was
+ * stored. The message leaves out the title: the manual route matches on the text.
+ */
+export class PriceLinkReplacedError extends Error {
+  constructor(gameId: number) {
+    super(`The price link of game ${gameId} was replaced during the fetch, so its history was not stored`);
+    this.name = 'PriceLinkReplacedError';
+  }
 }
 
 /**
@@ -61,7 +74,9 @@ export async function backfillPriceHistory(
 
   try {
     const client = getITADClient();
+    let fetchedLink = game.itadGameId;
     const fetchHistory = (link: string) => {
+      fetchedLink = link;
       options.onFetch?.(link);
       return client.getPriceHistory(link, { since: options.since });
     };
@@ -81,7 +96,9 @@ export async function backfillPriceHistory(
     }
 
     const rows = mapHistoryToSnapshots(gameId, events);
-    const { inserted, skipped } = bulkInsertPriceSnapshots(rows);
+    const outcome = bulkInsertPriceSnapshots(rows, fetchedLink);
+    if (outcome === 'refused') throw new PriceLinkReplacedError(gameId);
+    const { inserted, skipped } = outcome;
 
     completeSyncLog(syncLogId, 'success', inserted, undefined, events.length, 0, getAndResetItadApiCalls());
 

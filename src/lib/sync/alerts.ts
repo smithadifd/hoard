@@ -41,6 +41,8 @@ import {
   completeSyncLog,
   getFirstUserId,
   getPriceRecurrence,
+  isStoredLink,
+  writeWhileLinked,
 } from '../db/queries';
 import type { ActiveAlertRow, AutoAlertCandidate } from '../db/queries';
 import type { SyncResult, ProgressCallback } from './types';
@@ -193,6 +195,9 @@ export interface PendingNotification {
   type: 'individual' | 'digest' | 'short-history';
   // Internal games.id, so the in-app notification can deep-link to the detail page.
   gameId: number;
+  // The link (IsThereAnyDeal id) the prices were read with. Null or absent: the game had
+  // none, and a first link does not turn stored prices into those of an earlier one.
+  itadGameId?: string | null;
   // For individual alerts
   alertPayload?: Parameters<ReturnType<typeof getDiscordClient>['sendPriceAlert']>[0];
   // Why an individual alert routed individually. New-ATL alerts are the burst-prone ones a
@@ -205,6 +210,24 @@ export interface PendingNotification {
   shortHistoryGame?: ShortHistoryGame;
   // Callback to mark as notified on success
   onSent: () => void;
+}
+
+/**
+ * Whether the game still has the link this item's prices were read with. Sends are
+ * awaited one after another, so another job can replace the link while an item waits;
+ * its price then belongs to another entry.
+ */
+function hasSameLink(item: PendingNotification): boolean {
+  return item.itadGameId == null || isStoredLink(item.gameId, item.itadGameId);
+}
+
+/**
+ * Mark a delivered item as notified, unless its link was replaced during the send: a price
+ * announced for the earlier link must not silence a low of the new one.
+ */
+function recordSent(item: PendingNotification): void {
+  if (item.itadGameId == null) item.onSent();
+  else writeWhileLinked(item.gameId, item.itadGameId, item.onSent);
 }
 
 /**
@@ -444,6 +467,7 @@ export function evaluateExplicitAlerts(
         pending.push({
           type: 'short-history',
           gameId: alert.gameId,
+          itadGameId: alert.itadGameId,
           shortHistoryGame: shortEntry,
           onSent: () => updateAlertLastNotified(alert.id),
         });
@@ -469,6 +493,7 @@ export function evaluateExplicitAlerts(
       pending.push({
         type: 'individual',
         gameId: alert.gameId,
+        itadGameId: alert.itadGameId,
         alertPayload: buildAlertPayload(alert),
         // Free and explicit-threshold hits stay individual even in a burst; only a generic
         // new ATL is foldable into the sale digest.
@@ -486,6 +511,7 @@ export function evaluateExplicitAlerts(
       pending.push({
         type: 'digest',
         gameId: alert.gameId,
+        itadGameId: alert.itadGameId,
         digestGame,
         onSent: () => updateAlertLastNotified(alert.id),
       });
@@ -536,6 +562,7 @@ export function evaluateAutoAlertCandidates(
           pending.push({
             type: 'short-history',
             gameId: candidate.gameId,
+            itadGameId: candidate.itadGameId,
             shortHistoryGame: shortEntry,
             onSent: () => updateAutoAlertLastNotified(candidate.gameId, effectiveUserId),
           });
@@ -571,6 +598,7 @@ export function evaluateAutoAlertCandidates(
       pending.push({
         type: 'individual',
         gameId: candidate.gameId,
+        itadGameId: candidate.itadGameId,
         alertPayload: buildAlertPayload(candidate, candidate.dealScore),
         // Auto alerts only ever fire free or new-ATL; free is high-signal and stays individual.
         individualKind: isFree ? 'priority' : 'new-atl',
@@ -584,6 +612,7 @@ export function evaluateAutoAlertCandidates(
       pending.push({
         type: 'digest',
         gameId: candidate.gameId,
+        itadGameId: candidate.itadGameId,
         digestGame,
         onSent: () => updateAutoAlertLastNotified(candidate.gameId, effectiveUserId),
       });
@@ -711,6 +740,14 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
     const burstThreshold = Number.isFinite(parsedBurst) && parsedBurst >= 2 ? Math.floor(parsedBurst) : 8;
     const burst = newAtlAlerts.length >= burstThreshold;
 
+    // Items whose link was replaced while they waited, checked just before each send.
+    let relinkedCount = 0;
+    const keepSameLink = (items: PendingNotification[]): PendingNotification[] => {
+      const kept = items.filter(hasSameLink);
+      relinkedCount += items.length - kept.length;
+      return kept;
+    };
+
     const sendIndividual = async (item: PendingNotification) => {
       const payload = item.alertPayload!;
       const { inAppDelivered, discordDelivered } = await emitNotification({
@@ -721,7 +758,7 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
       });
       // Consume the throttle slot if the deal reached the user on any channel.
       if (inAppDelivered || discordDelivered) {
-        item.onSent();
+        recordSent(item);
         notifiedCount++;
         if (!firstDealFiredThisRun) {
           firstDealFiredThisRun = true;
@@ -734,14 +771,15 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
 
     // Below the burst threshold, every individual alert pings on its own (the normal case).
     // At/above it, only the priority (free/threshold) alerts do; the new-ATL flood is condensed.
-    for (const item of burst ? priorityAlerts : individualAlerts) {
-      await sendIndividual(item);
+    for (const queued of burst ? priorityAlerts : individualAlerts) {
+      for (const item of keepSameLink([queued])) await sendIndividual(item);
     }
 
     // Burst digest — collapse the new-ATL flood into one summary on both channels (in-app + Discord),
     // mirroring the still-at-ATL digest below but framed as games that *just* hit a new low.
-    if (burst) {
-      const burstGames: DigestGame[] = newAtlAlerts.map((item) => {
+    const burstAlerts = burst ? keepSameLink(newAtlAlerts) : [];
+    if (burstAlerts.length > 0) {
+      const burstGames: DigestGame[] = burstAlerts.map((item) => {
         const p = item.alertPayload!;
         return {
           gameId: item.gameId,
@@ -768,13 +806,13 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
       });
       warnUndeliveredChannels(delivery, burstGames.length);
       if (delivery.inAppDelivered || delivery.discordDelivered) {
-        for (const item of newAtlAlerts) item.onSent();
-        notifiedCount += newAtlAlerts.length;
+        for (const item of burstAlerts) recordSent(item);
+        notifiedCount += burstAlerts.length;
         if (!firstDealFiredThisRun) {
           firstDealFiredThisRun = true;
           void milestones.firstDeal(effectiveUserId, burstGames[0].title);
         }
-        console.log(`[AlertCheck] Burst-condensed ${newAtlAlerts.length} new-ATL alerts into one digest`);
+        console.log(`[AlertCheck] Burst-condensed ${burstAlerts.length} new-ATL alerts into one digest`);
       }
     }
 
@@ -782,7 +820,7 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
     // messages plus one in-app summary). New lows first, then repeats, then games whose
     // history is too short to judge (including those whose stored span falls short of launch).
     let dailyDigestSent = false;
-    const dailyAlerts = [...digestAlerts, ...shortHistoryAlerts];
+    const dailyAlerts = keepSameLink([...digestAlerts, ...shortHistoryAlerts]);
     if (dailyAlerts.length > 0) {
       const dailyGames = orderLowDigest(
         dailyAlerts.map((d) => (d.type === 'short-history' ? d.shortHistoryGame! : d.digestGame!)),
@@ -796,12 +834,12 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
       warnUndeliveredChannels(delivery, dailyGames.length);
       if (delivery.inAppDelivered || delivery.discordDelivered) {
         for (const item of dailyAlerts) {
-          item.onSent();
+          recordSent(item);
         }
         dailyDigestSent = true;
         notifiedCount += dailyAlerts.length;
         console.log(
-          `[AlertCheck] Daily digest sent: ${dailyGames.length} games (${shortHistoryAlerts.length} short of launch)`,
+          `[AlertCheck] Daily digest sent: ${dailyGames.length} games (${dailyAlerts.filter((d) => d.type === 'short-history').length} short of launch)`,
         );
       }
     }
@@ -813,8 +851,13 @@ export async function checkPriceAlerts(onProgress?: ProgressCallback, userId?: s
     }
 
     const totalThrottled = throttled + autoThrottled;
-    const totalSkipped = totalThrottled + insufficientHistory;
-    const totalAttempted = pending.length + totalSkipped;
+    // A dropped item is already in `pending`, so it counts as skipped but not as attempted again.
+    const gatedCount = totalThrottled + insufficientHistory;
+    const totalSkipped = gatedCount + relinkedCount;
+    const totalAttempted = pending.length + gatedCount;
+    if (relinkedCount > 0) {
+      console.log(`[AlertCheck] Dropped ${relinkedCount} alerts: the price link of the game was replaced before the send`);
+    }
     console.log(
       `[AlertCheck] Sent ${notifiedCount} notifications (${digestAlerts.length} in digest, ${shortHistoryAlerts.length} short-history), ${totalThrottled} throttled, ${insufficientHistory} skipped for insufficient history, ${shortHistory} ATL claims withheld for short history`,
     );
