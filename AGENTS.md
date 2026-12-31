@@ -53,8 +53,8 @@ one wins. The shape: 1–3 are *don't manipulate the user* (moral core), 4–5 a
 4. **Generic by default.** Build for any user's library, not the maintainer's specific one — and for
    any reasonable household using one install (roommates, a family on a shared account), not a single
    assumed user. *Revisit signal: none expected — this keeps the app honest.*
-5. **Free, low-friction core.** Hoard's core value runs on services that cost nothing — Steam, ITAD,
-   both free — so a working install never requires a paid subscription. Features
+5. **Free, low-friction core.** Hoard's core value runs on services that cost nothing — Steam and ITAD
+   are both free — so a working install never requires a paid subscription. Features
    that add cost (e.g. a paid AI service) or friction (e.g. hand-entering each game's purchase price)
    are welcome, but only as opt-in depth that never gates or degrades the base experience for those who
    skip them. *Revisit if a core dependency (Steam or ITAD) moves its required API behind a
