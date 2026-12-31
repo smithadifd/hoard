@@ -98,12 +98,17 @@ test('offline fixture app signs in, writes and reads without jobs, notices or ou
       assert.equal(record.jobs, 0, 'zero scheduler jobs');
       assert.equal(record.notices, 0, 'zero start notices');
       assert.equal(record.inherited, false, 'inherited variables do not reach app children');
+      // The app refuses an unknown address before any socket opens, so the recorder's own refusal would not see it.
+      assert.equal(record.refused, 0, 'zero outside requests reached the app boundary');
       if (record.serving) {
         assert.ok(record.listeners?.length > 0, 'the recorder observed the real server listener');
         assert.ok(record.listeners.every((host) => host === '127.0.0.1' || host === '::1'), 'the server listens only on literal loopback');
       }
     }
     assert.equal(existsSync(join(audit, 'attempts.jsonl')), false, 'zero non-loopback connection attempts');
+    // The build downloads hosted fonts outside Node, where no recorder sees it: check what it left instead.
+    const fonts = readdirSync(join(root, '.next-test-mode', 'static'), { recursive: true }).filter((name) => /\.(woff2?|ttf|otf)$/.test(name));
+    assert.deepEqual(fonts, [], 'the offline build holds no downloaded font');
     assert.equal(execFileSync('git', ['status', '--porcelain', '--untracked-files=normal'], { cwd: root, encoding: 'utf8' }), treeBefore, 'a test-mode run leaves the source tree unchanged');
   } finally {
     if (child.exitCode === null && child.signalCode === null) process.kill(-child.pid, 'SIGTERM');

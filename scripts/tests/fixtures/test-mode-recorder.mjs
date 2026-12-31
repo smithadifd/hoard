@@ -50,6 +50,7 @@ const snapshot = () => {
   writeFileSync(join(directory, `${process.pid}.json`), JSON.stringify({
     jobs: registry?.size ?? 0,
     notices: fetches?.discord ?? 0,
+    refused: fetches?.refused ?? 0,
     inherited: Object.hasOwn(process.env, 'HOARD_INHERITED_PROBE'),
     serving: process.argv.includes('start'),
     listeners,

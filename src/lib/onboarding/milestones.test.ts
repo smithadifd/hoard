@@ -5,6 +5,11 @@ vi.mock('@/lib/db/queries', () => ({
   setSetting: vi.fn(),
 }));
 
+// The real dispatcher still runs the Discord send; keep its in-app write out of the checkout's database.
+vi.mock('@/lib/notifications/create', () => ({
+  createNotification: vi.fn().mockReturnValue(null),
+}));
+
 const sendOperationalAlert = vi.fn();
 vi.mock('@/lib/discord/client', () => ({
   getDiscordClient: () => ({ sendOperationalAlert }),
