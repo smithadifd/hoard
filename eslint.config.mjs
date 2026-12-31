@@ -8,6 +8,7 @@ const eslintConfig = defineConfig([
   ...nextTs,
   globalIgnores([
     '.next/**',
+    '.next-test-mode/**',
     '.claude/worktrees/**',
     'docs/**', // Astro docs subproject — has its own toolchain; root lint must not walk its build output
     'out/**',

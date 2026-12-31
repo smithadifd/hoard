@@ -63,6 +63,12 @@ describe('test-mode admission', () => {
     expect(() => assertCheckout(folder, {})).toThrow('Default database exists');
     expect(readFileSync(sentinel, 'utf8')).toBe('not a SQLite database: sentinel');
   });
+  it('refuses a dangling default database symlink by name', () => {
+    const folder = mkdtempSync(join(root, 'checkout-'));
+    mkdirSync(join(folder, 'data'));
+    symlinkSync(join(folder, 'missing.db'), join(folder, 'data', 'hoard.db'));
+    expect(() => assertCheckout(folder, {})).toThrow('Default database exists');
+  });
   it.each(['.env', '.env.local', '.env.production'])('refuses ambient %s by name', (name) => {
     const folder = mkdtempSync(join(root, 'checkout-'));
     writeFileSync(join(folder, name), 'INVENTED=ignored');
@@ -94,6 +100,11 @@ describe('test-mode admission', () => {
     symlinkSync(folder, join(folder, 'alias'));
     expect(() => assertDatabasePath(join(folder, 'alias', 'new.db'), root)).toThrow('symlink');
   });
+  it('refuses a symlink at the database filename itself', () => {
+    const folder = mkdtempSync(join(root, 'links-'));
+    symlinkSync(join(folder, 'missing.db'), join(folder, 'new.db'));
+    expect(() => assertDatabasePath(join(folder, 'new.db'), root)).toThrow('symlink');
+  });
   it('accepts a new file in an empty or absent directory', () => {
     const folder = mkdtempSync(join(root, 'empty-'));
     expect(assertDatabasePath(join(folder, 'new.db'), root)).toBe(join(folder, 'new.db'));
@@ -124,18 +135,18 @@ describe('test-mode admission', () => {
     expect(env.HOSTNAME).toBe('127.0.0.1');
   });
   it('container start refuses before demo seeding or opening any database', () => {
-    const result = spawnSync(process.execPath, ['scripts/start.mjs'], { encoding: 'utf8', env: { PATH: process.env.PATH, HOARD_TEST_MODE: 'true' } });
+    const result = spawnSync(process.execPath, ['scripts/start.mjs'], { encoding: 'utf8', env: { NODE_ENV: 'test', PATH: process.env.PATH, HOARD_TEST_MODE: 'true' } });
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain('Container startup is unavailable in test mode');
     expect(result.stdout).not.toContain('[startup]');
   });
   it('maintenance and deployment entry points refuse before live work', () => {
     for (const script of ['scripts/deploy.sh', 'scripts/deploy-demo.sh']) {
-      const result = spawnSync('/bin/bash', [script], { encoding: 'utf8', env: { PATH: process.env.PATH, HOARD_TEST_MODE: 'true' } });
+      const result = spawnSync('/bin/bash', [script], { encoding: 'utf8', env: { NODE_ENV: 'test', PATH: process.env.PATH, HOARD_TEST_MODE: 'true' } });
       expect(result.status).toBe(1);
       expect(result.stdout).toContain('Deployment refuses HOARD_TEST_MODE');
     }
-    const result = spawnSync(process.execPath, ['scripts/refresh-broken-images.mjs'], { encoding: 'utf8', env: { PATH: process.env.PATH, HOARD_TEST_MODE: 'true' } });
+    const result = spawnSync(process.execPath, ['scripts/refresh-broken-images.mjs'], { encoding: 'utf8', env: { NODE_ENV: 'test', PATH: process.env.PATH, HOARD_TEST_MODE: 'true' } });
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain('Image maintenance is unavailable in test mode');
     expect(execFileSync('/bin/bash', ['--version'], { encoding: 'utf8' })).toContain('version');
@@ -163,6 +174,13 @@ describe('offline fetch boundary', () => {
     await expect(fetch('https://unknown.fixture.invalid/')).rejects.toThrow('Outside fetch refused');
     expect(transport).not.toHaveBeenCalled();
     expect(state.refused).toBe(1);
+  });
+  it('does not resolve a loopback-looking hostname through DNS', async () => {
+    const transport = vi.fn(() => { throw new Error('Real transport used'); });
+    globalThis.fetch = transport;
+    installTestFetch();
+    await expect(fetch('http://localhost:3100/')).rejects.toThrow('Outside fetch refused');
+    expect(transport).not.toHaveBeenCalled();
   });
   it('permits literal loopback without following redirects', async () => {
     const transport = vi.fn(async () => new Response('local'));

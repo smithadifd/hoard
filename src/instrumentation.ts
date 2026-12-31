@@ -7,12 +7,13 @@
 
 import type { SyncResult } from '@/lib/sync/types';
 import { skipWhileDraining as skipWhileDrainingWrapper } from '@/lib/scheduler/skip-while-draining';
-import { assertBuildMode } from '../scripts/test-mode-policy.mjs';
 import { installTestFetch } from '../scripts/test-mode-fetch.mjs';
 
 export async function register() {
   // Only run on the server (not during build or on edge)
   if (process.env.NEXT_RUNTIME === 'nodejs') {
+    // Node-only policy reads the filesystem; an edge instrumentation graph cannot import it.
+    const { assertBuildMode } = await import('../scripts/test-mode-policy.mjs');
     if (assertBuildMode(process.env.HOARD_BUILD_TEST_MODE)) {
       installTestFetch();
       return;

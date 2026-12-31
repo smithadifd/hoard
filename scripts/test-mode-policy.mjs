@@ -1,7 +1,15 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
-/** Only these exact spellings are accepted; mistakes never enable normal mode. */
+/**
+ * @typedef {Record<string, string | undefined>} Environment
+ * @typedef {{version: number, root: string, database: string, device: number, inode: number,
+ * run: string, secret: string, password: string, email: string, port: number, origin: string}} TestRunContext
+ */
+
+/** Only these exact spellings are accepted; mistakes never enable normal mode.
+ * @param {Environment} [env]
+ */
 export function isTestMode(env = process.env) {
   const value = env.HOARD_TEST_MODE;
   if (value === undefined || value === '' || value === 'false') return false;
@@ -12,13 +20,15 @@ export function isTestMode(env = process.env) {
   return true;
 }
 
+/** @param {string} entry @param {Environment} [env] */
 export function refuseTestMode(entry, env = process.env) {
   if (isTestMode(env)) throw new Error(`${entry} is unavailable in test mode`);
 }
 
+/** @param {string} root @param {Environment} [env] */
 export function assertCheckout(root, env = process.env) {
   if (Object.hasOwn(env, 'DATABASE_URL')) throw new Error('DATABASE_URL must be absent in test mode');
-  if (existsSync(join(root, 'data', 'hoard.db'))) throw new Error('Default database exists; test mode refuses this checkout');
+  if (lstatSync(join(root, 'data', 'hoard.db'), { throwIfNoEntry: false })) throw new Error('Default database exists; test mode refuses this checkout');
   if (readdirSync(root).some((name) => name.startsWith('.env') && name !== '.env.example')) {
     throw new Error('Ambient env file exists; test mode refuses this checkout');
   }
@@ -57,10 +67,13 @@ export function assertDatabasePath(path, root, fresh = true) {
   return target;
 }
 
-/** The launcher records the actual file identity, not merely its pathname. */
+/** The launcher records the actual file identity, not merely its pathname.
+ * @param {Environment} [env]
+ */
 export function requireTestContext(env = process.env) {
   if (!isTestMode(env)) throw new Error('Test mode is required');
   if (!env.HOARD_TEST_CONTEXT) throw new Error('Test mode requires the launcher context');
+  /** @type {TestRunContext} */
   const context = JSON.parse(readFileSync(env.HOARD_TEST_CONTEXT, 'utf8'));
   if (context.version !== 1 || context.root !== realpathSync(process.cwd())) throw new Error('Invalid test launcher context');
   assertCheckout(context.root, env);
@@ -75,6 +88,7 @@ export function requireTestContext(env = process.env) {
   return context;
 }
 
+/** @param {string | undefined} builtForTest @param {Environment} [env] */
 export function assertBuildMode(builtForTest, env = process.env) {
   const test = isTestMode(env);
   if ((builtForTest === 'true') !== test) throw new Error('Build mode and serving mode differ');
@@ -82,6 +96,7 @@ export function assertBuildMode(builtForTest, env = process.env) {
   return null;
 }
 
+/** @param {TestRunContext} context */
 export function syntheticConfig(context) {
   return {
     databaseUrl: context.database,
@@ -94,7 +109,11 @@ export function syntheticConfig(context) {
   };
 }
 
-/** No inherited keys, credentials, proxies, Node options, or npm configuration. */
+/** No inherited keys, credentials, proxies, Node options, or npm configuration.
+ * @param {TestRunContext} context
+ * @param {string} contextPath
+ * @returns {NodeJS.ProcessEnv}
+ */
 export function childEnvironment(context, contextPath) {
   return {
     PATH: process.env.PATH ?? '/usr/bin:/bin',

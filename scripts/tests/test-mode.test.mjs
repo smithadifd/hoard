@@ -11,6 +11,7 @@ import Database from 'better-sqlite3';
 const root = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '../..'));
 
 test('offline fixture app signs in, writes and reads without jobs, notices or outside attempts', { timeout: 240_000 }, async () => {
+  const treeBefore = execFileSync('git', ['status', '--porcelain', '--untracked-files=normal'], { cwd: root, encoding: 'utf8' });
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'hoard-process-')));
   const audit = join(directory, 'audit');
   mkdirSync(audit);
@@ -54,14 +55,19 @@ test('offline fixture app signs in, writes and reads without jobs, notices or ou
     const cookies = login.headers.getSetCookie().map((cookie) => cookie.split(';', 1)[0]).join('; ');
     assert.ok(cookies, 'real sign-in returns a session cookie');
     const headers = { Cookie: cookies, Origin: origin, 'Content-Type': 'application/json' };
-    const update = await request('/api/games/1', { method: 'PATCH', headers, body: JSON.stringify({ notes: 'Offline fixture write verified' }) });
+    const update = await request('/api/games/1', { method: 'PATCH', headers, body: JSON.stringify({ pricePaid: 17.25 }) });
     assert.equal(update.status, 200, 'ordinary writes stay enabled');
     const read = await request('/api/games/1', { headers });
     assert.equal(read.status, 200);
-    assert.equal((await read.json()).data.notes, 'Offline fixture write verified');
+    assert.equal((await read.json()).data.pricePaid, 17.25, 'the ordinary write is read back through the real API');
+    const secondPage = await request('/api/games?view=library&page=2&pageSize=24', { headers });
+    assert.equal(secondPage.status, 200);
+    assert.equal((await secondPage.json()).data.length, 12, 'the library has a populated second page');
     for (const path of ['/', '/library', '/library?page=2', '/games/1']) {
       const page = await request(path, { headers });
       assert.equal(page.status, 200, `fixture page ${path} renders`);
+      assert.equal(page.headers.get('X-DNS-Prefetch-Control'), 'off');
+      assert.match(page.headers.get('Content-Security-Policy'), /img-src 'self';/);
       const html = await page.text();
       assert.match(html, /TEST MODE/);
       assert.ok(html.includes(run));
@@ -94,10 +100,11 @@ test('offline fixture app signs in, writes and reads without jobs, notices or ou
       assert.equal(record.inherited, false, 'inherited variables do not reach app children');
     }
     assert.equal(existsSync(join(audit, 'attempts.jsonl')), false, 'zero non-loopback connection attempts');
+    assert.equal(execFileSync('git', ['status', '--porcelain', '--untracked-files=normal'], { cwd: root, encoding: 'utf8' }), treeBefore, 'a test-mode run leaves the source tree unchanged');
   } finally {
-    if (child.exitCode === null) process.kill(-child.pid, 'SIGTERM');
-    await Promise.race([exited, delay(5000)]);
-    if (child.exitCode === null) {
+    if (child.exitCode === null && child.signalCode === null) process.kill(-child.pid, 'SIGTERM');
+    await Promise.race([exited, delay(5000, undefined, { ref: false })]);
+    if (child.exitCode === null && child.signalCode === null) {
       process.kill(-child.pid, 'SIGKILL');
       await exited;
     }

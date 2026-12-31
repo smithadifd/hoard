@@ -38,6 +38,8 @@
   "exclude": [
     "node_modules",
     "public/sw.js",
-    "docs"
+    "docs",
+    ".next-test-mode",
+    ".mut"
   ]
 }

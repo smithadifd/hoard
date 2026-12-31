@@ -3,10 +3,10 @@ import { hashPassword } from 'better-auth/crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { runMigrations } from './start.mjs';
 import { isTestMode, requireTestContext } from './test-mode-policy.mjs';
 import { prepareFixtureRun } from './test-mode.mjs';
 import { calculateDealScore, resolvePurchaseBasis } from '../src/lib/scoring/engine';
+import { ensureSchema } from '../src/lib/db';
 
 export async function seedFixtures(): Promise<void> {
   if (!isTestMode()) throw new Error('Fixture seeding requires HOARD_TEST_MODE=true');
@@ -20,6 +20,8 @@ export async function seedFixtures(): Promise<void> {
   }
   const context = requireTestContext();
   if (lstatSync(context.database).size !== 0) throw new Error('Fixture seeding requires a new empty database');
+  // Keep the ESM migration runner out of tsx's CommonJS import lowering.
+  const { runMigrations } = await import('./start.mjs');
   await runMigrations({ dbPath: context.database });
   const password = await hashPassword(context.password);
   const db = new Database(context.database, { fileMustExist: true });
@@ -27,6 +29,7 @@ export async function seedFixtures(): Promise<void> {
   const ago = (days: number): string => new Date(now - days * 86_400_000).toISOString();
   const userId = 'fixture-player';
   try {
+    ensureSchema(db);
     db.pragma('foreign_keys = ON');
     db.transaction(() => {
       db.prepare('INSERT INTO user (id, name, email, email_verified, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)')

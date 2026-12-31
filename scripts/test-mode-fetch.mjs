@@ -11,7 +11,7 @@ export function installTestFetch() {
   const state = { steam: 0, itad: 0, discord: 0, refused: 0 };
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
-    if (url.protocol === 'http:' && ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)) {
+    if (url.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(url.hostname)) {
       // Never follow a loopback redirect to an outside address.
       return original(input, { ...init, redirect: 'error' });
     }

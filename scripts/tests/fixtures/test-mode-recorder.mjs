@@ -10,9 +10,11 @@ if (!directory) throw new Error('Recorder directory is required');
 const attempts = join(directory, 'attempts.jsonl');
 const originalConnect = net.Socket.prototype.connect;
 net.Socket.prototype.connect = function (...args) {
-  const options = typeof args[0] === 'object' && args[0] !== null
-    ? args[0]
-    : { port: args[0], host: typeof args[1] === 'string' ? args[1] : 'localhost' };
+  // net.connect passes its normalized [options, callback] form to Socket.connect.
+  const values = Array.isArray(args[0]) ? args[0] : args;
+  const options = typeof values[0] === 'object' && values[0] !== null
+    ? values[0]
+    : { port: values[0], host: typeof values[1] === 'string' ? values[1] : 'localhost' };
   if (!options.path && !['127.0.0.1', '::1', 'localhost'].includes(options.host ?? options.hostname ?? 'localhost')) {
     appendFileSync(attempts, JSON.stringify({ refused: true }) + '\n');
     throw new Error('Independent recorder refused non-loopback connection');
