@@ -98,6 +98,10 @@ test('offline fixture app signs in, writes and reads without jobs, notices or ou
       assert.equal(record.jobs, 0, 'zero scheduler jobs');
       assert.equal(record.notices, 0, 'zero start notices');
       assert.equal(record.inherited, false, 'inherited variables do not reach app children');
+      if (record.serving) {
+        assert.ok(record.listeners?.length > 0, 'the recorder observed the real server listener');
+        assert.ok(record.listeners.every((host) => host === '127.0.0.1' || host === '::1'), 'the server listens only on literal loopback');
+      }
     }
     assert.equal(existsSync(join(audit, 'attempts.jsonl')), false, 'zero non-loopback connection attempts');
     assert.equal(execFileSync('git', ['status', '--porcelain', '--untracked-files=normal'], { cwd: root, encoding: 'utf8' }), treeBefore, 'a test-mode run leaves the source tree unchanged');

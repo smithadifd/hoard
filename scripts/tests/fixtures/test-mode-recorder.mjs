@@ -22,6 +22,18 @@ net.Socket.prototype.connect = function (...args) {
   return originalConnect.apply(this, args);
 };
 
+const listeners = [];
+const originalListen = net.Server.prototype.listen;
+net.Server.prototype.listen = function (...args) {
+  const first = args[0];
+  if (typeof first === 'object' && first !== null) {
+    if (!first.path && first.fd === undefined) listeners.push(first.host ?? '*');
+  } else if (typeof first === 'number' || (typeof first === 'string' && /^\d+$/.test(first))) {
+    listeners.push(typeof args[1] === 'string' ? args[1] : '*');
+  }
+  return originalListen.apply(this, args);
+};
+
 // Instrument the real launcher at the child-process boundary, not its policy.
 // The application's allow-list is unchanged; only this test injects the recorder.
 const originalSpawn = childProcess.spawn;
@@ -39,7 +51,8 @@ const snapshot = () => {
     jobs: registry?.size ?? 0,
     notices: fetches?.discord ?? 0,
     inherited: Object.hasOwn(process.env, 'HOARD_INHERITED_PROBE'),
-    serving: Boolean(registry || fetches),
+    serving: process.argv.includes('start'),
+    listeners,
   }));
 };
 if (process.env.HOARD_TEST_CONTEXT) {
