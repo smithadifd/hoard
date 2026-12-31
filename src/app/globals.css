@@ -46,3 +46,8 @@
 .safe-top {
   padding-top: env(safe-area-inset-top, 0px);
 }
+
+/* iOS zooms the page when a focused text box is under 16px, and can stay zoomed. */
+@media (pointer: coarse) {
+  input, select, textarea { font-size: 16px !important; }
+}

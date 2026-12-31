@@ -14,9 +14,10 @@ vi.mock('@serwist/turbopack/react', () => ({
 
 afterEach(() => { cleanup(); received.length = 0; });
 
-it('registers the worker without asking it to cache each page the user navigates to', () => {
+it('registers the worker with cacheOnNavigation and reloadOnOnline both off', () => {
   render(<PwaProvider><p>page content</p></PwaProvider>);
   expect(screen.getByText('page content')).toBeTruthy();
   // The library turns cacheOnNavigation on when it is left out, so it has to be exactly false.
-  expect(received).toStrictEqual([{ swUrl: '/serwist/sw.js', cacheOnNavigation: false }]);
+  // The library turns reloadOnOnline on when it is left out, then reloads the page on every reconnect.
+  expect(received).toStrictEqual([{ swUrl: '/serwist/sw.js', cacheOnNavigation: false, reloadOnOnline: false }]);
 });

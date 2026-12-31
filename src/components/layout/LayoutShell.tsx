@@ -8,11 +8,9 @@ import { StaleDataBanner } from './StaleDataBanner';
 import { DrainPausedBanner } from './DrainPausedBanner';
 import { UpdatePrompt } from './UpdatePrompt';
 
-const AUTH_PATHS = ['/login', '/setup', '/onboarding'];
-
 interface LayoutShellProps {
   children: React.ReactNode;
-  user?: { name: string; email: string } | null;
+  user: { name: string; email: string };
 }
 
 export function LayoutShell({ children, user }: LayoutShellProps) {
@@ -20,17 +18,11 @@ export function LayoutShell({ children, user }: LayoutShellProps) {
   // Record route transitions so list views can detect a return from a game
   // detail and restore scroll only then (see useScrollRestoration).
   trackPreviousPathname(pathname);
-  const isAuthPage = AUTH_PATHS.includes(pathname);
-
-  if (isAuthPage) {
-    return <>{children}</>;
-  }
-
   return (
     <div className="flex h-screen overflow-hidden">
       <Sidebar />
       <div className="flex-1 flex flex-col overflow-hidden">
-        {user && <Header userName={user.name} userEmail={user.email} />}
+        <Header userName={user.name} userEmail={user.email} />
         <UpdatePrompt />
         <DrainPausedBanner />
         <StaleDataBanner />
