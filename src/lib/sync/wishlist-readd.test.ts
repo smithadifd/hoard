@@ -164,6 +164,27 @@ describe('wishlist removal reconciliation', () => {
     expect(row()).toMatchObject({ isOwned: true, isWishlisted: false, wishlistRemovedAt: stamp });
   });
 
+  it('keeps the purchase stamp when a library purchase completes during the count request', async () => {
+    updateUserGame(targetId, { isWishlisted: false }, USER);
+    answer([ANCHOR]);
+    client.getOwnedGames.mockResolvedValue({
+      game_count: 1,
+      games: [{ appid: TARGET, name: 'Cloud Orchard', playtime_forever: 0, rtime_last_played: 0 }],
+    });
+    let purchaseStamp: string | null = null;
+    client.getWishlistItemCount.mockImplementationOnce(async () => {
+      await syncLibrary(undefined, undefined, USER);
+      purchaseStamp = row().wishlistRemovedAt;
+      expect(purchaseStamp).not.toBeNull();
+      return 1;
+    });
+    await sync();
+    expect(row()).toMatchObject({ isOwned: true, isWishlisted: false, wishlistRemovedAt: purchaseStamp });
+    answer([TARGET, ANCHOR]);
+    await sync();
+    expect(row()).toMatchObject({ isOwned: true, isWishlisted: false, wishlistRemovedAt: purchaseStamp });
+  });
+
   it('clears only this user’s stamp, leaving another user’s same-game and other-game stamps intact', async () => {
     updateUserGame(targetId, { isWishlisted: false }, USER);
     seedUserGame(db, targetId, { userId: OTHER, wishlistRemovedAt: '2025-01-01T00:00:00.000Z' });

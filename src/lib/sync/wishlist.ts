@@ -198,18 +198,17 @@ export async function syncWishlist(onProgress?: ProgressCallback, signal?: Abort
         console.log(`[WishlistSync] Removed ${removedCount} game(s) no longer on Steam wishlist`);
       }
 
+      const removalEligibility = and(
+        eq(userGames.userId, effectiveUserId),
+        sql`${userGames.wishlistRemovedAt} IS NOT NULL`,
+        eq(userGames.isWishlisted, false),
+        sql`COALESCE(${userGames.isOwned}, 0) = 0`
+      );
       const absentRemoved = db
         .select({ gameId: userGames.gameId, steamAppId: games.steamAppId })
         .from(games)
         .innerJoin(userGames, eq(games.id, userGames.gameId))
-        .where(
-          and(
-            eq(userGames.userId, effectiveUserId),
-            sql`${userGames.wishlistRemovedAt} IS NOT NULL`,
-            eq(userGames.isWishlisted, false),
-            sql`COALESCE(${userGames.isOwned}, 0) = 0`
-          )
-        )
+        .where(removalEligibility)
         .all()
         .filter((row) => !steamAppIdSet.has(row.steamAppId));
 
@@ -221,7 +220,7 @@ export async function syncWishlist(onProgress?: ProgressCallback, signal?: Abort
           db.update(userGames)
             .set({ wishlistRemovedAt: null })
             .where(and(
-              eq(userGames.userId, effectiveUserId),
+              removalEligibility,
               inArray(userGames.gameId, absentRemoved.map((row) => row.gameId))
             ))
             .run();
