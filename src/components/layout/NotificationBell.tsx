@@ -108,7 +108,8 @@ export function NotificationBell() {
         <Bell className="h-4 w-4 text-muted-foreground" />
         {unread > 0 && (
           <span
-            className="absolute top-1.5 right-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-foreground"
+            // Left anchoring above/right of the 16px icon in its 36px button lets wider counts grow away.
+            className="absolute -top-1 left-5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-foreground"
             aria-hidden="true"
           >
             {unread > 99 ? '99+' : unread}

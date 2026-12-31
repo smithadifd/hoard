@@ -63,7 +63,7 @@ export default function ValueReceivedChart({ data }: ValueReceivedChartProps) {
   }
 
   return (
-    <div className="flex items-center gap-4">
+    <div className="flex flex-col items-center gap-4 sm:flex-row">
       <div className="relative h-[200px] w-[200px] shrink-0">
         <ResponsiveContainer width="100%" height="100%">
           <PieChart>
@@ -91,7 +91,7 @@ export default function ValueReceivedChart({ data }: ValueReceivedChartProps) {
         </div>
       </div>
 
-      <ul className="flex-1 space-y-1.5">
+      <ul className="w-full min-w-0 space-y-1.5 sm:w-auto sm:flex-1">
         {slices.map((s) => (
           <li key={s.bucket} className="flex items-center gap-2 text-sm">
             <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ backgroundColor: s.color }} />
