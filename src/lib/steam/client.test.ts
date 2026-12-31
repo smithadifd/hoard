@@ -120,6 +120,69 @@ describe('SteamClient', () => {
     });
   });
 
+  describe('getWishlistItemCount', () => {
+    it.each([0, 3])('returns a valid count of %i without sending an API key', async (count) => {
+      const fetchMock = vi.spyOn(global, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify({ response: { count } })),
+      );
+      await expect(client.getWishlistItemCount()).resolves.toBe(count);
+      const url = new URL(fetchMock.mock.calls[0][0] as string);
+      expect(url.pathname).toBe('/IWishlistService/GetWishlistItemCount/v1/');
+      expect(url.searchParams.get('steamid')).toBe('76561198012345678');
+      expect(url.searchParams.get('format')).toBe('json');
+      expect(url.searchParams.has('key')).toBe(false);
+    });
+
+    it.each([
+      ['no response', {}],
+      ['null body', null],
+      ['null response', { response: null }],
+      ['non-object response', { response: 2 }],
+      ['no count', { response: {} }],
+      ['null count', { response: { count: null } }],
+      ['string count', { response: { count: '3' } }],
+      ['boolean count', { response: { count: true } }],
+      ['negative count', { response: { count: -1 } }],
+      ['fractional count', { response: { count: 1.5 } }],
+    ])('returns null for %s', async (_label, body) => {
+      vi.spyOn(global, 'fetch').mockResolvedValue(new Response(JSON.stringify(body)));
+      await expect(client.getWishlistItemCount()).resolves.toBeNull();
+    });
+
+    it('returns null for an HTTP error even if its body contains a count', async () => {
+      vi.spyOn(global, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify({ response: { count: 3 } }), { status: 503 }),
+      );
+      await expect(client.getWishlistItemCount()).resolves.toBeNull();
+    });
+
+    it('returns null for a network error', async () => {
+      vi.spyOn(global, 'fetch').mockRejectedValue(new TypeError('fixture network failure'));
+      await expect(client.getWishlistItemCount()).resolves.toBeNull();
+    });
+
+    it('returns null for a non-JSON body', async () => {
+      vi.spyOn(global, 'fetch').mockResolvedValue(new Response('<html>unavailable</html>'));
+      await expect(client.getWishlistItemCount()).resolves.toBeNull();
+    });
+
+    it('returns null when the request times out', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.spyOn(global, 'fetch').mockImplementation((_url, init) => {
+          const { promise, reject } = Promise.withResolvers<Response>();
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('Timed out', 'AbortError')));
+          return promise;
+        });
+        const result = client.getWishlistItemCount();
+        await vi.advanceTimersByTimeAsync(30_000);
+        await expect(result).resolves.toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   describe('getAppDetails', () => {
     it('parses valid response', async () => {
       vi.spyOn(global, 'fetch').mockResolvedValue(

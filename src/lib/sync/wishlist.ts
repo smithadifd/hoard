@@ -6,7 +6,7 @@
  * For games not already in the DB, we fetch names from Steam appdetails.
  */
 
-import { eq, and, sql } from 'drizzle-orm';
+import { eq, and, inArray, sql } from 'drizzle-orm';
 import { getSteamClient, getAndResetSteamApiCalls } from '../steam/client';
 import {
   upsertGameFromSteam,
@@ -92,7 +92,7 @@ export async function syncWishlist(onProgress?: ProgressCallback, signal?: Abort
         console.log(`[WishlistSync] Cancelled after ${processed} games`);
         break;
       }
-      // Skip games the user has locally removed
+      // Keep a removal until a confirmed whole Steam answer has omitted the game.
       if (removedAppIds.has(entry.appid)) {
         skipped++;
         onProgress?.(processed + skipped, total, { gameName: '[skipped — locally removed]' });
@@ -196,6 +196,40 @@ export async function syncWishlist(onProgress?: ProgressCallback, signal?: Abort
       }
       if (removedCount > 0) {
         console.log(`[WishlistSync] Removed ${removedCount} game(s) no longer on Steam wishlist`);
+      }
+
+      const absentRemoved = db
+        .select({ gameId: userGames.gameId, steamAppId: games.steamAppId })
+        .from(games)
+        .innerJoin(userGames, eq(games.id, userGames.gameId))
+        .where(
+          and(
+            eq(userGames.userId, effectiveUserId),
+            sql`${userGames.wishlistRemovedAt} IS NOT NULL`,
+            eq(userGames.isWishlisted, false),
+            sql`COALESCE(${userGames.isOwned}, 0) = 0`
+          )
+        )
+        .all()
+        .filter((row) => !steamAppIdSet.has(row.steamAppId));
+
+      if (absentRemoved.length > 0) {
+        // The wishlist answer carries no total: a short answer would otherwise
+        // undo a removal made in Hoard. Require Steam's independent item count.
+        const count = await client.getWishlistItemCount();
+        if (count === steamAppIdSet.size && !signal?.aborted) {
+          db.update(userGames)
+            .set({ wishlistRemovedAt: null })
+            .where(and(
+              eq(userGames.userId, effectiveUserId),
+              inArray(userGames.gameId, absentRemoved.map((row) => row.gameId))
+            ))
+            .run();
+        } else {
+          console.warn(
+            `[WishlistSync] Removal stamps kept: count=${count ?? -1} returned=${steamAppIdSet.size} candidates=${absentRemoved.length}`
+          );
+        }
       }
     }
 

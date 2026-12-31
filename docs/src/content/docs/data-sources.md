@@ -19,6 +19,7 @@ Hoard pulls from three external services. Steam and IsThereAnyDeal feed the data
 |---|---|
 | `GET` | `api.steampowered.com/IPlayerService/GetOwnedGames/v1/` |
 | `GET` | `api.steampowered.com/IWishlistService/GetWishlist/v1/` |
+| `GET` | `api.steampowered.com/IWishlistService/GetWishlistItemCount/v1/` |
 | `GET` | `store.steampowered.com/api/appdetails?appids={id}` |
 | `GET` | `api.steampowered.com/IUserReviewsService/GetAppReviews/v1/?appid={id}` |
 
@@ -54,6 +55,7 @@ A too-small re-sample keeps the old median but retries after 2 days (30 days aft
 **Gotchas:**
 
 - The wishlist API (`IWishlistService/GetWishlist/v1`) returns only `appid`, `priority`, and `date_added`. Game names and metadata come from a separate `appdetails` call.
+- A game put back on the Steam wishlist returns at the next sync whose answer Steam's item count confirms as whole.
 - `appdetails` returns `success: false` for unreleased DLC, region-restricted titles, and some delisted games — the client returns `null` and logs the failure.
 - A 400 response from the Web API almost always means the Steam64 ID is wrong (not a 17-digit ID). The error message includes a correction hint.
 
