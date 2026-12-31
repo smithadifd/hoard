@@ -259,6 +259,26 @@ describe('computePriceRecurrence — the current episode', () => {
     expect(analysis.recurrence.lastSeen).toBe(day(85));
   });
 
+  it('a rise within the sale episode is not a new low', () => {
+    const rows = [
+      fill(0, 'A', 9), fill(1, 'A', 20),
+      fill(90, 'A', 8), fill(94, 'A', 8.03), live(96, 'A', 8.03),
+    ];
+    const analysis = analyzePriceRecurrence(input(rows));
+    expect(analysis.episodeStart).toBe(day(90));
+    expect(analysis.recurrence).toMatchObject({ kind: 'none', previousLow: null });
+  });
+
+  it('a drop held for several days within the sale episode is still a new low', () => {
+    const rows = [
+      fill(0, 'A', 9), fill(1, 'A', 20),
+      fill(90, 'A', 8.03), fill(94, 'A', 8), live(96, 'A', 8),
+    ];
+    const analysis = analyzePriceRecurrence(input(rows));
+    expect(analysis.episodeStart).toBe(day(90));
+    expect(analysis.recurrence).toMatchObject({ kind: 'new', previousLow: 9 });
+  });
+
   it('a lower day breaks the current episode and remains in the record', () => {
     const flash = analyzePriceRecurrence(input([
       fill(0, 'A', 10), fill(98, 'A', 8), live(99, 'A', 2), live(100, 'A', 8),
@@ -270,7 +290,7 @@ describe('computePriceRecurrence — the current episode', () => {
       fill(0, 'A', 20), fill(98, 'A', 9.8), live(100, 'A', 10),
     ]));
     expect(atLowerEdge.episodeStart).toBe(day(98));
-    expect(atLowerEdge.recurrence).toMatchObject({ kind: 'new', previousLow: 20 });
+    expect(atLowerEdge.recurrence).toMatchObject({ kind: 'none', previousLow: null });
 
     const belowLowerEdge = analyzePriceRecurrence(input([
       fill(0, 'A', 20), fill(98, 'A', 9.79), live(100, 'A', 10),
