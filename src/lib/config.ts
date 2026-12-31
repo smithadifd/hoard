@@ -66,13 +66,13 @@ export function getConfig(): AppConfig {
       discordOpsWebhookUrl: process.env.DISCORD_OPS_WEBHOOK_URL || '',
       appUrl: process.env.NEXT_PUBLIC_APP_URL || 'https://hoard.home',
       cronPriceCheck: process.env.CRON_PRICE_CHECK || '0 */12 * * *',
-      cronLibrarySync: process.env.CRON_LIBRARY_SYNC || '0 3 * * *',
-      cronWishlistSync: process.env.CRON_WISHLIST_SYNC || '0 1 * * *',
+      cronLibrarySync: process.env.CRON_LIBRARY_SYNC || '0 */3 * * *',
+      cronWishlistSync: process.env.CRON_WISHLIST_SYNC || '15 */3 * * *',
       // Weekly — metadata_refresh now handles wishlisted/owned daily; reviews.ts
       // retains unique coverage for lookup-sourced rows (Global Search) and
       // watchlist-only games that the metadata drain never visits.
       cronReviewSync: process.env.CRON_REVIEW_SYNC || '0 4 * * 0',
-      // Daily off-peak, clear of the other Steam syncs (wishlist 1am, library 3am). Capped at 50 games/run, so a fresh wishlist drains over a few nights.
+      // Daily off-peak, at a minute neither the library sync (:00) nor the wishlist sync (:15) starts on. Capped at 50 games/run, so a fresh wishlist drains over a few nights.
       cronSteamPlaytimeSync: process.env.CRON_STEAM_PLAYTIME_SYNC || '30 2 * * *',
       cronPriceHistoryBackfill: process.env.CRON_PRICE_HISTORY_BACKFILL || '0 5 * * *',
       cronMetadataRefresh: process.env.CRON_METADATA_REFRESH || '0 6 * * *',

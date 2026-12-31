@@ -189,10 +189,10 @@ The deal score says how good a price is. A separate rule says whether that price
 | Kind | When |
 |------|------|
 | `unknown` | The history cannot be trusted: its reach falls short of launch, it has fewer snapshots than the `min_snapshots_for_atl_alert` floor (default 3), or, without a full backfill, it has a gap of more than 14 days with no row. |
-| `none` | The current price is free, or not on sale with the regular price unchanged. |
+| `none` | The current price is free, not on sale with the regular price unchanged, or would be `new` but an earlier day in the episode was cheaper. |
 | `regular-reduced` | Not on sale, and the regular price is below the store's earlier regular price. |
 | `first-recorded` | No day before the current episode. Never `new`: there is nothing to beat. |
-| `new` | The current price is strictly below `previousLow`, the lowest day before the current episode. |
+| `new` | The current price is strictly below `previousLow`, the lowest day before the current episode, and no earlier day in the episode was cheaper. |
 | `repeat` | Otherwise. `priorEpisodes` counts the earlier episodes (this is time `priorEpisodes + 1`) and `lastSeen` is the last day of the latest one. |
 
 A backfill stamp alone does not waive continuity: it also records give-ups and empty pulls. The waiver requires a stamp, zero consecutive misses, and usable USD backfill rows that reach a known launch under the history-reach rule. Otherwise the gap check still applies.

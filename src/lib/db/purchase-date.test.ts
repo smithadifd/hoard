@@ -106,6 +106,31 @@ describe('purchase date — detection (capturePurchaseDateSuggestions)', () => {
     expect(row(gameId)?.purchasedAtSuggested).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
+  it.each([
+    { zone: 'America/New_York', offset: 240, day: 14, expected: '2026-06-14' },
+    { zone: 'UTC', offset: 0, day: 15, expected: '2026-06-15' },
+  ])('uses the server-local detection day in $zone', ({ zone, offset, day, expected }) => {
+    const previousZone = process.env.TZ;
+    try {
+      process.env.TZ = zone;
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-06-15T01:30:00Z'));
+      expect(new Date().getTimezoneOffset()).toBe(offset);
+      expect(new Date().getDate()).toBe(day);
+      const gameId = seedGame(testDb, { title: 'Lantern Orchard', steamAppId: 14 });
+      seedUserGame(testDb, gameId, { isOwned: true });
+
+      capturePurchaseDateSuggestions([gameId], 'default');
+
+      expect(row(gameId)?.purchasedAtSuggested).toBe(expected);
+      expect(row(gameId)?.purchasedAt).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      if (previousZone === undefined) delete process.env.TZ;
+      else process.env.TZ = previousZone;
+    }
+  });
+
   it('a resync leaves a confirmed purchase date unchanged and adds no suggestion', () => {
     const gameId = seedGame(testDb, { title: 'Game', steamAppId: 12 });
     seedUserGame(testDb, gameId, { isOwned: true, pricePaid: 20, purchasedAt: '2015-03-02' });

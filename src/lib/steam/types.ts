@@ -34,6 +34,12 @@ export interface SteamWishlistResponse {
   };
 }
 
+export interface SteamWishlistItemCountResponse {
+  response: {
+    count: number;
+  };
+}
+
 export interface SteamWishlistEntry {
   appid: number;
   priority: number;

@@ -19,6 +19,7 @@ Hoard pulls from three external services. Steam and IsThereAnyDeal feed the data
 |---|---|
 | `GET` | `api.steampowered.com/IPlayerService/GetOwnedGames/v1/` |
 | `GET` | `api.steampowered.com/IWishlistService/GetWishlist/v1/` |
+| `GET` | `api.steampowered.com/IWishlistService/GetWishlistItemCount/v1/` |
 | `GET` | `store.steampowered.com/api/appdetails?appids={id}` |
 | `GET` | `api.steampowered.com/IUserReviewsService/GetAppReviews/v1/?appid={id}` |
 
@@ -30,7 +31,7 @@ Hoard pulls from three external services. Steam and IsThereAnyDeal feed the data
 
 **Stale threshold:** review data refreshes after 30 days in the weekly review sync. The daily metadata refresh also pulls review summaries, 100 wishlisted or owned games per run in least-recently-checked order. Library and wishlist sync on every scheduled run (no staleness guard — they're lightweight list calls).
 
-**Default schedule:** library sync at 3:00 am daily (`CRON_LIBRARY_SYNC`); wishlist sync at 1:00 am daily (`CRON_WISHLIST_SYNC`); review enrichment weekly on Sunday at 4:00 am (`CRON_REVIEW_SYNC`); metadata refresh at 6:00 am daily (`CRON_METADATA_REFRESH`).
+**Default schedule:** library sync every three hours at minute 0 (`CRON_LIBRARY_SYNC`); wishlist sync every three hours at minute 15 (`CRON_WISHLIST_SYNC`); review enrichment weekly on Sunday at 4:00 am (`CRON_REVIEW_SYNC`); metadata refresh at 6:00 am daily (`CRON_METADATA_REFRESH`).
 
 **Reviewer playtime:** the reviewers' median is the median total playtime of up to 200 sampled reviewers, kept only when at least 20 reviews have playtime. It is how long reviewers played, not the game's length: Hoard uses it for the purchase $/hour (see [Purchase basis](/architecture/scoring-engine/#purchase-basis)) and labels it "reviewers' median playtime", never "main story" or "time to beat". The `steam-playtime` job (2:30 am daily, `CRON_STEAM_PLAYTIME_SYNC`, 50 games per run) and the game page sample on the same schedule: a game with no median retries every 2 days, and after 3 misses every 30 days; a stored median is re-sampled weekly for the first 90 days after launch, then every 90 days. Games Steam lists as unreleased are never sampled.
 
@@ -54,6 +55,7 @@ A too-small re-sample keeps the old median but retries after 2 days (30 days aft
 **Gotchas:**
 
 - The wishlist API (`IWishlistService/GetWishlist/v1`) returns only `appid`, `priority`, and `date_added`. Game names and metadata come from a separate `appdetails` call.
+- A game taken off the Steam wishlist can be added back: the removal is forgotten at a sync that no longer lists the game, once Steam's item count confirms that answer as whole. A game that was added back before this could happen stays skipped; **Add to Wishlist** on its page restores it.
 - `appdetails` returns `success: false` for unreleased DLC, region-restricted titles, and some delisted games — the client returns `null` and logs the failure.
 - A 400 response from the Web API almost always means the Steam64 ID is wrong (not a 17-digit ID). The error message includes a correction hint.
 

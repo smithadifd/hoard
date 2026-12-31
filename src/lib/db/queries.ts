@@ -114,6 +114,7 @@ import { DEFAULT_PREFERENCES, NOTIFICATION_CATEGORIES } from '@/lib/notification
 import { curateDisplayTags } from '@/lib/utils/tags';
 import { SECRET_SETTING_KEYS } from '@/lib/validations';
 import { encryptSecret, decryptSecret } from '@/lib/settings/secrets';
+import { localDateKey } from '@/lib/utils/local-date';
 
 // Secret-valued setting keys are encrypted at rest (field-level, versioned —
 // see src/lib/settings/secrets.ts). Non-secret keys (scoring weights, etc.) are
@@ -1072,7 +1073,7 @@ export function capturePricePaidSuggestions(
 /**
  * Record the purchase-detection date as a *suggested* purchase date for games
  * the library sync just saw become owned (wishlist→owned, or a net-new owned
- * add). The date (YYYY-MM-DD, default today in UTC) only prefills the confirm
+ * add). The date (YYYY-MM-DD, default the server-local day) only prefills the confirm
  * step beside the price; it is never read as a purchase date, and it becomes
  * `purchasedAt` only when the user confirms it.
  *
@@ -1085,7 +1086,7 @@ export function capturePricePaidSuggestions(
 export function capturePurchaseDateSuggestions(
   gameIds: number[],
   userId: string,
-  detectedOn: string = new Date().toISOString().slice(0, 10),
+  detectedOn: string = localDateKey(new Date()),
 ): number {
   if (gameIds.length === 0) return 0;
   const db = getDb();
