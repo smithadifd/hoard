@@ -4,11 +4,33 @@ import { spawn, execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, existsSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import Database from 'better-sqlite3';
 
 const root = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '../..'));
+
+test('the recorder never leaves a half-written record to be read', { timeout: 60_000 }, async () => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'hoard-recorder-')));
+  const recorder = pathToFileURL(join(root, 'scripts/tests/fixtures/test-mode-recorder.mjs'));
+  // Rewrite every millisecond instead of every 100, so that a short read loop is sure to meet a write.
+  const faster = 'data:text/javascript,const real = globalThis.setInterval; globalThis.setInterval = (run) => real(run, 1);';
+  const writer = spawn(process.execPath, [`--import=${faster}`, `--import=${recorder}`, '--eval', 'setTimeout(() => {}, 60_000)'],
+    { env: { PATH: process.env.PATH, HOARD_RECORDER_DIR: directory, HOARD_TEST_CONTEXT: 'recorder-check' }, stdio: 'inherit' });
+  const exited = new Promise((resolve) => writer.once('exit', resolve));
+  try {
+    const record = join(directory, `${writer.pid}.json`);
+    for (let i = 0; i < 200 && !existsSync(record); i++) await delay(50);
+    const end = Date.now() + 2000;
+    while (Date.now() < end) JSON.parse(readFileSync(record, 'utf8'));
+    await delay(100);
+    assert.equal(writer.exitCode, null, 'the writer was still rewriting the record');
+  } finally {
+    writer.kill();
+    await exited;
+    rmSync(directory, { recursive: true });
+  }
+});
 
 test('offline fixture app signs in, writes and reads without jobs, notices or outside attempts', { timeout: 240_000 }, async () => {
   const treeBefore = execFileSync('git', ['status', '--porcelain', '--untracked-files=normal'], { cwd: root, encoding: 'utf8' });

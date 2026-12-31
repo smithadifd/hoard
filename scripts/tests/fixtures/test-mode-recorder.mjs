@@ -1,9 +1,10 @@
 import net from 'node:net';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
-import { appendFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { threadId } from 'node:worker_threads';
 
 const directory = process.env.HOARD_RECORDER_DIR;
 if (!directory) throw new Error('Recorder directory is required');
@@ -47,7 +48,9 @@ syncBuiltinESMExports();
 const snapshot = () => {
   const registry = globalThis[Symbol.for('hoard.scheduler.tasks')];
   const fetches = globalThis[Symbol.for('hoard.test.fetch')];
-  writeFileSync(join(directory, `${process.pid}.json`), JSON.stringify({
+  // Written whole, then renamed: the test reads these files while this process is still rewriting them.
+  const file = join(directory, `${process.pid}.json`);
+  writeFileSync(`${file}.${threadId}.tmp`, JSON.stringify({
     jobs: registry?.size ?? 0,
     notices: fetches?.discord ?? 0,
     refused: fetches?.refused ?? 0,
@@ -55,6 +58,7 @@ const snapshot = () => {
     serving: process.argv.includes('start'),
     listeners,
   }));
+  renameSync(`${file}.${threadId}.tmp`, file);
 };
 if (process.env.HOARD_TEST_CONTEXT) {
   snapshot();
