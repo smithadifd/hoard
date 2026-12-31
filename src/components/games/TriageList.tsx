@@ -9,7 +9,7 @@ import { TriageCard } from './TriageCard';
 import { TriageHltbEditor } from './TriageHltbEditor';
 import { Toast } from '@/components/ui/Toast';
 import type { ToastData } from '@/components/ui/Toast';
-import type { TriageGame } from '@/app/triage/types';
+import type { TriageGame } from '@/app/(app)/triage/types';
 
 interface TriageListProps {
   initialGames: TriageGame[];

@@ -6,7 +6,7 @@ import { Star, Clock, Users, ChevronLeft, ChevronRight, Ban, HelpCircle } from '
 import { GameImage } from './GameImage';
 import { TriageHltbEditor } from './TriageHltbEditor';
 import { SteamPlaytimeAutoFetch } from './SteamPlaytimeAutoFetch';
-import type { TriageGame } from '@/app/triage/types';
+import type { TriageGame } from '@/app/(app)/triage/types';
 
 interface TriageCardProps {
   game: TriageGame;
