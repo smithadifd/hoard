@@ -37,7 +37,7 @@ vi.mock('recharts', () => ({
   CartesianGrid: () => null,
 }));
 
-import DealsPage from '@/app/deals/page';
+import DealsPage from '@/app/(app)/deals/page';
 import { GameCard } from '@/components/games/GameCard';
 import { getEnrichedGames, getPriceHistory } from '@/lib/db/queries';
 import GameDetailPage from './page';

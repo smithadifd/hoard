@@ -1180,7 +1180,7 @@ export function getPendingPricePaidSuggestions(userId: string): PendingPriceSugg
 /**
  * Whether the price-paid *suggestion* feature is enabled. Mirrors the exact read
  * used by the sync capture (src/lib/sync/library.ts) and the settings UI
- * (src/app/settings/alerts/page.tsx): the feature defaults ON, and only an
+ * (src/app/(app)/settings/alerts/page.tsx): the feature defaults ON, and only an
  * explicit 'false' turns it off. When off, the sync stops capturing NEW
  * suggestions — but rows captured while it was on persist in the DB, so every
  * READ surface must gate on this too or it would keep exposing the feature the
