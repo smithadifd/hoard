@@ -55,7 +55,7 @@ A too-small re-sample keeps the old median but retries after 2 days (30 days aft
 **Gotchas:**
 
 - The wishlist API (`IWishlistService/GetWishlist/v1`) returns only `appid`, `priority`, and `date_added`. Game names and metadata come from a separate `appdetails` call.
-- A game put back on the Steam wishlist returns at the next sync whose answer Steam's item count confirms as whole.
+- A game taken off the Steam wishlist can be added back: the removal is forgotten at a sync that no longer lists the game, once Steam's item count confirms that answer as whole. A game that was added back before this could happen stays skipped; **Add to Wishlist** on its page restores it.
 - `appdetails` returns `success: false` for unreleased DLC, region-restricted titles, and some delisted games — the client returns `null` and logs the failure.
 - A 400 response from the Web API almost always means the Steam64 ID is wrong (not a 17-digit ID). The error message includes a correction hint.
 
