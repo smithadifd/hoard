@@ -46,8 +46,8 @@ Tasks are registered and started in `src/instrumentation.ts`, which Next.js runs
 | Task name | Default schedule | Override env var | Notes |
 |---|---|---|---|
 | `price-check` | `0 */12 * * *` (every 12 h) | `CRON_PRICE_CHECK` | Chains into alert check + release status check on completion |
-| `library-sync` | `0 3 * * *` (3 am daily) | `CRON_LIBRARY_SYNC` | |
-| `wishlist-sync` | `0 1 * * *` (1 am daily) | `CRON_WISHLIST_SYNC` | |
+| `library-sync` | `0 */3 * * *` (every three hours, minute 0) | `CRON_LIBRARY_SYNC` | |
+| `wishlist-sync` | `15 */3 * * *` (every three hours, minute 15) | `CRON_WISHLIST_SYNC` | |
 | `review-enrichment` | `0 4 * * 0` (4 am Sunday) | `CRON_REVIEW_SYNC` | Processes up to 100 games per run; stale after 30 days |
 | `steam-playtime` | `30 2 * * *` (2:30 am daily) | `CRON_STEAM_PLAYTIME_SYNC` | Samples reviewer playtime for up to 50 games per run, wishlist first with 10 places kept for owned games; stops when Steam throttles; re-samples weekly for 90 days after launch |
 | `metadata-refresh` | `0 6 * * *` (6 am daily) | `CRON_METADATA_REFRESH` | Release, Early Access and review fields for 100 games per run; recently launched games first |

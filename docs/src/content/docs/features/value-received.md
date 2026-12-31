@@ -44,7 +44,7 @@ Prices are assumed to be in USD, matching the rest of Hoard's pricing.
 
 Beside the price, an optional **Date bought** field records when you bought the game. It is separate from the moment you typed the price in: a back-catalogue game priced today keeps the date you actually bought it, or no date at all. Leave it empty when you don't know it (gifts and free claims can look like purchases, so it is never required); an empty date means *unknown*, and Hoard never fills it from the date a price was saved or a game was first wishlisted. Correcting the price later, or a library sync, never changes a date you saved.
 
-When the library sync detects a purchase it prefills the field with the detection date, but that date is only a suggestion until you confirm it on the detail page or the pending-prices list.
+When the library sync detects a purchase it prefills the field with the detection date in the server's time zone, but that date is only a suggestion until you confirm it on the detail page or the pending-prices list.
 
 Upgrading from an earlier version carries over only a stored value that is already a bare `YYYY-MM-DD` date; every other game starts with an unknown purchase date.
 

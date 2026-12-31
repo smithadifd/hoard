@@ -17,7 +17,7 @@ services:
       - DISCORD_WEBHOOK_URL=${DISCORD_WEBHOOK_URL:-}
       - NEXT_PUBLIC_APP_URL=${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
       - CRON_PRICE_CHECK=${CRON_PRICE_CHECK:-0 */12 * * *}
-      - CRON_LIBRARY_SYNC=${CRON_LIBRARY_SYNC:-0 3 * * *}
+      - CRON_LIBRARY_SYNC=${CRON_LIBRARY_SYNC:-0 */3 * * *}
     volumes:
       - ./:/app
       - /app/node_modules
