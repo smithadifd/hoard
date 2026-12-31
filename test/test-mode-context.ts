@@ -41,7 +41,7 @@ export function launchFixtureRun(overrides: Record<string, string | undefined> =
     console.log(JSON.stringify(prepareFixtureRun()));
   `], {
     cwd: root, encoding: 'utf8',
-    env: { PATH: process.env.PATH, HOARD_TEST_MODE: 'true', HOARD_TEST_DB: database, ...overrides },
+    env: { NODE_ENV: 'test', PATH: process.env.PATH, HOARD_TEST_MODE: 'true', HOARD_TEST_DB: database, ...overrides },
   });
   return { result, database, root };
 }
