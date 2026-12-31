@@ -308,7 +308,7 @@ export function GameFilters({
 
           {/* Genre Multi-Select */}
           {availableGenres && availableGenres.length > 0 && (
-            <div className="space-y-1 relative col-span-2" ref={genreRef}>
+            <div className="space-y-1 relative sm:col-span-2" ref={genreRef}>
               <label className="text-xs font-medium text-muted-foreground">Genres</label>
               <button
                 onClick={() => setGenreDropdownOpen(!genreDropdownOpen)}

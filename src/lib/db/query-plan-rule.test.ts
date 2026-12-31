@@ -29,10 +29,10 @@ import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import BacklogPage from '@/app/backlog/page';
-import DealsPage from '@/app/deals/page';
-import GameDetailPage from '@/app/games/[id]/page';
-import WishlistPage from '@/app/wishlist/page';
+import BacklogPage from '@/app/(app)/backlog/page';
+import DealsPage from '@/app/(app)/deals/page';
+import GameDetailPage from '@/app/(app)/games/[id]/page';
+import WishlistPage from '@/app/(app)/wishlist/page';
 import { libraryFilters } from '@/lib/pageReads/library';
 import type { GameFilters } from '@/types';
 import { ensureSchema } from './index';
@@ -290,19 +290,19 @@ const VARIANTS: Params[] = [
 /** The pages that have no list in src/lib/pageReads: the page itself runs, with these parameters. */
 const PAGES: Record<string, { file: string; open: () => Promise<unknown> }> = {
   wishlist: {
-    file: 'src/app/wishlist/page.tsx',
+    file: 'src/app/(app)/wishlist/page.tsx',
     open: () => each(VARIANTS, (params) => WishlistPage({ searchParams: Promise.resolve(params) })),
   },
   deals: {
-    file: 'src/app/deals/page.tsx',
+    file: 'src/app/(app)/deals/page.tsx',
     open: () => each([{}, { days: '90' }], (params) => DealsPage({ searchParams: Promise.resolve(params) })),
   },
   backlog: {
-    file: 'src/app/backlog/page.tsx',
+    file: 'src/app/(app)/backlog/page.tsx',
     open: () => each(VARIANTS, (params) => BacklogPage({ searchParams: Promise.resolve(params) })),
   },
   game: {
-    file: 'src/app/games/[id]/page.tsx',
+    file: 'src/app/(app)/games/[id]/page.tsx',
     open: () => GameDetailPage({ params: Promise.resolve({ id: '1' }), searchParams: Promise.resolve({}) }),
   },
 };

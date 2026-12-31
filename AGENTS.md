@@ -244,7 +244,7 @@ Deploys stay from `main` by `scripts/deploy.sh`, unchanged: a release or tag dep
   - a page calling the app's own API over HTTP;
   - code outside the page tree that no page imports, such as `src/proxy.ts` and `src/instrumentation.ts`;
   - a module loader reached by a string key, such as `process['getBuiltinModule']`;
-  - pages, layouts and similar files in a route group (`src/app/(name)/`), unless the group is inside a slot.
+  - pages, layouts and similar files in route groups other than `src/app/(app)/`, unless the group is inside a slot. The `(app)` group is followed.
 - **`proxy.ts`, not `middleware.ts`.** Next 16 renamed it (same API, Node runtime). Auth, rate
   limiting, CSP nonce, and demo blocking all live there.
 - **Clients are server-only.** Never import a `src/lib/{source}/client.ts` from a `'use client'`
