@@ -65,8 +65,8 @@ export function getConfig(): AppConfig {
       discordOpsWebhookUrl: process.env.DISCORD_OPS_WEBHOOK_URL || '',
       appUrl: process.env.NEXT_PUBLIC_APP_URL || 'https://hoard.home',
       cronPriceCheck: process.env.CRON_PRICE_CHECK || '0 */12 * * *',
-      cronLibrarySync: process.env.CRON_LIBRARY_SYNC || '0 3 * * *',
-      cronWishlistSync: process.env.CRON_WISHLIST_SYNC || '0 1 * * *',
+      cronLibrarySync: process.env.CRON_LIBRARY_SYNC || '0 */3 * * *',
+      cronWishlistSync: process.env.CRON_WISHLIST_SYNC || '15 */3 * * *',
       // Weekly — metadata_refresh now handles wishlisted/owned daily; reviews.ts
       // retains unique coverage for lookup-sourced rows (Global Search) and
       // watchlist-only games that the metadata drain never visits.

@@ -122,8 +122,8 @@ The wizard's drain is a one-time accelerator. From then on, cron keeps everythin
 
 | Task | Default schedule |
 |---|---|
-| Library sync | 3 am daily |
-| Wishlist sync | 1 am daily |
+| Library sync | Every three hours, minute 0 |
+| Wishlist sync | Every three hours, minute 15 |
 | Price check | Every 12 hours |
 | Steam reviewer hours | 2:30 am daily |
 | Review enrichment | 4 am Tuesday and Friday |

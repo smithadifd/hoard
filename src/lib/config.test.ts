@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { decryptSecret } from './settings/secrets';
 
 // Must use dynamic imports to reset module-level cache between tests
@@ -32,6 +33,7 @@ describe('getConfig', () => {
     delete process.env.NEXT_PUBLIC_APP_URL;
     delete process.env.CRON_PRICE_CHECK;
     delete process.env.CRON_LIBRARY_SYNC;
+    delete process.env.CRON_WISHLIST_SYNC;
     delete process.env.CRON_REVIEW_SYNC;
     delete process.env.ALERT_THROTTLE_HOURS;
     delete process.env.ATL_DIGEST_HOUR;
@@ -72,10 +74,20 @@ describe('getConfig', () => {
     const config = getConfig();
 
     expect(config.cronPriceCheck).toBe('0 */12 * * *');
-    expect(config.cronLibrarySync).toBe('0 3 * * *');
+    expect(config.cronLibrarySync).toBe('0 */3 * * *');
+    expect(config.cronWishlistSync).toBe('15 */3 * * *');
     expect('cronHltbSync' in config).toBe(false);
     expect(config.cronReviewSync).toBe('0 4 * * 0');
     expect(config.cronBackup).toBe('0 4 * * *');
+  });
+
+  it('keeps both compose library fallbacks equal to the config default', async () => {
+    const { getConfig } = await loadConfig();
+    for (const file of ['docker-compose.yml', 'docker-compose.prod.yml']) {
+      const contents = readFileSync(file, 'utf8');
+      const fallback = contents.match(/CRON_LIBRARY_SYNC=\$\{CRON_LIBRARY_SYNC:-([^}]+)\}/)?.[1];
+      expect(fallback, file).toBe(getConfig().cronLibrarySync);
+    }
   });
 
   it('reads custom cron schedules from env', async () => {
