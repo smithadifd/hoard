@@ -13,6 +13,7 @@ import { getEffectiveConfig } from '../config';
 import type {
   SteamOwnedGamesResponse,
   SteamWishlistResponse,
+  SteamWishlistItemCountResponse,
   SteamWishlistEntry,
   SteamAppDetails,
   SteamReviewQuerySummary,
@@ -192,6 +193,24 @@ export class SteamClient {
       throw new Error('Steam Wishlist API returned an unexpected response shape ("items" is not a list)');
     }
     return items ?? [];
+  }
+
+  /** Read the independent wishlist total; an unreadable answer cannot confirm completeness. */
+  async getWishlistItemCount(): Promise<number | null> {
+    try {
+      const { userId } = this.getCredentials();
+      const url = new URL(`${STEAM_API_BASE}/IWishlistService/GetWishlistItemCount/v1/`);
+      url.searchParams.set('steamid', userId);
+      url.searchParams.set('format', 'json');
+
+      const response = await this.fetchWithTimeout(url.toString());
+      if (!response.ok) return null;
+      const data: SteamWishlistItemCountResponse = await response.json();
+      const count = data?.response?.count;
+      return typeof count === 'number' && Number.isInteger(count) && count >= 0 ? count : null;
+    } catch {
+      return null;
+    }
   }
 
   /**
