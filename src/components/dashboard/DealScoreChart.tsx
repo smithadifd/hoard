@@ -68,7 +68,7 @@ export default function DealScoreChart({ data }: DealScoreChartProps) {
             allowDecimals={false}
           />
           <Tooltip content={<CustomTooltip />} cursor={{ fill: 'rgba(255,255,255,0.04)' }} />
-          <Bar dataKey="count" radius={[4, 4, 0, 0]} maxBarSize={48}>
+          <Bar dataKey="count" radius={[4, 4, 0, 0]} maxBarSize={48} isAnimationActive={false}>
             {filledData.map((entry) => (
               <Cell key={entry.bucket} fill={BUCKET_COLORS[entry.bucket] ?? '#888'} />
             ))}

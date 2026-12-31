@@ -277,9 +277,9 @@ export function SourceDetailSheet({ sourceKey, health, onClose }: SourceDetailSh
                           allowDecimals={false}
                         />
                         <Tooltip content={<RollupTooltip />} cursor={{ fill: 'rgba(255,255,255,0.04)' }} />
-                        <Bar dataKey="succeeded" stackId="a" fill={STATUS_COLORS.success} radius={[0, 0, 0, 0]} />
-                        <Bar dataKey="partial" stackId="a" fill={STATUS_COLORS.partial} radius={[0, 0, 0, 0]} />
-                        <Bar dataKey="errored" stackId="a" fill={STATUS_COLORS.error} radius={[4, 4, 0, 0]} />
+                        <Bar dataKey="succeeded" stackId="a" fill={STATUS_COLORS.success} radius={[0, 0, 0, 0]} isAnimationActive={false} />
+                        <Bar dataKey="partial" stackId="a" fill={STATUS_COLORS.partial} radius={[0, 0, 0, 0]} isAnimationActive={false} />
+                        <Bar dataKey="errored" stackId="a" fill={STATUS_COLORS.error} radius={[4, 4, 0, 0]} isAnimationActive={false} />
                       </BarChart>
                     </ResponsiveContainer>
                   </div>
