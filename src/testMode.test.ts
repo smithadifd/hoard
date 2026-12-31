@@ -152,9 +152,10 @@ describe('test-mode admission', () => {
   });
   it('read-only database maintenance refuses before opening anything', async () => {
     vi.stubEnv('HOARD_TEST_MODE', 'true');
-    const { value } = context();
+    const missing = join(mkdtempSync(join(root, 'absent-')), 'missing.db');
     const { openDbReadOnly } = await import('@/lib/db');
-    expect(() => openDbReadOnly(value.database)).toThrow('Read-only database maintenance is unavailable in test mode');
+    expect(() => openDbReadOnly(missing)).toThrow('Read-only database maintenance is unavailable in test mode');
+    expect(existsSync(missing)).toBe(false);
   });
   it('maintenance and deployment entry points refuse before live work', () => {
     for (const script of ['scripts/deploy.sh', 'scripts/deploy-demo.sh']) {
