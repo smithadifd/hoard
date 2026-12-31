@@ -3,9 +3,9 @@
 import { useEffect } from 'react';
 
 /**
- * Root segment error boundary. Catches render/runtime errors in any page under
- * `src/app/` (dashboard, library, games/[id], settings, …) and offers in-app
- * recovery instead of falling through to Next's default error screen.
+ * Shared error screen for the root segment and the signed-in (app) segment.
+ * The latter catches page errors inside LayoutShell so navigation stays visible.
+ * Both offer in-app recovery instead of Next's default error screen.
  */
 export default function Error({
   error,

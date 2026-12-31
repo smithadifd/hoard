@@ -8,8 +8,8 @@ import packageJson from '../../../package.json';
 import { DASHBOARD_READS } from './dashboard';
 import { LIBRARY_READS } from './library';
 
-const FRONT_PAGE = 'src/app/page.tsx';
-const LIBRARY_PAGE = 'src/app/library/page.tsx';
+const FRONT_PAGE = 'src/app/(app)/page.tsx';
+const LIBRARY_PAGE = 'src/app/(app)/library/page.tsx';
 const DATABASE = ['src/lib/db/index.ts', 'src/lib/db/queries.ts'];
 
 /** Packages that open a database file themselves, with whatever path follows the name. */
@@ -20,7 +20,7 @@ const DRIVER = /^(better-sqlite3|(node:)?sqlite|drizzle-orm\/better-sqlite3)(\/|
  * convention. A folder that starts with @ is a slot, rendered beside the page.
  */
 const ENTRY =
-  /^src\/app\/(library\/)?(@[^/]+\/(.+\/)?)?(page|default|layout|template|loading|error|global-error|not-found|forbidden|unauthorized)\.[jt]sx?$/;
+  /^src\/app\/(\(app\)\/)?(library\/)?(@[^/]+\/(.+\/)?)?(page|default|layout|template|loading|error|global-error|not-found|forbidden|unauthorized)\.[jt]sx?$/;
 
 /**
  * What the pages and the check take from the shared lists, as `<file>#<name>`.
@@ -41,17 +41,17 @@ const LISTED = [
  * one name only, and one that matches nothing fails the test.
  */
 const EXCEPTIONS: Record<string, string> = {
-  'src/app/layout.tsx -> src/lib/auth-helpers.ts#getSession':
+  'src/app/(app)/layout.tsx -> src/lib/auth-helpers.ts#getSession':
     'The session lookup needs the cookies of a request, which the check does not have.',
-  'src/app/page.tsx -> src/lib/auth-helpers.ts#getSession':
+  'src/app/(app)/page.tsx -> src/lib/auth-helpers.ts#getSession':
     'The session lookup needs the cookies of a request, which the check does not have.',
-  'src/app/library/page.tsx -> src/lib/auth-helpers.ts#getSession':
+  'src/app/(app)/library/page.tsx -> src/lib/auth-helpers.ts#getSession':
     'The session lookup needs the cookies of a request, which the check does not have.',
-  'src/app/page.tsx -> src/lib/onboarding/state.ts#getOnboardingState':
+  'src/app/(app)/page.tsx -> src/lib/onboarding/state.ts#getOnboardingState':
     'Decides on the onboarding redirect before the reads. The checklist read runs the same query.',
-  'src/app/page.tsx -> src/lib/db/queries.ts#getUserGameCount':
+  'src/app/(app)/page.tsx -> src/lib/db/queries.ts#getUserGameCount':
     'Decides on the onboarding redirect before the reads. The checklist read runs the same query.',
-  'src/app/page.tsx -> src/lib/onboarding/state.ts#updateOnboardingState':
+  'src/app/(app)/page.tsx -> src/lib/onboarding/state.ts#updateOnboardingState':
     'Writes, once per upgraded account. The check is read-only.',
 };
 
@@ -244,6 +244,7 @@ describe('the pages read the database only through their shared list', () => {
   it('the root layout and any other file around them', () => {
     const around = entryFiles(sources).filter((file) => file !== FRONT_PAGE && file !== LIBRARY_PAGE);
     expect(around).toContain('src/app/layout.tsx');
+    expect(around).toContain('src/app/(app)/layout.tsx');
     expect(around.flatMap((file) => followImports(file, sources, EXCEPTIONS).problems)).toEqual([]);
   });
 
@@ -255,6 +256,17 @@ describe('the pages read the database only through their shared list', () => {
 
 it('starts at the pages and at every file Next renders around them, and at no other', () => {
   const around = [
+    'src/app/(app)/@panel/default.tsx',
+    'src/app/(app)/@panel/recent/page.tsx',
+    'src/app/(app)/error.tsx',
+    'src/app/(app)/layout.tsx',
+    'src/app/(app)/library/@panel/page.tsx',
+    'src/app/(app)/library/layout.tsx',
+    'src/app/(app)/library/loading.js',
+    'src/app/(app)/library/page.tsx',
+    'src/app/(app)/not-found.tsx',
+    'src/app/(app)/page.tsx',
+    'src/app/(app)/template.tsx',
     'src/app/@panel/default.tsx',
     'src/app/@panel/recent/page.tsx',
     'src/app/error.tsx',
@@ -268,6 +280,11 @@ it('starts at the pages and at every file Next renders around them, and at no ot
     'src/app/template.tsx',
   ];
   const others = [
+    'src/app/(app)/layout.test.tsx',
+    'src/app/(app)/library/pending-prices/page.tsx',
+    'src/app/(app)/settings/layout.tsx',
+    'src/app/(other)/layout.tsx',
+    'src/app/(other)/library/page.tsx',
     'src/app/layout.test.tsx',
     'src/app/library/pending-prices/page.tsx',
     'src/app/settings/layout.tsx',
@@ -290,7 +307,7 @@ export const readMore = () => read();`;
   }
 
   it.each([
-    ['a relative path', `import { read } from '../lib/db/queries';`, 'read'],
+    ['a relative path', `import { read } from '../../lib/db/queries';`, 'read'],
     ['the alias', `import { read } from '@/lib/db/queries';`, 'read'],
     ['double quotes', `import { read } from "@/lib/db/queries";`, 'read'],
     ['several lines', `import {\n  read,\n  other as renamed,\n} from '@/lib/db/queries';`, 'read, other'],
@@ -450,7 +467,7 @@ export const readMore = () => read();`;
 
   it('passes over packages and files that are not code', () => {
     const page = `import Link from 'next/link';\nimport { sql } from 'drizzle-orm';\nimport { join } from 'node:path';\nimport './page.css';`;
-    expect(follow(page, { 'src/app/page.css': `import '@/lib/db/queries';` }).problems).toEqual([]);
+    expect(follow(page, { 'src/app/(app)/page.css': `import '@/lib/db/queries';` }).problems).toEqual([]);
   });
 
   it('ends when modules import each other', () => {
