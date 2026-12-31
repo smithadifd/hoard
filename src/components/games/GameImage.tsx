@@ -23,7 +23,7 @@ export function GameImage({ src, title, alt, ...rest }: GameImageProps) {
     setFailed(false);
   }
 
-  if (!src || failed) {
+  if (process.env.NEXT_PUBLIC_HOARD_TEST_MODE === 'true' || !src || failed) {
     return <GameImagePlaceholder title={title} />;
   }
 
@@ -35,6 +35,14 @@ export function GameImage({ src, title, alt, ...rest }: GameImageProps) {
       {...rest}
     />
   );
+}
+
+/** Preserve direct Image behaviour outside an offline test build. */
+export function OfflineImage(props: ImageProps) {
+  if (process.env.NEXT_PUBLIC_HOARD_TEST_MODE === 'true') {
+    return <GameImagePlaceholder title={props.alt} />;
+  }
+  return <Image {...props} alt={props.alt} />;
 }
 
 function GameImagePlaceholder({ title }: { title: string }) {

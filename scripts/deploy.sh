@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
+case "${HOARD_TEST_MODE:-}" in
+    ''|false) ;;
+    *) printf '%s\n' 'Deployment refuses HOARD_TEST_MODE'; exit 1 ;;
+esac
 
 # ===========================================
 # Hoard - Deploy to the configured host

@@ -1,0 +1,106 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, existsSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+import Database from 'better-sqlite3';
+
+const root = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '../..'));
+
+test('offline fixture app signs in, writes and reads without jobs, notices or outside attempts', { timeout: 240_000 }, async () => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'hoard-process-')));
+  const audit = join(directory, 'audit');
+  mkdirSync(audit);
+  const database = join(directory, 'database', 'fixture.db');
+  const run = 'offline-process-fixture';
+  const recorder = join(root, 'scripts/tests/fixtures/test-mode-recorder.mjs');
+  const child = spawn(process.execPath, ['scripts/test-mode.mjs'], {
+    cwd: root,
+    env: { PATH: process.env.PATH, HOARD_TEST_MODE: 'true', HOARD_TEST_DB: database, HOARD_TEST_RUN: run,
+      HOARD_RECORDER_DIR: audit, HOARD_INHERITED_PROBE: 'must-not-reach-app', NODE_OPTIONS: `--import=${recorder}` },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    detached: true,
+  });
+  let output = '';
+  child.stdout.on('data', (chunk) => { output += chunk; });
+  child.stderr.on('data', (chunk) => { output += chunk; });
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  const origin = 'http://127.0.0.1:3100';
+  const request = (path, options = {}) => fetch(origin + path, { ...options, redirect: 'manual' });
+  try {
+    let ready = false;
+    for (let i = 0; i < 1800; i++) {
+      if (child.exitCode !== null) assert.fail(`Launcher exited before ready: ${output}`);
+      if (output.includes('Fixture sign-in:')) {
+        try {
+          const response = await request('/login');
+          if (response.status === 200) { ready = true; break; }
+        } catch { /* Wait only for this newly started server. */ }
+      }
+      await delay(100);
+    }
+    assert.equal(ready, true, `Fixture server did not become ready: ${output}`);
+    const context = JSON.parse(readFileSync(join(dirname(database), 'launcher.json'), 'utf8'));
+    const loginPage = await (await request('/login')).text();
+    assert.match(loginPage, /TEST MODE/);
+    assert.match(loginPage, /offline-process-fixture/);
+    const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+    assert.ok(loginPage.includes(commit), 'sign-in banner names the built commit');
+    const login = await request('/api/auth/sign-in/email', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: JSON.stringify({ email: context.email, password: context.password }) });
+    assert.equal(login.status, 200, 'fixture account signs in through the real auth handler');
+    const cookies = login.headers.getSetCookie().map((cookie) => cookie.split(';', 1)[0]).join('; ');
+    assert.ok(cookies, 'real sign-in returns a session cookie');
+    const headers = { Cookie: cookies, Origin: origin, 'Content-Type': 'application/json' };
+    const update = await request('/api/games/1', { method: 'PATCH', headers, body: JSON.stringify({ notes: 'Offline fixture write verified' }) });
+    assert.equal(update.status, 200, 'ordinary writes stay enabled');
+    const read = await request('/api/games/1', { headers });
+    assert.equal(read.status, 200);
+    assert.equal((await read.json()).data.notes, 'Offline fixture write verified');
+    for (const path of ['/', '/library', '/library?page=2', '/games/1']) {
+      const page = await request(path, { headers });
+      assert.equal(page.status, 200, `fixture page ${path} renders`);
+      const html = await page.text();
+      assert.match(html, /TEST MODE/);
+      assert.ok(html.includes(run));
+      assert.doesNotMatch(html, /<img[^>]+https?:\/\//, 'no remote image elements');
+      assert.doesNotMatch(html, /fonts\.(googleapis|gstatic)\.com/, 'no hosted fonts');
+      assert.doesNotMatch(html, /<a[^>]+href="(?:https?:|steam:)/, 'external destinations are inert');
+    }
+    const version = await (await request('/api/version')).json();
+    assert.equal(version.testMode, true);
+    assert.equal(version.commit, commit);
+    assert.equal(version.runId, run);
+    assert.equal((await (await request('/api/health')).json()).status, 'healthy');
+    for (const path of ['/api/sync', '/api/onboarding/drain']) {
+      assert.equal((await request(path, { method: 'POST', headers, body: JSON.stringify({ source: 'library', mode: 'full' }) })).status, 403);
+    }
+    const db = new Database(database, { readonly: true, fileMustExist: true });
+    try {
+      assert.equal(db.prepare('SELECT count(*) AS n FROM games').get().n, 60);
+      assert.deepEqual(db.prepare('SELECT sum(is_owned) AS owned, sum(is_wishlisted) AS wishlist, sum(is_watchlisted) AS watchlist FROM user_games').get(), { owned: 36, wishlist: 18, watchlist: 6 });
+      assert.equal(db.prepare('SELECT count(*) AS n FROM price_snapshots WHERE deal_score IS NOT NULL').get().n, 480);
+      assert.equal(db.prepare('SELECT count(*) AS n FROM sync_log').get().n, 0);
+      assert.ok(db.prepare('SELECT count(*) AS n FROM notifications').get().n >= 4);
+    } finally { db.close(); }
+    await delay(200);
+    const records = readdirSync(audit).filter((name) => name.endsWith('.json')).map((name) => JSON.parse(readFileSync(join(audit, name), 'utf8')));
+    assert.ok(records.some((record) => record.serving), 'independent recorder observed the app process');
+    for (const record of records) {
+      assert.equal(record.jobs, 0, 'zero scheduler jobs');
+      assert.equal(record.notices, 0, 'zero start notices');
+      assert.equal(record.inherited, false, 'inherited variables do not reach app children');
+    }
+    assert.equal(existsSync(join(audit, 'attempts.jsonl')), false, 'zero non-loopback connection attempts');
+  } finally {
+    if (child.exitCode === null) process.kill(-child.pid, 'SIGTERM');
+    await Promise.race([exited, delay(5000)]);
+    if (child.exitCode === null) {
+      process.kill(-child.pid, 'SIGKILL');
+      await exited;
+    }
+    rmSync(directory, { recursive: true });
+  }
+});

@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { CheckCircle2, ExternalLink, Loader2, SkipForward } from 'lucide-react';
 import { StepLayout, PrimaryButton, SecondaryButton } from '../StepLayout';
 import { useApiMutation } from '@/hooks/useApiMutation';
+import { ExternalAppLink } from '@/components/layout/ExternalAppLink';
 import type { StepProps } from '../OnboardingWizard';
 
 export function Step3Integrations({ step, totalSteps, shared, setShared, onNext, onBack }: StepProps) {
@@ -72,14 +73,14 @@ export function Step3Integrations({ step, totalSteps, shared, setShared, onNext,
         helper={
           <>
             Unlocks current prices, deal alerts, and full price history.{' '}
-            <a
+            <ExternalAppLink
               href="https://isthereanydeal.com/dev/app/"
               target="_blank"
               rel="noreferrer"
               className="text-primary hover:underline inline-flex items-center gap-1"
             >
               Get a key <ExternalLink className="h-3 w-3" />
-            </a>
+            </ExternalAppLink>
             . Without this you can still browse your library, but the Full drain mode will be
             unavailable.
           </>

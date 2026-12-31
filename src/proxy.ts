@@ -231,7 +231,9 @@ function buildCsp(nonce: string): string {
     "default-src 'self'",
     scriptSrc,
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: https://cdn.akamai.steamstatic.com https://shared.akamai.steamstatic.com https://steamcdn-a.akamaihd.net",
+    process.env.NEXT_PUBLIC_HOARD_TEST_MODE === 'true'
+      ? "img-src 'self'"
+      : "img-src 'self' data: https://cdn.akamai.steamstatic.com https://shared.akamai.steamstatic.com https://steamcdn-a.akamaihd.net",
     "font-src 'self' data:",
     "connect-src 'self'",
     "frame-src 'none'",

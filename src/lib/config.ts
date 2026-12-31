@@ -4,6 +4,7 @@
  */
 
 import { getAllSettings, getNotificationPreferences } from './db/queries';
+import { isTestMode, requireTestContext, syntheticConfig } from '../../scripts/test-mode-policy.mjs';
 
 export interface AppConfig {
   // Database
@@ -79,6 +80,7 @@ export function getConfig(): AppConfig {
       atlDigestHour: clampHour(parseInt(process.env.ATL_DIGEST_HOUR || '12', 10), 12),
       cronBackup: process.env.CRON_BACKUP || '0 4 * * *',
       backupRetentionDays: parseInt(process.env.BACKUP_RETENTION_DAYS || '30', 10),
+      ...(isTestMode() ? syntheticConfig(requireTestContext()) : {}),
     };
   }
   return config;
@@ -104,6 +106,7 @@ export function validateConfig(): { valid: boolean; missing: string[] } {
  */
 export function getEffectiveConfig(): AppConfig {
   const envConfig = getConfig();
+  if (isTestMode()) return envConfig;
 
   let dbSettings: Record<string, string> = {};
   try {

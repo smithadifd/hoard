@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { AlertCircle, CheckCircle2, ExternalLink, Loader2 } from 'lucide-react';
 import { StepLayout, PrimaryButton, SecondaryButton } from '../StepLayout';
 import { useApiMutation } from '@/hooks/useApiMutation';
+import { ExternalAppLink } from '@/components/layout/ExternalAppLink';
 import type { StepProps } from '../OnboardingWizard';
 
 interface ProbeResponse {
@@ -72,14 +73,14 @@ export function Step2Steam({ step, totalSteps, shared, setShared, onNext, onBack
         helper={
           <>
             Get a key at{' '}
-            <a
+            <ExternalAppLink
               href="https://steamcommunity.com/dev/apikey"
               target="_blank"
               rel="noreferrer"
               className="text-primary hover:underline inline-flex items-center gap-1"
             >
               steamcommunity.com/dev/apikey <ExternalLink className="h-3 w-3" />
-            </a>
+            </ExternalAppLink>
             . Any non-empty domain works (e.g. <code>localhost</code>).
           </>
         }
@@ -100,14 +101,14 @@ export function Step2Steam({ step, totalSteps, shared, setShared, onNext, onBack
         helper={
           <>
             17-digit number starting with <code>7656119</code> — find yours at{' '}
-            <a
+            <ExternalAppLink
               href="https://steamid.io"
               target="_blank"
               rel="noreferrer"
               className="text-primary hover:underline inline-flex items-center gap-1"
             >
               steamid.io <ExternalLink className="h-3 w-3" />
-            </a>
+            </ExternalAppLink>
             . Your profile and game details must be public.
           </>
         }

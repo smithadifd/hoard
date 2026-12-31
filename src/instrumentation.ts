@@ -7,10 +7,16 @@
 
 import type { SyncResult } from '@/lib/sync/types';
 import { skipWhileDraining as skipWhileDrainingWrapper } from '@/lib/scheduler/skip-while-draining';
+import { assertBuildMode } from '../scripts/test-mode-policy.mjs';
+import { installTestFetch } from '../scripts/test-mode-fetch.mjs';
 
 export async function register() {
   // Only run on the server (not during build or on edge)
   if (process.env.NEXT_RUNTIME === 'nodejs') {
+    if (assertBuildMode(process.env.HOARD_BUILD_TEST_MODE)) {
+      installTestFetch();
+      return;
+    }
     const { registerTask, startScheduler, getTaskStatus } = await import('@/lib/scheduler');
     const { getEffectiveConfig } = await import('@/lib/config');
     const { syncPrices } = await import('@/lib/sync/prices');

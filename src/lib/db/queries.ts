@@ -8,6 +8,7 @@
 import { eq, and, or, like, sql, desc, asc, inArray, isNull, lt } from 'drizzle-orm';
 import type { SQL, SQLWrapper } from 'drizzle-orm';
 import { getDb } from './index';
+import { refuseTestMode } from '../../../scripts/test-mode-policy.mjs';
 import { STALE_PRICE_HOURS, priceAgeHours, isStalePrice } from './price-age';
 import {
   games,
@@ -2649,6 +2650,7 @@ export function getUntriagedGameCount(userId: string): number {
 // ============================================
 
 export function createSyncLog(source: string): number {
+  refuseTestMode('Sync admission');
   const db = getDb();
   const result = db
     .insert(syncLog)

@@ -1,5 +1,6 @@
 import { notFound, redirect } from 'next/navigation';
 import Link from 'next/link';
+import { ExternalAppLink } from '@/components/layout/ExternalAppLink';
 import { ArrowLeft, Star, Clock, Gamepad2, DollarSign, ExternalLink, Users } from 'lucide-react';
 import { getEnrichedGameById, getPriceAlertForGame, getScoringConfig } from '@/lib/db/queries';
 import { getSession } from '@/lib/auth-helpers';
@@ -261,14 +262,14 @@ export default async function GameDetailPage({
                       <div className="text-muted-foreground">
                         Best at{' '}
                         {game.storeUrl ? (
-                          <a
+                          <ExternalAppLink
                             href={game.storeUrl}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="text-primary hover:underline font-medium"
                           >
                             {game.bestStore} <ExternalLink className="inline h-3 w-3" />
-                          </a>
+                          </ExternalAppLink>
                         ) : (
                           <span className="text-foreground font-medium">{game.bestStore}</span>
                         )}
@@ -567,7 +568,7 @@ export default async function GameDetailPage({
 
 function ExternalLinkItem({ href, label }: { href: string; label: string }) {
   return (
-    <a
+    <ExternalAppLink
       href={href}
       target="_blank"
       rel="noopener noreferrer"
@@ -575,7 +576,7 @@ function ExternalLinkItem({ href, label }: { href: string; label: string }) {
     >
       {label}
       <ExternalLink className="h-3 w-3" />
-    </a>
+    </ExternalAppLink>
   );
 }
 

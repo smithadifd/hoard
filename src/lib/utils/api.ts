@@ -1,6 +1,7 @@
 import 'server-only';
 import { NextResponse } from 'next/server';
 import { requireUserIdFromRequest } from '@/lib/auth-helpers';
+import { isTestMode } from '../../../scripts/test-mode-policy.mjs';
 
 export function apiSuccess<T>(data: T, meta?: Record<string, unknown>) {
   return NextResponse.json(meta ? { data, meta } : { data });
@@ -51,5 +52,9 @@ export async function withAuth(
   } catch {
     return apiUnauthorized();
   }
+  const path = new URL(request.url).pathname;
+  if (isTestMode() && request.method !== 'GET' && (
+    /^\/api\/(?:sync|steam)(?:\/|$)/.test(path) || path === '/api/onboarding/drain'
+  )) return apiError('Sync and drain are disabled in test mode', 403);
   return handler(userId);
 }

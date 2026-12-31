@@ -14,6 +14,7 @@ import {
   ACCOUNT_ISSUER_MIGRATION_TAG,
   reconcileAccountIssuerSchema,
 } from './account-issuer-migration.mjs';
+import { refuseTestMode, isTestMode, requireTestContext } from './test-mode-policy.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, '..');
@@ -156,6 +157,10 @@ export async function runMigrations({
   afterAppliedTagsRead,
   beforeConnectionClose,
 } = {}) {
+  if (isTestMode()) {
+    const context = requireTestContext();
+    if (dbPath !== context.database) throw new Error('Migration path differs from test database');
+  }
   console.log('[startup] Running database migrations...');
 
   const db = new Database(dbPath);
@@ -305,6 +310,7 @@ export async function runMigrations({
 }
 
 async function main() {
+  refuseTestMode('Container startup');
   const migrationOnly = process.argv.includes('--migrate-only');
   if (!migrationOnly) {
     try {

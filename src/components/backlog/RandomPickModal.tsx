@@ -1,11 +1,12 @@
 'use client';
 
 import { useEffect, useState, useRef } from 'react';
-import Image from 'next/image';
+import { OfflineImage as Image } from '@/components/games/GameImage';
 import Link from 'next/link';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X, Shuffle, Star, Clock, Users, ExternalLink } from 'lucide-react';
 import type { EnrichedGame } from '@/types';
+import { ExternalAppLink } from '@/components/layout/ExternalAppLink';
 
 interface RandomPickModalProps {
   finalPick: EnrichedGame | null;
@@ -205,13 +206,13 @@ export function RandomPickModal({ finalPick, candidates, open, onClose, onReroll
             {/* Action buttons — only show after landing */}
             {phase === 'landed' && (
               <div className="flex gap-2 pt-1 animate-in fade-in duration-300">
-                <a
+                <ExternalAppLink
                   href={`steam://run/${game.steamAppId}`}
                   className="flex-1 px-4 py-2 rounded-md bg-primary text-primary-foreground text-sm font-medium text-center hover:bg-primary/90 transition-colors flex items-center justify-center gap-1.5"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
                   Launch
-                </a>
+                </ExternalAppLink>
                 <Link
                   href={`/games/${game.id}`}
                   className="flex-1 px-4 py-2 rounded-md border border-white/[0.08] text-sm font-medium text-center hover:bg-secondary transition-colors"
