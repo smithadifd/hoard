@@ -13,6 +13,7 @@ it.each([[1, '1'], [12, '12'], [150, '99+']] as const)(
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ data: { count } })));
     await act(async () => { render(<NotificationBell />); });
     const badge = screen.getByText(displayed);
+    expect(badge.classList.contains('z-10')).toBe(true);
     expect(badge.classList.contains('-top-1')).toBe(true);
     expect(badge.classList.contains('left-5')).toBe(true);
     expect(badge.classList.contains('top-1.5')).toBe(false);
