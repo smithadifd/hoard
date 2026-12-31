@@ -39,7 +39,7 @@ For fixtures without starting a server, use the same inputs with `npm run db:see
 ## Verification
 
 ```bash
-npm test -- src/testMode.test.ts src/testModeStartup.test.ts src/testModeServices.test.ts src/testModeFixtures.test.ts src/testModeAssets.test.tsx src/testModeRecorder.test.ts
+npm test -- src/testMode.test.ts src/testModeStartup.test.ts src/testModeServices.test.ts src/testModeFixtures.test.ts src/testModeAssets.test.tsx src/testModeRecorder.test.ts src/testModeLinks.test.tsx
 node --test scripts/tests/test-mode.test.mjs
 ```
 

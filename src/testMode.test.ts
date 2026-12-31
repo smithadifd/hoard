@@ -140,6 +140,22 @@ describe('test-mode admission', () => {
     expect(result.stderr).toContain('Container startup is unavailable in test mode');
     expect(result.stdout).not.toContain('[startup]');
   });
+  it('migrations refuse any database but the one the launcher made', async () => {
+    const fixture = context();
+    vi.spyOn(process, 'cwd').mockReturnValue(root);
+    vi.stubEnv('DATABASE_URL', undefined);
+    for (const [key, value] of Object.entries(fixture.env)) vi.stubEnv(key, value);
+    const other = join(mkdtempSync(join(root, 'other-')), 'other.db');
+    const { runMigrations } = await import('../scripts/start.mjs');
+    await expect(runMigrations({ dbPath: other })).rejects.toThrow('Migration path differs from test database');
+    expect(existsSync(other)).toBe(false);
+  });
+  it('read-only database maintenance refuses before opening anything', async () => {
+    vi.stubEnv('HOARD_TEST_MODE', 'true');
+    const { value } = context();
+    const { openDbReadOnly } = await import('@/lib/db');
+    expect(() => openDbReadOnly(value.database)).toThrow('Read-only database maintenance is unavailable in test mode');
+  });
   it('maintenance and deployment entry points refuse before live work', () => {
     for (const script of ['scripts/deploy.sh', 'scripts/deploy-demo.sh']) {
       const result = spawnSync('/bin/bash', [script], { encoding: 'utf8', env: { NODE_ENV: 'test', PATH: process.env.PATH, HOARD_TEST_MODE: 'true' } });
