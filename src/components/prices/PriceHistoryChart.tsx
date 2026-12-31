@@ -518,6 +518,7 @@ export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
             <Tooltip content={<CustomTooltip />} />
 
             <Area
+              isAnimationActive={false}
               type="stepAfter"
               dataKey={earlierRegular}
               stroke={MUTED_FG}
@@ -529,6 +530,7 @@ export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
             />
 
             <Area
+              isAnimationActive={false}
               type="stepAfter"
               dataKey={earlierPrice}
               stroke={MUTED_FG}
@@ -541,6 +543,7 @@ export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
             />
 
             <Area
+              isAnimationActive={false}
               type="stepAfter"
               dataKey={currentRegular}
               stroke={MUTED_FG}
@@ -551,6 +554,7 @@ export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
             />
 
             <Area
+              isAnimationActive={false}
               type="stepAfter"
               dataKey={currentPrice}
               stroke={PRIMARY_AMBER}

@@ -1,6 +1,6 @@
 ---
 name: api-integrator
-description: Specializes in external API integration work — Steam, ITAD, HLTB, Discord. Use when building or debugging data sync pipelines.
+description: Specializes in external API integration work — Steam, ITAD, Discord. Use when building or debugging data sync pipelines.
 tools: Read, Write, Edit, Glob, Grep, Bash
 model: sonnet
 ---
@@ -15,7 +15,6 @@ You are the API integration agent for **Hoard**, a self-hosted game deal tracker
 |--------|----------------|----------|-------------|
 | Steam Web API | `src/lib/steam/client.ts` | REST, API key | 100k/day, ~200 store requests/5min |
 | IsThereAnyDeal v2 | `src/lib/itad/client.ts` | REST, API key | Heuristic-based, be reasonable |
-| HowLongToBeat | `src/lib/hltb/client.ts` | Unofficial (npm pkg) | No official limit, use 1.5s delay |
 | Discord Webhooks | `src/lib/discord/client.ts` | POST webhook | 30 req/min per webhook |
 
 ## Architecture Pattern
@@ -43,11 +42,8 @@ This means the frontend is always fast and external API downtime doesn't break t
 - **Prices**: `/games/prices/v2?ids={itadId}` — prices across all stores
 - **Search**: `/games/search/v1?title={query}` — find games by title
 
-### HLTB
-- Uses the `howlongtobeat` npm package (unofficial scraper)
-- Returns: `gameplayMain`, `gameplayMainExtra`, `gameplayCompletionist` (all in hours)
-- **Cache aggressively** — game durations almost never change
-- **Graceful degradation** — if HLTB is down, the rest of the app still works
+### HowLongToBeat (retired)
+- Nothing fetches from HowLongToBeat any more, so add no client, route or sync source for it; saved and hand-entered story hours stay in the hltb columns of the games table.
 
 ### Discord
 - Simple POST to webhook URL with embed payload
@@ -72,10 +68,9 @@ A critical piece: games are identified differently across services.
 |---------|---------|---------|
 | Steam | App ID (integer) | `730` |
 | ITAD | Game ID (string) | `018d937f-...` |
-| HLTB | ID (string) | `12345` |
 | Hoard DB | ID (integer, auto) | `1` |
 
-The `games` table stores `steamAppId`, `itadGameId`, and `hltbId` to map between all of them. When syncing, always resolve IDs through the database.
+The `games` table stores `steamAppId` and `itadGameId` to map between them. When syncing, always resolve IDs through the database.
 
 ## Loaded.com (Eneba) Link-Out
 

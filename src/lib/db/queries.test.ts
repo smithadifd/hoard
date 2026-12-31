@@ -789,7 +789,7 @@ describe('getEnrichedGames — Done flag (is_ignored) and hideDone', () => {
 describe('getEnrichedGames — requireCompleteData (deal-ready gate)', () => {
   // The wishlist's default gate: a game is "deal-ready" when it has a price to
   // judge and a review to anchor quality. HLTB is optional — a priced, reviewed
-  // deal must not be hidden just because HLTB has no match (it surfaces with a
+  // deal must not be hidden just because it has no story hours (it surfaces with a
   // low-confidence badge instead, driven by dataCompleteness).
   it('shows a priced + reviewed game that is missing HLTB, flagged not-full', () => {
     const id = seedGame(testDb, { steamAppId: 900, title: 'No HLTB Deal', reviewScore: 92, hltbMain: null });

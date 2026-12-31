@@ -55,7 +55,7 @@ export function storyHours(game: { hltbMain?: number | null }): number | null {
 /**
  * After this many consecutive failed/too-small review samples, stop retrying so
  * we don't pound the Steam reviews endpoint for games that never yield a usable
- * sample. Mirrors the HLTB give-up policy.
+ * sample.
  */
 export const STEAM_PLAYTIME_GIVE_UP_MISSES = 3;
 

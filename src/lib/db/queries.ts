@@ -1887,7 +1887,7 @@ function applySnapshotToGame(
  * `price_snapshots.deal_score` (the weighted score can't be expressed in SQL),
  * while the on-card / detail badge is always recomputed live in
  * `applySnapshotToGame`. The stored score is frozen at snapshot-write time, so
- * when an input lands AFTER the latest snapshot — e.g. HLTB matches hours after
+ * when an input lands AFTER the latest snapshot — e.g. story hours entered after
  * a sale-day price sync and no price change since means no new snapshot — the
  * stored score keeps its stale (often value-neutral) value and the game sorts
  * far below where its badge says it belongs. Call this whenever an input
@@ -2133,9 +2133,9 @@ export function getEnrichedGames(
   if (filters.requireCompleteData) {
     // A game is "deal-ready" when it has a price to judge and a review to anchor
     // quality — enough to inform a buy/wait decision. HLTB is intentionally NOT
-    // required: many released games (and every unreleased one) will never get an
-    // HLTB match, and hiding a priced, well-reviewed sale for a gap we can't fill
-    // buries real opportunities. Such games still surface, but with a
+    // required: many games have no saved story hours and nothing fetches them,
+    // so hiding a priced, well-reviewed sale for that gap would bury real
+    // opportunities. Such games still surface, but with a
     // low-confidence deal badge (see GameCard / the game detail page) so the
     // missing $/hr value signal is disclosed rather than hidden.
     conditions.push(sql`${games.reviewScore} IS NOT NULL`);
