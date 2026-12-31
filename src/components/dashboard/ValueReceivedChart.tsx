@@ -68,6 +68,7 @@ export default function ValueReceivedChart({ data }: ValueReceivedChartProps) {
         <ResponsiveContainer width="100%" height="100%">
           <PieChart>
             <Pie
+              isAnimationActive={false}
               data={slices}
               dataKey="value"
               nameKey="label"
