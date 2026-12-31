@@ -350,3 +350,14 @@ describe('the pricing block says new low, repeat or not judgeable', () => {
     expect(await pricingLine(recurrence)).toBe(expected);
   });
 });
+
+it('decodes stored description entities as plain text, not markup', async () => {
+  getGame.mockReturnValue(pricedWishlist({
+    description: 'Explore &quot;Orbit&quot; &amp; &lt;b&gt;bright trails&lt;/b&gt;.',
+  }));
+  const { container } = render(await GameDetailPage({
+    params: Promise.resolve({ id: '1' }), searchParams: Promise.resolve({}),
+  }));
+  expect(screen.getByText('Explore "Orbit" & <b>bright trails</b>.')).toBeTruthy();
+  expect(container.querySelector('b')).toBeNull();
+});
