@@ -21,7 +21,8 @@
  *    breaks the episode). Anchor today on the selected current row and compare
  *    its price with the lowest day before the episode:
  *    `first-recorded` when there is no earlier day, `new` when strictly below
- *    it in exact cents, `repeat` otherwise.
+ *    it in exact cents and no day before today was cheaper (`none` if one was),
+ *    `repeat` otherwise.
  *
  * Temporary free rows (price 0, regular above 0) never enter the record.
  */
@@ -73,7 +74,7 @@ export interface PriceRecurrence {
   priorEpisodes: number;
   /** Last day (YYYY-MM-DD) of the latest earlier episode; set on `repeat` only. */
   lastSeen: string | null;
-  /** Lowest best price (USD) on any day before the current episode; set on `new` and `repeat`. */
+  /** Lowest best price (USD) on any day before the current episode; set on `new` and `repeat`, null otherwise. */
   previousLow: number | null;
   /** Earliest usable price day (YYYY-MM-DD), or null with no usable row. */
   trackingSince: string | null;
@@ -276,7 +277,12 @@ export function analyzePriceRecurrence(input: PriceRecurrenceInput): PriceRecurr
 
   const previousLowCents = history.reduce((low, d) => Math.min(low, d.cents), Number.POSITIVE_INFINITY);
   const previousLow = previousLowCents / 100;
-  if (currentCents < previousLowCents) return verdict('new', { previousLow }, currentEpisode.start);
+  if (currentCents < previousLowCents) {
+    if (series.some((d) => d.date < current.date && d.cents < currentCents)) {
+      return verdict('none', {}, currentEpisode.start);
+    }
+    return verdict('new', { previousLow }, currentEpisode.start);
+  }
 
   const prior = findEpisodes(history, currentCents);
   return verdict(
