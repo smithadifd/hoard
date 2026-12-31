@@ -7,7 +7,6 @@ import { DemoBanner } from '@/components/layout/DemoBanner';
 import { getSession } from '@/lib/auth-helpers';
 import { TestModeBanner } from '@/components/layout/TestModeBanner';
 
-
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {

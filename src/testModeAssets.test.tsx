@@ -54,6 +54,8 @@ describe('offline test-build presentation', () => {
     expect(response.headers.get('Content-Security-Policy')).toMatch(/(?:^|; )img-src 'self';/);
   });
   it('shows commit and run identity on the shared banner', () => {
+    vi.stubEnv('HOARD_TEST_CONTEXT', undefined);
+    vi.stubEnv('HOARD_TEST_MODE', 'false');
     const html = renderToStaticMarkup(<TestModeBanner />);
     expect(html).toContain('TEST MODE');
     expect(html).toContain('fixture-build-commit');

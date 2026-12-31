@@ -1,12 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { verifyPassword } from 'better-auth/crypto';
-import { mkdtempSync, realpathSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { existsSync } from 'node:fs';
 import { seedFixtures } from '../scripts/seed';
-import { prepareFixtureRun } from '../scripts/test-mode.mjs';
-import { fixtureContext } from '../test/test-mode-context';
+import { fixtureContext, launchFixtureRun } from '../test/test-mode-context';
 import { getDb } from './lib/db';
 import { createSyncLog, getEnrichedGames, getEnrichedGameById } from './lib/db/queries';
 
@@ -51,6 +48,16 @@ describe('invented test-mode fixtures', () => {
     expect(count("SELECT count(*) AS n FROM notifications WHERE created_at > unixepoch('now', '-1 day') * 1000")).toBe(4);
     expect(count('SELECT count(*) AS n FROM sync_log')).toBe(0);
   });
+  it('includes a wishlisted deal a few cents above its recorded lowest price', () => {
+    const { games } = getEnrichedGames({ view: 'wishlist' }, 1, 24, 'fixture-player');
+    const nearLow = games.find((game) => game.currentPrice !== undefined && game.historicalLow !== undefined
+      && game.currentPrice > game.historicalLow && game.currentPrice - game.historicalLow <= 0.05);
+    expect(nearLow, 'a wishlisted game should be a few cents above its recorded low').toBeDefined();
+    const low = db.prepare('SELECT min(price_current) AS price FROM price_snapshots WHERE game_id = ?')
+      .get(nearLow!.id) as { price: number };
+    expect(low.price).toBe(nearLow!.historicalLow);
+    expect(nearLow!.isAtHistoricalLow).toBe(false);
+  });
   it('fixture completeness: the library has a populated second page and a rich game', () => {
     const first = getEnrichedGames({ view: 'library' }, 1, 24, 'fixture-player');
     const second = getEnrichedGames({ view: 'library' }, 2, 24, 'fixture-player');
@@ -90,18 +97,34 @@ describe('invented test-mode fixtures', () => {
     }
   });
   it('generates a different secret and password for each launcher run, ignoring supplied credentials', () => {
-    vi.stubEnv('BETTER_AUTH_SECRET', 'outside-invented-secret');
-    vi.stubEnv('HOARD_TEST_PASSWORD', 'outside-invented-password');
-    const runs = realpathSync(mkdtempSync(join(tmpdir(), 'hoard-launch-unit-')));
-    vi.stubEnv('HOARD_TEST_DB', join(runs, 'one', 'fixture.db'));
-    const first = prepareFixtureRun();
-    vi.stubEnv('HOARD_TEST_DB', join(runs, 'two', 'fixture.db'));
-    const second = prepareFixtureRun();
-    expect(first.context.secret).not.toBe(second.context.secret);
-    expect(first.context.password).not.toBe(second.context.password);
-    expect(first.context.secret).not.toBe('outside-invented-secret');
-    expect(first.context.password).not.toBe('outside-invented-password');
-    vi.stubEnv('BETTER_AUTH_SECRET', fixture.context.secret);
-    vi.stubEnv('HOARD_TEST_DB', fixture.context.database);
+    const first = launchFixtureRun({ BETTER_AUTH_SECRET: 'outside-invented-secret', HOARD_TEST_PASSWORD: 'outside-invented-password' });
+    const second = launchFixtureRun({ BETTER_AUTH_SECRET: 'outside-invented-secret', HOARD_TEST_PASSWORD: 'outside-invented-password' });
+    expect(first.result.status, first.result.stderr).toBe(0);
+    expect(second.result.status, second.result.stderr).toBe(0);
+    const a = JSON.parse(first.result.stdout).context;
+    const b = JSON.parse(second.result.stdout).context;
+    expect(a.secret).not.toBe(b.secret);
+    expect(a.password).not.toBe(b.password);
+    expect(a.secret).not.toBe('outside-invented-secret');
+    expect(a.password).not.toBe('outside-invented-password');
+  });
+  it('uses only an optional whole-number port from 1024 to 65535, defaulting to 3100', () => {
+    for (const [value, port] of [[undefined, 3100], ['1024', 1024], ['4321', 4321], ['65535', 65535]] as const) {
+      const { result } = launchFixtureRun({ HOARD_TEST_PORT: value });
+      expect(result.status, result.stderr).toBe(0);
+      const { context, env } = JSON.parse(result.stdout);
+      expect(context.port).toBe(port);
+      expect(context.origin).toBe(`http://127.0.0.1:${port}`);
+      expect(env.PORT).toBe(String(port));
+      expect(env.BETTER_AUTH_URL).toBe(context.origin);
+      expect(env.NEXT_PUBLIC_APP_URL).toBe(context.origin);
+      expect(env.TRUSTED_ORIGINS).toBe(context.origin);
+    }
+    for (const value of ['', '0', '1023', '65536', '-3100', '3100.5', '3.1e3', '0xc1c', ' 3100', '3100 ', 'NaN', 'Infinity', 'text']) {
+      const { result, database } = launchFixtureRun({ HOARD_TEST_PORT: value });
+      expect(result.status, `invalid port ${JSON.stringify(value)}`).not.toBe(0);
+      expect(result.stderr).toContain('HOARD_TEST_PORT must be a whole number from 1024 to 65535');
+      expect(existsSync(database)).toBe(false);
+    }
   });
 });

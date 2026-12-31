@@ -12,7 +12,11 @@ export function prepareFixtureRun() {
   if (realpathSync(process.cwd()) !== root || !existsSync(join(root, '.git'))) throw new Error('Test mode requires a source checkout');
   assertCheckout(root);
   const database = assertDatabasePath(process.env.HOARD_TEST_DB, root);
-  const port = 3100;
+  const value = process.env.HOARD_TEST_PORT;
+  const port = value === undefined ? 3100 : Number(value);
+  if ((value !== undefined && !/^[0-9]+$/.test(value)) || !Number.isInteger(port) || port < 1024 || port > 65535) {
+    throw new Error('HOARD_TEST_PORT must be a whole number from 1024 to 65535');
+  }
   mkdirSync(dirname(database), { recursive: true });
   // O_EXCL arbitrates concurrent launchers. Never truncate, reuse or remove a file.
   closeSync(openSync(database, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600));

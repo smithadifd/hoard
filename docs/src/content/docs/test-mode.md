@@ -3,7 +3,7 @@ title: Offline test mode
 description: Run a writable, synthetic Hoard instance without credentials or outside calls.
 ---
 
-Test mode is separate from the read-only demo. It runs from a source checkout with dependencies already installed, builds offline, and listens only at `http://127.0.0.1:3100`.
+Test mode is separate from the read-only demo. It runs from a source checkout with dependencies already installed, builds offline, and listens only on loopback (default `http://127.0.0.1:3100`).
 
 ## Start a fresh run
 
@@ -12,6 +12,8 @@ Choose a new absolute database filename outside the checkout's `data` folder. It
 ```bash
 HOARD_TEST_MODE=true HOARD_TEST_DB=/absolute/path/to/new-run/fixture.db npm run test-mode
 ```
+
+Set `HOARD_TEST_PORT` to choose another port, for example `HOARD_TEST_PORT=4321`. Only decimal digits representing a whole number from 1024 to 65535 are accepted; empty, fractional, padded-with-whitespace and out-of-range values refuse before creating a database. When absent, the port is 3100. The server, launcher context and auth/app origins all use the chosen port.
 
 The checkout must have no `data/hoard.db` and no root `.env*` files except `.env.example`. `DATABASE_URL` must be absent, even if empty. Do not move or delete a real database or configuration to make a checkout eligible: use a separate source checkout instead.
 

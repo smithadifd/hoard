@@ -49,7 +49,8 @@ export async function seedFixtures(): Promise<void> {
         const released = i < 57;
         const review = 60 + i % 39;
         const interest = 1 + i % 5;
-        const current = 4 + i % 20;
+        const lowest = 4 + i % 20;
+        const current = lowest + (i === 36 ? 0.03 : 0);
         const regular = current * 2;
         const created = ago(1 + i % 30);
         db.prepare(`INSERT INTO games (id, steam_app_id, title, description, short_description,
@@ -82,13 +83,13 @@ export async function seedFixtures(): Promise<void> {
         const basis = resolvePurchaseBasis({ playtimePreference: 'auto', hltbMain: story, hltbManual: true,
           steamPlaytimeMedian: median, steamPlaytimeSampleSize: 120, isReleased: released });
         for (let day = 0; day < 8; day++) {
-          const price = day === 0 ? current : current + day % 3 * 2;
-          const score = calculateDealScore({ currentPrice: price, regularPrice: regular, historicalLow: current,
+          const price = day === 0 ? current : day === 1 ? lowest : lowest + day % 3 * 2;
+          const score = calculateDealScore({ currentPrice: price, regularPrice: regular, historicalLow: lowest,
             reviewPercent: review, hltbMainHours: basis.hours, personalInterest: interest }).overall;
           db.prepare(`INSERT INTO price_snapshots (game_id, store, price_current, price_regular, discount_percent,
             currency, historical_low_price, is_historical_low, deal_score, snapshot_date, observed_at, url)
             VALUES (?, 'steam', ?, ?, ?, 'USD', ?, ?, ?, ?, ?, ?)`)
-            .run(id, price, regular, Math.round((1 - price / regular) * 100), current, Number(day === 0), score,
+            .run(id, price, regular, Math.round((1 - price / regular) * 100), lowest, Number(price === lowest), score,
               ago(day * 7).slice(0, 10), ago(day * 7), `https://store.fixture.invalid/games/${id}`);
         }
         if (owned) {
