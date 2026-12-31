@@ -37,6 +37,16 @@ describe('retired HowLongToBeat provider', () => {
     expect(offenders).toEqual([]);
   });
 
+  it('keeps no proxy rule or caller for a retired HLTB API route', () => {
+    const offenders = productionFiles(SRC)
+      .filter((path) => {
+        const text = readFileSync(path, 'utf8');
+        return /\/api\\?\/hltb/.test(text);
+      })
+      .map((path) => relative(SRC, path));
+    expect(offenders).toEqual([]);
+  });
+
   it('lists no HLTB sync source, schedule, manual run or service', () => {
     const hltbSources = SYNC_SOURCES.filter(
       (source) =>

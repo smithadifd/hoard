@@ -17,7 +17,7 @@ Read [`AGENTS.md`](../../AGENTS.md) at the project root first — it has the sta
 |-------|-------|-----------------|
 | 1 | Foundation + Steam | Steam auth, library import, wishlist import, basic game list/grid, game detail pages |
 | 2 | Price Intelligence | ITAD integration, current prices, historical lows, deal indicators, price snapshots, loaded.com link-out |
-| 3 | Duration + Value | HLTB integration, $/hour calculations, configurable value scoring, deal score display |
+| 3 | Duration + Value | Story hours (saved or hand-entered), $/hour calculations, configurable value scoring, deal score display |
 | 4 | Backlog Recommender | Filters (duration, co-op, genre), random pick, "date night" preset |
 | 5 | Alerts + Discord | Watchlist management, price threshold alerts, Discord webhooks, scheduled price checks |
 
@@ -40,7 +40,7 @@ When implementing a phase or feature:
 - **Server components** by default, `'use client'` only when needed
 - **Tailwind** for all styling, use the custom color palette (steam-*, deal-*)
 - **Error handling** — All API routes wrapped in try/catch, service clients handle their own errors
-- **Rate limiting** — Be polite to external APIs (Steam 1.5s delay, HLTB 1.5s, ITAD reasonable)
+- **Rate limiting** — Be polite to external APIs (Steam 1.5s delay, ITAD reasonable)
 
 ## File Naming
 

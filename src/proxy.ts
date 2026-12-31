@@ -71,8 +71,6 @@ const DEMO_BLOCKED: { method: string; prefix: string }[] = [
   { method: 'POST', prefix: '/api/notifications' },
   { method: 'DELETE', prefix: '/api/notifications' },
   { method: 'PATCH', prefix: '/api/notifications' },
-  // HLTB search drives an outbound HowLongToBeat request.
-  { method: 'POST', prefix: '/api/hltb' },
   // Backlog Up-Next: POST records recommendation events (shown/accepted/dismissed).
   { method: 'POST', prefix: '/api/backlog' },
 ];
@@ -121,7 +119,6 @@ const RATE_LIMITS: { pattern: RegExp; tier: RateLimitTier }[] = [
   { pattern: /^\/api\/sync/, tier: { tokensPerMinute: 5, burst: 5 } },
   { pattern: /^\/api\/steam/, tier: { tokensPerMinute: 5, burst: 5 } },
   { pattern: /^\/api\/backup/, tier: { tokensPerMinute: 5, burst: 5 } },
-  { pattern: /^\/api\/hltb/, tier: { tokensPerMinute: 5, burst: 5 } },
   // Outbound-triggering GETs (see RATE_LIMITED_GET_PATTERNS) — bounded but roomy.
   { pattern: /^\/api\/search/, tier: { tokensPerMinute: 120, burst: 40 } },
   { pattern: /^\/api\/games\/[^/]+\/itad-overview/, tier: { tokensPerMinute: 60, burst: 30 } },

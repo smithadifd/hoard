@@ -27,7 +27,7 @@ export const games = sqliteTable('games', {
   hltbCompletionist: real('hltb_completionist'), // hours - completionist
   hltbLastUpdated: text('hltb_last_updated'), // ISO date
   hltbManual: integer('hltb_manual', { mode: 'boolean' }).default(false), // User-entered or explicitly excluded HLTB data
-  hltbMissCount: integer('hltb_miss_count').default(0), // Consecutive failed HLTB lookups (for backoff)
+  hltbMissCount: integer('hltb_miss_count').default(0), // Failed lookups counted by the retired HLTB fetch; a launch still resets it
   // Steam-review playtime — median of sampled reviewers' total playtime (SteamDB-style).
   // An alternative "expected playtime" basis for indie/open-ended games where HLTB is thin.
   steamPlaytimeMedian: real('steam_playtime_median'), // hours
