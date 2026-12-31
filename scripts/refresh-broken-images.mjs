@@ -21,6 +21,9 @@
 import Database from 'better-sqlite3';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { refuseTestMode } from './test-mode-policy.mjs';
+
+refuseTestMode('Image maintenance');
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, '..');

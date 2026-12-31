@@ -145,6 +145,18 @@ describe('startDrain', () => {
     mockMetadata.mockReset().mockResolvedValue(emptyResult());
     mockReviews.mockReset().mockResolvedValue(emptyResult());
   });
+  it('refuses test-mode drain admission before changing state or calling providers', async () => {
+    vi.stubEnv('HOARD_TEST_MODE', 'true');
+    try {
+      expect(() => startDrain({ mode: 'lite', userId: 'fixture-player' })).toThrow('Onboarding drain is unavailable in test mode');
+      await waitForDrain();
+      expect(allSyncCalls()).toBe(0);
+      expect(mockUpdate).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
 
   it('refuses when demo mode is on and makes no provider call', async () => {
     mockDemo.mockReturnValue(true);

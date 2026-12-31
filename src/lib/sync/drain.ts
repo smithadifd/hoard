@@ -29,6 +29,7 @@
 
 import { isDemoMode } from '@/lib/demo';
 import { hasItadApiKey } from '@/lib/config';
+import { refuseTestMode } from '../../../scripts/test-mode-policy.mjs';
 import { primePriceHistory } from './price-history-backfill';
 import { refreshMetadata } from './metadata';
 import { syncReviews } from './reviews';
@@ -318,6 +319,7 @@ function itadAvailable(): boolean {
  * running or demo mode is on.
  */
 export function startDrain(options: StartDrainOptions): StartDrainResult {
+  refuseTestMode('Onboarding drain');
   if (isDemoMode()) {
     return { started: false, reason: 'demo-mode' };
   }

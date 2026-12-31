@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import Image from 'next/image';
+import { OfflineImage as Image } from '@/components/games/GameImage';
 import { Bell, BellOff, Trash2, Loader2 } from 'lucide-react';
 import { StalePriceLabel } from '@/components/prices/StalePriceLabel';
 

@@ -37,6 +37,9 @@ jobs:
       - name: Run tests
         run: npm test
 
+      - name: Test offline test mode
+        run: node --test scripts/tests/test-mode.test.mjs
+
       - name: Test backup script
         run: bash scripts/tests/test-backup-container-db.sh
 

@@ -4,6 +4,7 @@ import type BetterSqlite3 from 'better-sqlite3';
 import * as schema from './schema';
 import { getConfig } from '../config';
 import { reconcileAccountIssuerSchema } from '../../../scripts/account-issuer-migration.mjs';
+import { isTestMode, requireTestContext, refuseTestMode } from '../../../scripts/test-mode-policy.mjs';
 
 let db: ReturnType<typeof createDb> | null = null;
 
@@ -483,6 +484,7 @@ export function ensureSchema(sqlite: BetterSqlite3.Database) {
 }
 
 function createDb() {
+  if (isTestMode()) requireTestContext();
   const config = getConfig();
   const sqlite = new Database(config.databaseUrl);
 
@@ -514,6 +516,7 @@ function tuneReads(sqlite: BetterSqlite3.Database): void {
  * in this mode, and it refuses once a connection is open.
  */
 export function openDbReadOnly(databaseUrl: string): Database {
+  refuseTestMode('Read-only database maintenance');
   if (db) throw new Error('openDbReadOnly must be called before the database is opened');
   const sqlite = new Database(databaseUrl, { readonly: true, fileMustExist: true });
   tuneReads(sqlite);

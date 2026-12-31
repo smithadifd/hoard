@@ -1,25 +1,11 @@
 import type { Metadata, Viewport } from 'next';
-import { Manrope, Plus_Jakarta_Sans, Space_Grotesk } from 'next/font/google';
+import { fontClasses } from '@/lib/fonts';
 import './globals.css';
 import { LayoutShell } from '@/components/layout/LayoutShell';
 import { PwaProvider } from '@/components/layout/PwaProvider';
 import { DemoBanner } from '@/components/layout/DemoBanner';
 import { getSession } from '@/lib/auth-helpers';
-
-const manrope = Manrope({
-  subsets: ['latin'],
-  variable: '--font-manrope',
-});
-
-const jakarta = Plus_Jakarta_Sans({
-  subsets: ['latin'],
-  variable: '--font-jakarta',
-});
-
-const grotesk = Space_Grotesk({
-  subsets: ['latin'],
-  variable: '--font-grotesk',
-});
+import { TestModeBanner } from '@/components/layout/TestModeBanner';
 
 export const dynamic = 'force-dynamic';
 
@@ -62,8 +48,9 @@ export default async function RootLayout({
 
   return (
     <html lang="en" className="dark">
-      <body className={`${manrope.variable} ${jakarta.variable} ${grotesk.variable} font-body`}>
+      <body className={fontClasses}>
         <DemoBanner />
+        <TestModeBanner />
         <PwaProvider>
           <LayoutShell user={user}>
             {children}

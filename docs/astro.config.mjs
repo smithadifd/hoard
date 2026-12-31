@@ -48,6 +48,7 @@ export default defineConfig({
             { label: 'Design decisions', link: '/design-decisions/' },
             { label: 'Data sources', link: '/data-sources/' },
             { label: 'Demo mode', link: '/demo/' },
+            { label: 'Offline test mode', link: '/test-mode/' },
             { label: 'Changelog', link: '/changelog/' },
           ],
         },

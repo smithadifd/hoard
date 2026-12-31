@@ -12,6 +12,7 @@
 
 import cron, { type ScheduledTask as CronTask } from 'node-cron';
 import type { SyncResult } from '../sync/types';
+import { refuseTestMode } from '../../../scripts/test-mode-policy.mjs';
 
 type TaskFn = () => Promise<SyncResult | void>;
 
@@ -67,6 +68,7 @@ const tasks: Map<string, ScheduledTask> =
  * Prevents concurrent runs of the same task.
  */
 export function registerTask(name: string, schedule: string, fn: TaskFn): void {
+  refuseTestMode('Scheduler registration');
   if (process.env.DEMO_MODE === 'true') {
     console.log(`[Scheduler] Demo mode — skipping task registration: ${name}`);
     return;
@@ -152,6 +154,7 @@ export function registerTask(name: string, schedule: string, fn: TaskFn): void {
  * Start all registered tasks.
  */
 export function startScheduler(): void {
+  refuseTestMode('Scheduler start');
   console.log('[Scheduler] Starting all tasks...');
   for (const [name, taskInfo] of tasks) {
     taskInfo.task.start();
@@ -202,6 +205,7 @@ export function getTaskStatus(): Array<{
  * Run a specific task immediately (outside its schedule).
  */
 export async function runTaskNow(name: string): Promise<boolean> {
+  refuseTestMode('Scheduler manual run');
   const taskInfo = tasks.get(name);
   if (!taskInfo) {
     console.error(`Task "${name}" not found`);

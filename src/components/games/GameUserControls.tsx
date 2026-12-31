@@ -3,6 +3,7 @@
 import { useState, useRef } from 'react';
 import { Eye, EyeOff, Star, Loader2, Bell, BellOff, BellRing, Check, Ban, ListMinus, ListPlus } from 'lucide-react';
 import { useApiMutation } from '@/hooks/useApiMutation';
+import { ExternalAppLink } from '@/components/layout/ExternalAppLink';
 
 interface GameUserControlsProps {
   gameId: number;
@@ -175,14 +176,14 @@ export function GameUserControls({
         {showSteamHint && (
           <p className="text-xs text-muted-foreground text-center">
             Removed.{' '}
-            <a
+            <ExternalAppLink
               href={`https://store.steampowered.com/app/${steamAppId}/`}
               target="_blank"
               rel="noopener noreferrer"
               className="text-primary hover:underline"
             >
               Remove from Steam too
-            </a>
+            </ExternalAppLink>
           </p>
         )}
       </div>

@@ -1,4 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import Database from 'better-sqlite3';
+
+let sqlite: Database.Database;
+vi.mock('../db', () => ({ getDb: () => ({ $client: sqlite }) }));
+beforeEach(() => { sqlite = new Database(':memory:'); });
+afterEach(() => sqlite.close());
 
 // Mock external dependencies before importing the module under test
 vi.mock('../steam/client', () => ({

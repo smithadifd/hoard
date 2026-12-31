@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { ExternalLink, TrendingDown } from 'lucide-react';
 import type { ITADOverviewPrice } from '@/lib/itad/types';
+import { ExternalAppLink } from '@/components/layout/ExternalAppLink';
 
 interface ITADOverviewCardProps {
   gameId: number;
@@ -96,7 +97,7 @@ export function ITADOverviewCard({ gameId }: ITADOverviewCardProps) {
                   <div className="text-xs text-muted-foreground mt-0.5">
                     Best price at{' '}
                     {currentUrl ? (
-                      <a
+                      <ExternalAppLink
                         href={currentUrl}
                         target="_blank"
                         rel="noopener noreferrer"
@@ -104,7 +105,7 @@ export function ITADOverviewCard({ gameId }: ITADOverviewCardProps) {
                       >
                         {currentShop}
                         <ExternalLink className="h-2.5 w-2.5" />
-                      </a>
+                      </ExternalAppLink>
                     ) : (
                       <span className="text-foreground">{currentShop}</span>
                     )}
@@ -147,7 +148,7 @@ export function ITADOverviewCard({ gameId }: ITADOverviewCardProps) {
           {/* ITAD page link */}
           {data.urls?.game && (
             <div className="pt-1">
-              <a
+              <ExternalAppLink
                 href={data.urls.game}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -155,7 +156,7 @@ export function ITADOverviewCard({ gameId }: ITADOverviewCardProps) {
               >
                 View all prices on IsThereAnyDeal
                 <ExternalLink className="h-3 w-3" />
-              </a>
+              </ExternalAppLink>
             </div>
           )}
         </div>

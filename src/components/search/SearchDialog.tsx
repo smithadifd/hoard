@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Search, X, BookOpen, ExternalLink } from 'lucide-react';
-import Image from 'next/image';
+import { OfflineImage as Image } from '@/components/games/GameImage';
 import type { LibraryHit, SteamHit } from '@/app/api/search/route';
 
 interface SearchDialogProps {

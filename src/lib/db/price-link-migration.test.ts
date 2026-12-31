@@ -104,7 +104,7 @@ function previousInstall() {
   const root = scratchDir();
   mkdirSync(join(root, 'scripts'));
   mkdirSync(join(root, 'drizzle/meta'), { recursive: true });
-  for (const name of ['start.mjs', 'account-issuer-migration.mjs']) {
+  for (const name of ['start.mjs', 'account-issuer-migration.mjs', 'test-mode-policy.mjs']) {
     copyFileSync(join(ROOT, 'scripts', name), join(root, 'scripts', name));
   }
   for (const { tag } of earlierEntries) {
