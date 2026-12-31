@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { ExternalLink, X } from 'lucide-react';
 import { LOW_DIGEST_GROUPS, LOW_DIGEST_GROUP_HEADINGS } from '@/lib/scoring/recurrenceText';
 import type { DealDigest, DealDigestGame } from './parseDigestGames';
+import { ExternalAppLink } from '@/components/layout/ExternalAppLink';
 
 interface DealDigestModalProps {
   /** Non-null opens the modal; null keeps it closed. */
@@ -86,7 +87,7 @@ export function DealDigestModal({ digest, onClose }: DealDigestModalProps) {
                             )}
                           </div>
                           {g.storeUrl && (
-                            <a
+                            <ExternalAppLink
                               href={g.storeUrl}
                               target="_blank"
                               rel="noopener noreferrer"
@@ -94,7 +95,7 @@ export function DealDigestModal({ digest, onClose }: DealDigestModalProps) {
                               aria-label={`Open ${g.title} on ${g.store}`}
                             >
                               <ExternalLink className="h-3.5 w-3.5" />
-                            </a>
+                            </ExternalAppLink>
                           )}
                         </div>
                       </div>

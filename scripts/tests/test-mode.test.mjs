@@ -80,7 +80,7 @@ test('offline fixture app signs in, writes and reads without jobs, notices or ou
     assert.equal(version.commit, commit);
     assert.equal(version.runId, run);
     assert.equal((await (await request('/api/health')).json()).status, 'healthy');
-    for (const path of ['/api/sync', '/api/onboarding/drain']) {
+    for (const path of ['/api/sync', '/api/onboarding/drain', '/api/steam/library', '/api/steam/wishlist']) {
       assert.equal((await request(path, { method: 'POST', headers, body: JSON.stringify({ source: 'library', mode: 'full' }) })).status, 403);
     }
     const db = new Database(database, { readonly: true, fileMustExist: true });
@@ -91,6 +91,25 @@ test('offline fixture app signs in, writes and reads without jobs, notices or ou
       assert.equal(db.prepare('SELECT count(*) AS n FROM sync_log').get().n, 0);
       assert.ok(db.prepare('SELECT count(*) AS n FROM notifications').get().n >= 4);
     } finally { db.close(); }
+    // What the pages ask for on their own must work offline too, not only the first render.
+    for (const id of [1, 2]) {
+      const history = await request(`/api/games/${id}/prices/ensure-history`, { method: 'POST', headers });
+      assert.equal(history.status, 200, `game ${id} fetches its price history offline`);
+      assert.equal((await history.json()).data.status, 'backfilled');
+    }
+    for (const [method, path] of [
+      ['POST', '/api/games/1/prices/history'], ['POST', '/api/games/1/refresh'], ['POST', '/api/games/1/steam-playtime-fetch'],
+      ['GET', '/api/games/1/itad-overview'], ['GET', '/api/search?q=lantern'], ['GET', '/api/steam/library'],
+      ['GET', '/api/steam/wishlist'], ['POST', '/api/backup'],
+    ]) {
+      const response = await request(path, { method, headers });
+      assert.equal(response.status, 200, `${method} ${path} answers offline`);
+    }
+    assert.equal(readdirSync(join(dirname(database), 'backups')).filter((name) => name.endsWith('.db')).length, 1, 'the backup stays in the run folder');
+    const linked = new Database(database, { readonly: true, fileMustExist: true });
+    try {
+      assert.equal(linked.prepare('SELECT count(DISTINCT itad_game_id) AS n FROM games WHERE itad_game_id IS NOT NULL').get().n, 2, 'each game gets its own invented price link');
+    } finally { linked.close(); }
     await delay(200);
     const records = readdirSync(audit).filter((name) => name.endsWith('.json')).map((name) => JSON.parse(readFileSync(join(audit, name), 'utf8')));
     assert.ok(records.some((record) => record.serving), 'independent recorder observed the app process');

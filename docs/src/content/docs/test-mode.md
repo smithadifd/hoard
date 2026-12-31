@@ -26,7 +26,7 @@ The launcher prints the fixture email and a newly generated password. The auth s
 - Game 1, **Lantern Circuit**, has descriptions, multiple genres, review data, story times, price history, and purchase data.
 - Real fixture sign-in and ordinary mutations, including game and settings edits.
 
-There are no scheduled jobs, startup cleanup, backfills, or startup notices. Sync and onboarding drains refuse to run. Steam, IsThereAnyDeal, Discord, and the onboarding Steam probe receive invented fetch responses; every other non-loopback fetch fails before connecting. Stored credentials cannot override synthetic settings. Fonts are local system fonts, remote images become titled gradients, external destinations are inert labels, DNS prefetch is disabled, and no service worker registers.
+There are no scheduled jobs, startup cleanup, startup backfill, or startup notices. Sync and onboarding drains refuse to run. What a page fetches for itself, such as a game's price history, and a manual backup both work; the backup is written beside the run's database. Steam, IsThereAnyDeal, Discord, and the onboarding Steam probe receive invented fetch responses; every other non-loopback fetch fails before connecting. Stored credentials cannot override synthetic settings. Fonts are local system fonts, remote images become titled gradients, external destinations are inert labels, DNS prefetch is disabled, and no service worker registers.
 
 ## Lifecycle and limits
 

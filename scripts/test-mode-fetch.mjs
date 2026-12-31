@@ -29,7 +29,11 @@ export function installTestFetch() {
     }
     if (url.protocol === 'https:' && url.hostname === 'api.isthereanydeal.com') {
       state.itad++;
-      if (url.pathname === '/games/lookup/v1') return Response.json({ found: true, game: { id: '00000000-0000-4000-8000-000000000001', title: 'Lantern Circuit', slug: 'lantern-circuit' } });
+      if (url.pathname === '/games/lookup/v1') {
+        // One invented id per game, as the real service gives.
+        const id = `00000000-0000-4000-8000-${(url.searchParams.get('appid') ?? '').padStart(12, '0')}`;
+        return Response.json({ found: true, game: { id, title: 'Lantern Circuit', slug: 'lantern-circuit' } });
+      }
       if (url.pathname === '/games/overview/v2') return Response.json({ prices: [], bundles: [] });
       if (['/games/search/v1', '/games/prices/v3', '/games/history/v2', '/deals/v2'].includes(url.pathname)) return Response.json([]);
       throw new Error('Unimplemented fixture IsThereAnyDeal request');

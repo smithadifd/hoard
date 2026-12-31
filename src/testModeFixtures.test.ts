@@ -80,11 +80,15 @@ describe('invented test-mode fixtures', () => {
     expect(await verifyPassword({ hash: row.password, password: fixture.context.password })).toBe(true);
     expect(await verifyPassword({ hash: row.password, password: 'wrong-invented-password' })).toBe(false);
   });
-  it('cannot reseed or admit sync work into the existing fixture database', async () => {
+  it('cannot reseed the existing fixture database', async () => {
     await expect(seedFixtures()).rejects.toThrow('Fixture seeding requires a new empty database');
-    expect(() => createSyncLog('fixture')).toThrow('Sync admission is unavailable in test mode');
     expect(count('SELECT count(*) AS n FROM games')).toBe(60);
     expect(count('SELECT count(*) AS n FROM sync_log')).toBe(0);
+  });
+  // A game page's own price fetch and a manual backup record a run; sync is refused at its entry points.
+  it('records a run for work that a page asks for', () => {
+    expect(() => createSyncLog('itad_history')).not.toThrow();
+    expect(count('SELECT count(*) AS n FROM sync_log')).toBe(1);
   });
   it('database entry refuses a missing launcher context', async () => {
     vi.resetModules();
