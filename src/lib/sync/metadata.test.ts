@@ -14,6 +14,11 @@ vi.mock('../discord/client', () => ({
   }),
 }));
 
+// The real dispatcher still exercises the Discord thunk; keep its in-app write isolated.
+vi.mock('../notifications/create', () => ({
+  createNotification: vi.fn().mockReturnValue(null),
+}));
+
 vi.mock('../db/queries', () => ({
   getGamesForMetadataRefresh: vi.fn(),
   getEarlyAccessSnapshot: vi.fn(),
