@@ -6,7 +6,29 @@ import { InfiniteGameGrid } from './InfiniteGameGrid';
 
 vi.mock('@/hooks/useScrollRestoration', () => ({ useScrollRestoration: vi.fn() }));
 vi.mock('./GameImage', () => ({ GameImage: () => null }));
+vi.mock('./GameGridSkeleton', () => ({ GameGridSkeleton: () => <div data-testid="skeleton" /> }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+// A failed page removes the skeleton. Were it above the sentinel, that would
+// move the sentinel back into range and ask for the page again.
+it('keeps the sentinel above the loading skeleton', async () => {
+  let sentinel: HTMLElement;
+  let intersect: () => void;
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: { isIntersecting: boolean }[]) => void) {}
+    observe(node: HTMLElement) {
+      if (node.tagName !== 'DIV') return;
+      sentinel = node;
+      intersect = () => this.callback([{ isIntersecting: true }]);
+    }
+    disconnect() {}
+    unobserve() {}
+  });
+  vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
+  render(<InfiniteGameGrid initialGames={[{ id: 7, title: 'Ink' } as EnrichedGame]} initialTotal={2} filters={{}} />);
+  await act(async () => intersect());
+  expect(sentinel!.compareDocumentPosition(screen.getByTestId('skeleton'))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+});
 
 it.each([['dealScore', 'asc'], ['dealScore', 'desc'], ['title', 'asc']] as const)(
   'preserves server order and Wishlist marks on the next page for %s %s', async (sortBy, sortOrder) => {

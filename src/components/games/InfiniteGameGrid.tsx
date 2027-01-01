@@ -89,11 +89,17 @@ export function InfiniteGameGrid({
         </p>
       )}
 
-      {/* Loading skeleton for next page */}
-      {isLoading && <GameGridSkeleton count={Math.min(pageSize, 8)} />}
-
-      {/* Sentinel — IntersectionObserver attaches here */}
+      {/* Sentinel — IntersectionObserver attaches here. It stays above the
+          skeleton so that loading does not move it. */}
       {hasMore && <div ref={sentinelRef} className="h-px" aria-hidden />}
+
+      {/* Loading skeleton for next page. The margin takes back the sentinel's
+          height and gap, so the skeleton follows the count at the usual gap. */}
+      {isLoading && (
+        <div className="!-mt-px">
+          <GameGridSkeleton count={Math.min(pageSize, 8)} />
+        </div>
+      )}
     </div>
   );
 }

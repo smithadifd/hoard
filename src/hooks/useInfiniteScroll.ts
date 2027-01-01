@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { SCROLL_CONTAINER_ID } from '@/hooks/scrollRestorationTracking';
 import type { EnrichedGame } from '@/types';
 
 interface UseInfiniteScrollOptions {
@@ -15,7 +16,11 @@ interface UseInfiniteScrollResult {
   total: number;
   isLoading: boolean;
   hasMore: boolean;
-  /** Attach to a sentinel div at the bottom of the list */
+  /**
+   * Attach to a sentinel div at the end of the list. Keep anything that comes
+   * and goes with loading below it: a failed request that moves the sentinel
+   * out of range and back would be requested again, over and over.
+   */
   sentinelRef: React.RefCallback<HTMLDivElement>;
 }
 
@@ -29,7 +34,9 @@ export function useInfiniteScroll({
   const [isLoading, setIsLoading] = useState(false);
   const pageRef = useRef(1);
   const isFetchingRef = useRef(false);
+  const sentinelNodeRef = useRef<HTMLDivElement | null>(null);
   const observerRef = useRef<IntersectionObserver | null>(null);
+  const resizeObserverRef = useRef<ResizeObserver | null>(null);
   const gamesLengthRef = useRef(initialGames.length);
   const totalRef = useRef(initialTotal);
 
@@ -57,6 +64,17 @@ export function useInfiniteScroll({
   useEffect(() => {
     pageRef.current = 1;
   }, [initialGames, initialTotal]);
+
+  // An observer reports only changes, so an end that is still in range after
+  // the list changes would never be reported again. Observing afresh reports
+  // the current position. A failed request leaves these values alone, so it
+  // does not ask again.
+  useEffect(() => {
+    const node = sentinelNodeRef.current;
+    if (!node || !observerRef.current) return;
+    observerRef.current.unobserve(node);
+    observerRef.current.observe(node);
+  }, [games.length, initialGames, initialTotal]);
 
   const fetchNextPage = useCallback(async () => {
     if (isFetchingRef.current || gamesLengthRef.current >= totalRef.current) return;
@@ -89,17 +107,43 @@ export function useInfiniteScroll({
 
   const sentinelRef: React.RefCallback<HTMLDivElement> = useCallback(
     (node) => {
-      if (observerRef.current) observerRef.current.disconnect();
+      observerRef.current?.disconnect();
+      resizeObserverRef.current?.disconnect();
+      sentinelNodeRef.current = node;
       if (!node) return;
-      observerRef.current = new IntersectionObserver(
-        (entries) => {
-          if (entries[0].isIntersecting) {
+
+      const observe = (options: IntersectionObserverInit) => {
+        observerRef.current?.disconnect();
+        observerRef.current = new IntersectionObserver((entries) => {
+          // The last entry is the current position.
+          if (entries[entries.length - 1].isIntersecting) {
             void fetchNextPage();
           }
-        },
-        { rootMargin: '200px' },
-      );
-      observerRef.current.observe(node);
+        }, options);
+        observerRef.current.observe(node);
+      };
+
+      // The list scrolls inside this element, not the window, and a margin
+      // only reaches past the edge of the observer's root.
+      const root = node.closest<HTMLElement>(`#${SCROLL_CONTAINER_ID}`);
+      if (!root) {
+        observe({ rootMargin: '200px' });
+        return;
+      }
+
+      // One screen of head start. In pixels, because a percentage in
+      // rootMargin is taken from the root's width.
+      let height = root.clientHeight;
+      const observeAhead = () => observe({ root, rootMargin: `0px 0px ${height}px 0px` });
+      observeAhead();
+
+      if (typeof ResizeObserver === 'undefined') return;
+      resizeObserverRef.current = new ResizeObserver(() => {
+        if (root.clientHeight === height) return;
+        height = root.clientHeight;
+        observeAhead();
+      });
+      resizeObserverRef.current.observe(root);
     },
     [fetchNextPage],
   );
