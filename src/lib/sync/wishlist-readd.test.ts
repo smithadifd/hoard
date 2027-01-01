@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { and, eq } from 'drizzle-orm';
 import { createTestDb, seedGame, seedUser, seedUserGame, type TestDb } from '../db/test-helpers';
-import { userGames } from '../db/schema';
+import { priceAlerts, userGames } from '../db/schema';
 import { updateUserGame } from '../db/queries';
 import { getSteamClient, type SteamClient } from '../steam/client';
 import { syncLibrary } from './library';
@@ -37,6 +37,18 @@ function row(gameId = targetId, userId = USER) {
     .where(and(eq(userGames.gameId, gameId), eq(userGames.userId, userId))).get()!;
 }
 
+function watchedState() {
+  const membership = row();
+  const alert = db.select().from(priceAlerts)
+    .where(and(eq(priceAlerts.gameId, targetId), eq(priceAlerts.userId, USER))).get()!;
+  return {
+    isWishlisted: membership.isWishlisted,
+    isWatchlisted: membership.isWatchlisted,
+    wishlistRemovedAt: membership.wishlistRemovedAt,
+    isActive: alert.isActive,
+  };
+}
+
 function sync(signal?: AbortSignal) {
   return syncWishlist(undefined, signal, USER);
 }
@@ -56,6 +68,134 @@ beforeEach(() => {
 afterEach(() => {
   db.$client.close();
   vi.restoreAllMocks();
+});
+
+describe('wishlist answer completeness before removal', () => {
+  beforeEach(() => {
+    updateUserGame(targetId, { isWatchlisted: true }, USER);
+  });
+
+  it.each([
+    ['a short answer', 2],
+    ['an unreadable count', null],
+  ] as const)('keeps the wishlist, watch and alert for %s', async (_reason, count) => {
+    answer([ANCHOR], count);
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await sync();
+    expect(watchedState()).toEqual({
+      isWishlisted: true, isWatchlisted: true, wishlistRemovedAt: null, isActive: true,
+    });
+    expect(client.getWishlistItemCount).toHaveBeenCalledTimes(1);
+    expect(warning).toHaveBeenCalledTimes(1);
+    expect(warning).toHaveBeenCalledWith(
+      `[WishlistSync] Reconciliation held back: count=${count} returned=1 candidates=1`,
+    );
+  });
+
+  it('removes a game and disables its watch and alert only on a confirmed answer', async () => {
+    answer([ANCHOR], 1);
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await sync();
+    expect(watchedState()).toEqual({
+      isWishlisted: false, isWatchlisted: false, wishlistRemovedAt: null, isActive: false,
+    });
+    expect(client.getWishlistItemCount).toHaveBeenCalledTimes(1);
+    expect(warning).not.toHaveBeenCalled();
+  });
+
+  it('preserves a Hoard-only wishlist entry while removing a Steam entry omitted by a confirmed answer', async () => {
+    const localId = seedGame(db, { steamAppId: 910003, title: 'Velvet Satellite' });
+    seedUserGame(db, localId, { userId: USER, isWishlisted: true, wishlistedLocally: true });
+    updateUserGame(localId, { isWatchlisted: true }, USER);
+    const localAlert = () => db.select().from(priceAlerts)
+      .where(and(eq(priceAlerts.gameId, localId), eq(priceAlerts.userId, USER))).get()!;
+    const alertBefore = localAlert();
+    expect(alertBefore.isActive).toBe(true);
+
+    answer([ANCHOR], 1);
+    await sync();
+
+    expect(row(localId)).toMatchObject({
+      isWishlisted: true, wishlistedLocally: true, isWatchlisted: true, wishlistRemovedAt: null,
+    });
+    expect(localAlert()).toEqual(alertBefore);
+    expect(watchedState()).toEqual({
+      isWishlisted: false, isWatchlisted: false, wishlistRemovedAt: null, isActive: false,
+    });
+    expect(client.getWishlistItemCount).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the wishlist, watch and alert when cancelled before removal', async () => {
+    answer([ANCHOR], 1);
+    const controller = new AbortController();
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await syncWishlist(() => controller.abort(), controller.signal, USER);
+    expect(watchedState()).toEqual({
+      isWishlisted: true, isWatchlisted: true, wishlistRemovedAt: null, isActive: true,
+    });
+    expect(client.getWishlistItemCount).not.toHaveBeenCalled();
+    expect(warning).toHaveBeenCalledTimes(1);
+    expect(warning).toHaveBeenCalledWith(
+      '[WishlistSync] Reconciliation held back: count=null returned=1 candidates=1',
+    );
+  });
+
+  it('keeps the wishlist, watch and alert when cancelled during the count request', async () => {
+    answer([ANCHOR], 1);
+    const controller = new AbortController();
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    client.getWishlistItemCount.mockImplementationOnce(async () => {
+      controller.abort();
+      return 1;
+    });
+    await sync(controller.signal);
+    expect(watchedState()).toEqual({
+      isWishlisted: true, isWatchlisted: true, wishlistRemovedAt: null, isActive: true,
+    });
+    expect(client.getWishlistItemCount).toHaveBeenCalledTimes(1);
+    expect(warning).toHaveBeenCalledTimes(1);
+    expect(warning).toHaveBeenCalledWith(
+      '[WishlistSync] Reconciliation held back: count=1 returned=1 candidates=1',
+    );
+  });
+
+  it('keeps a watched game listed again after a short answer without skipping it', async () => {
+    answer([ANCHOR], 2);
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await sync();
+    expect(watchedState()).toEqual({
+      isWishlisted: true, isWatchlisted: true, wishlistRemovedAt: null, isActive: true,
+    });
+    answer([TARGET, ANCHOR], 2);
+    const result = await sync();
+    expect(watchedState()).toEqual({
+      isWishlisted: true, isWatchlisted: true, wishlistRemovedAt: null, isActive: true,
+    });
+    expect(result.stats).toEqual({ attempted: 2, succeeded: 2, failed: 0, skipped: 0 });
+    expect(client.getWishlistItemCount).toHaveBeenCalledTimes(1);
+    expect(warning).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-reads removal candidates after a library purchase during the count request', async () => {
+    answer([ANCHOR], 1);
+    client.getOwnedGames.mockResolvedValue({
+      game_count: 1,
+      games: [{ appid: TARGET, name: 'Cloud Orchard', playtime_forever: 0, rtime_last_played: 0 }],
+    });
+    const purchaseStamp = '2025-03-01T00:00:00.000Z';
+    client.getWishlistItemCount.mockImplementationOnce(async () => {
+      await syncLibrary(undefined, undefined, USER);
+      db.update(userGames).set({ wishlistRemovedAt: purchaseStamp })
+        .where(and(eq(userGames.gameId, targetId), eq(userGames.userId, USER))).run();
+      return 1;
+    });
+    await sync();
+    expect(row().isOwned).toBe(true);
+    expect(watchedState()).toEqual({
+      isWishlisted: false, isWatchlisted: false, wishlistRemovedAt: purchaseStamp, isActive: false,
+    });
+    expect(client.getWishlistItemCount).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('wishlist removal reconciliation', () => {
