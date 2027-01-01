@@ -118,8 +118,9 @@ export async function syncWishlist(onProgress?: ProgressCallback, signal?: Abort
     const firstAbsentWishlisted = new Set(readAbsentWishlisted().map((row) => row.gameId));
     const firstAbsentRemoved = new Set(readAbsentRemoved().map((row) => row.gameId));
     // Every write of the wishlist flag sets updatedAt to an ISO time, so the strings
-    // compare in time order. A row still holding SQLite's default format predates the run.
-    const unwrittenSinceAsked = (row: { updatedAt: string }) => row.updatedAt <= askedAt;
+    // compare in time order. An equal time counts as newer, so that row is kept too.
+    // A row still holding SQLite's default format predates the run.
+    const unwrittenSinceAsked = (row: { updatedAt: string }) => row.updatedAt < askedAt;
 
     // Check which games already exist in the DB
     const existing = getExistingGamesByAppIds(appIds);
