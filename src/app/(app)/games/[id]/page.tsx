@@ -30,6 +30,7 @@ import { PlaytimeSourceToggle } from '@/components/games/PlaytimeSourceToggle';
 import { PlaytimeComparison } from '@/components/games/PlaytimeComparison';
 import { readMissReason } from '@/lib/sync/price-check-reasons';
 import { resolveBackTarget } from '@/lib/utils/backNav';
+import { decodeHtmlEntities } from '@/lib/utils/htmlEntities';
 import { isDemoMode } from '@/lib/demo';
 
 export const dynamic = 'force-dynamic';
@@ -355,7 +356,7 @@ export default async function GameDetailPage({
             <section className="rounded-xl bg-card p-5">
               <h2 className="text-xs font-label font-semibold uppercase tracking-widest text-muted-foreground mb-2">About</h2>
               <p className="text-sm text-muted-foreground leading-relaxed">
-                {game.description}
+                {decodeHtmlEntities(game.description)}
               </p>
             </section>
           )}

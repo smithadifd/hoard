@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { usePathname } from 'next/navigation';
 import {
   SCROLL_CONTAINER_ID,
@@ -46,7 +46,8 @@ export function useScrollRestoration() {
   }, [key]);
 
   // Persist scroll position on unload and on client-side navigation away.
-  useEffect(() => {
+  // Layout cleanup saves before a loading boundary replaces the list and clamps its scroll.
+  useLayoutEffect(() => {
     const save = () => {
       const container = getScrollContainer();
       if (container) {

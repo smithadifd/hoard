@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback, useSyncExternalStore } from 'react';
-import Link from 'next/link';
+import Link, { useLinkStatus } from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   LayoutDashboard,
@@ -107,9 +107,25 @@ function isMoreActive(pathname: string): boolean {
   return mobileMoreItems.some((item) => isNavActive(pathname, item.href));
 }
 
+function NavPending() {
+  const { pending } = useLinkStatus();
+  return pending ? (
+    <span
+      aria-hidden="true"
+      data-testid="nav-pending"
+      className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-primary motion-safe:animate-pulse"
+    />
+  ) : null;
+}
+
 export function Sidebar() {
   const pathname = usePathname();
   const [moreOpen, setMoreOpen] = useState(false);
+  const [previousPathname, setPreviousPathname] = useState(pathname);
+  if (pathname !== previousPathname) {
+    setPreviousPathname(pathname);
+    setMoreOpen(false);
+  }
 
   const userCollapsed = useSyncExternalStore(
     (onStoreChange) => {
@@ -224,7 +240,7 @@ export function Sidebar() {
                       <Link
                         key={item.name}
                         href={item.href}
-                        className={`flex items-center px-3 py-2 text-sm font-medium transition-all ${
+                        className={`relative active:bg-primary/10 flex items-center px-3 py-2 text-sm font-medium transition-all ${
                           collapsed ? 'justify-center' : 'gap-3'
                         } ${
                           isActive
@@ -238,6 +254,7 @@ export function Sidebar() {
                       >
                         <item.icon className="h-4 w-4 shrink-0" />
                         {!collapsed && item.name}
+                        <NavPending />
                       </Link>
                     );
 
@@ -296,7 +313,7 @@ export function Sidebar() {
               <Link
                 key={item.name}
                 href={item.href}
-                className={`flex flex-col items-center justify-center gap-0.5 flex-1 min-w-0 h-full text-[11px] font-medium transition-colors ${
+                className={`relative active:bg-primary/10 flex flex-col items-center justify-center gap-0.5 flex-1 min-w-0 h-full text-[11px] font-medium transition-colors ${
                   isActive
                     ? 'text-primary'
                     : 'text-muted-foreground'
@@ -304,6 +321,7 @@ export function Sidebar() {
               >
                 <item.icon className="h-5 w-5" />
                 {item.name}
+                <NavPending />
               </Link>
             );
           })}
@@ -314,7 +332,7 @@ export function Sidebar() {
             aria-label="More navigation options"
             aria-expanded={moreOpen}
             aria-controls="mobile-more-menu"
-            className={`flex flex-col items-center justify-center gap-0.5 flex-1 min-w-0 h-full text-[11px] font-medium transition-colors ${
+            className={`active:bg-primary/10 flex flex-col items-center justify-center gap-0.5 flex-1 min-w-0 h-full text-[11px] font-medium transition-colors ${
               isMoreActive(pathname)
                 ? 'text-primary'
                 : 'text-muted-foreground'
@@ -360,8 +378,8 @@ export function Sidebar() {
                   <Link
                     key={item.name}
                     href={item.href}
-                    onClick={() => setMoreOpen(false)}
-                    className={`flex items-center gap-3 px-3 py-3 rounded-md text-sm font-medium transition-colors ${
+                    onClick={() => { if (item.href === pathname) setMoreOpen(false); }}
+                    className={`relative active:bg-primary/10 flex items-center gap-3 px-3 py-3 rounded-md text-sm font-medium transition-colors ${
                       isActive
                         ? 'bg-secondary text-secondary-foreground'
                         : 'text-muted-foreground hover:text-foreground hover:bg-secondary/50'
@@ -369,6 +387,7 @@ export function Sidebar() {
                   >
                     <item.icon className="h-5 w-5" />
                     {item.name}
+                    <NavPending />
                   </Link>
                 );
               })}

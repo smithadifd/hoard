@@ -4,6 +4,7 @@ import './globals.css';
 import { PwaProvider } from '@/components/layout/PwaProvider';
 import { DemoBanner } from '@/components/layout/DemoBanner';
 import { TestModeBanner } from '@/components/layout/TestModeBanner';
+import { STARTUP_IMAGES } from '@/lib/pwa/startupImages';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,7 +20,10 @@ export const metadata: Metadata = {
     capable: true,
     statusBarStyle: 'black-translucent',
     title: 'Hoard',
+    startupImage: STARTUP_IMAGES,
   },
+  // Next writes only mobile-web-app-capable; iOS is reported to read its own name for launch images.
+  other: { 'apple-mobile-web-app-capable': 'yes' },
 };
 
 export const viewport: Viewport = {
