@@ -458,4 +458,30 @@ describe('item count line', () => {
       expect(line).not.toContain(forbidden);
     }
   });
+
+  it('still fails the sync when the count request fails on a run that would only clear a removal mark', async () => {
+    updateUserGame(targetId, { isWishlisted: false }, USER);
+    const stamp = row().wishlistRemovedAt;
+    expect(stamp).not.toBeNull();
+    answer([ANCHOR]);
+    client.getWishlistItemCount.mockRejectedValue(new Error('fixture count unavailable'));
+    await expect(sync()).rejects.toThrow('fixture count unavailable');
+    expect(row()).toMatchObject({ isWishlisted: false, wishlistRemovedAt: stamp });
+    expect(client.getWishlistItemCount).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['a disagreeing count', () => client.getWishlistItemCount.mockResolvedValue(7)],
+    ['an unreadable count', () => client.getWishlistItemCount.mockResolvedValue(null)],
+    ['a failed request', () => client.getWishlistItemCount.mockRejectedValue(new Error('fixture count unavailable'))],
+  ] as const)('keeps every wishlist entry for %s when nothing needs removing', async (_reason, given) => {
+    const localId = seedGame(db, { steamAppId: 910003, title: 'Velvet Satellite' });
+    seedUserGame(db, localId, { userId: USER, isWishlisted: true, wishlistedLocally: true });
+    answer([TARGET, ANCHOR]);
+    given();
+    await sync();
+    const entries = db.select({ isWishlisted: userGames.isWishlisted, wishlistRemovedAt: userGames.wishlistRemovedAt })
+      .from(userGames).where(eq(userGames.userId, USER)).all();
+    expect(entries).toEqual(Array(3).fill({ isWishlisted: true, wishlistRemovedAt: null }));
+  });
 });
