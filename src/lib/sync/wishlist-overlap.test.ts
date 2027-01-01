@@ -177,6 +177,114 @@ describe('a person’s change during the count request', () => {
   });
 });
 
+// Row times have millisecond precision, so these tests hold the clock still and
+// move it by hand.
+describe('rows that were already candidates when the older run first looked', () => {
+  let staleId: number;
+
+  function later() {
+    vi.setSystemTime(Date.now() + 1000);
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    // Absent from every answer and last written in the millisecond the older run
+    // asks, so it is still removed.
+    staleId = seedGame(db, { steamAppId: 920008, title: 'Velvet Satellite' });
+    seedUserGame(db, staleId, { userId: USER, isWishlisted: true });
+    updateUserGame(staleId, { isWatchlisted: true }, USER);
+  });
+
+  it('keeps a game a newer sync confirmed while the older one waited for the count', async () => {
+    expect(state(goneId)).toEqual(kept);
+    // Steam's first answer missed GONE; the newer one holds it and lost LOST.
+    client.getWishlist
+      .mockResolvedValueOnce(entries([ANCHOR, LOST]))
+      .mockResolvedValueOnce(entries([ANCHOR, GONE]));
+    client.getWishlistItemCount
+      .mockImplementationOnce(async () => {
+        later();
+        await sync();
+        later();
+        return 2;
+      })
+      // The newer run's own count is unreadable, so only the older run removes.
+      .mockResolvedValueOnce(null);
+
+    await sync();
+
+    expect(client.getWishlistItemCount).toHaveBeenCalledTimes(2);
+    expect(state(goneId)).toEqual(kept);
+    expect(state(staleId)).toEqual(removedBySync);
+  });
+
+  it('keeps a game a newer sync confirmed while the older one waited for the wishlist', async () => {
+    expect(state(goneId)).toEqual(kept);
+    client.getWishlist
+      .mockImplementationOnce(async () => {
+        later();
+        await sync();
+        return entries([ANCHOR, LOST]);
+      })
+      .mockResolvedValueOnce(entries([ANCHOR, GONE]));
+    client.getWishlistItemCount
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(2);
+
+    await sync();
+
+    expect(client.getWishlistItemCount).toHaveBeenCalledTimes(2);
+    expect(state(goneId)).toEqual(kept);
+    expect(state(staleId)).toEqual(removedBySync);
+  });
+
+  it('keeps the new mark of a game the person added and removed again during the count', async () => {
+    updateUserGame(gainedId, { isWishlisted: false }, USER);
+    const oldStamp = state(gainedId).wishlistRemovedAt;
+    expect(oldStamp).not.toBeNull();
+    client.getWishlist.mockResolvedValueOnce(entries([ANCHOR, LOST]));
+    let newStamp: string | null = null;
+    client.getWishlistItemCount.mockImplementationOnce(async () => {
+      later();
+      updateUserGame(gainedId, { isWishlisted: true }, USER);
+      later();
+      updateUserGame(gainedId, { isWishlisted: false }, USER);
+      newStamp = state(gainedId).wishlistRemovedAt;
+      return 2;
+    });
+
+    await sync();
+
+    expect(newStamp).not.toBeNull();
+    expect(newStamp).not.toBe(oldStamp);
+    expect(state(gainedId).wishlistRemovedAt).toBe(newStamp);
+    expect(state(staleId)).toEqual(removedBySync);
+  });
+});
+
+describe('a change in the same millisecond as the wishlist request', () => {
+  it('is left alone, because the game was not a candidate at the first look', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+    client.getWishlist.mockResolvedValueOnce(entries([ANCHOR, FRESH]));
+    let stamp: string | null = null;
+    client.getAppDetails.mockImplementationOnce(async () => {
+      updateUserGame(gainedId, { isWishlisted: true }, USER);
+      updateUserGame(goneId, { isWishlisted: false }, USER);
+      stamp = state(goneId).wishlistRemovedAt;
+      return { name: 'North Tide' };
+    });
+    client.getWishlistItemCount.mockResolvedValueOnce(2);
+    const askedAt = new Date().toISOString();
+
+    await finish(sync());
+
+    expect(stamp).toBe(askedAt);
+    expect(state(gainedId)).toEqual(kept);
+    expect(state(goneId).wishlistRemovedAt).toBe(stamp);
+    expect(state(lostId)).toMatchObject({ isWishlisted: false, wishlistRemovedAt: null });
+  });
+});
+
 describe('removal with no overlap', () => {
   it('removes absent games and clears marks, including the ones its own removals made', async () => {
     updateUserGame(gainedId, { isWishlisted: false }, USER);
