@@ -60,9 +60,9 @@ describe('GameCard pre-purchase value target', () => {
     expect(screen.queryByRole('button')).toBeNull();
   });
 
-  it.each([['Beaconfall II', true], ['The Cartographer of the Last Harbour', false]] as const)('lets the title %s decide the narrow layout', (title, beside) => {
+  it.each(['Beaconfall II', 'The Cartographer of the Last Harbour'])('keeps the shop beside the tag whatever the title: %s', title => {
     render(<GameCard from="wishlist" game={wishlistGame({ title, bestStore: 'Steam' })} />);
-    expect(screen.getByText('Steam').className.includes('[@container(min-width:228px)]:absolute')).toBe(beside);
+    expect(screen.getByText('Steam').previousElementSibling?.textContent).toBe('$24');
   });
 
   it.each([undefined, 0, Infinity, -1])('withholds scores on unusable offers: %s', currentPrice => {

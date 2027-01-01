@@ -59,6 +59,21 @@
   padding-top: env(safe-area-inset-top, 0px);
 }
 
+/* A Wishlist price tag card lays its eight regions on eight rows of the surrounding grid, so
+   cards side by side share every row: where one wraps, its neighbours make the same room.
+   Do not make the card a query container: older browsers then ignore the subgrid. */
+.price-tag-card {
+  display: grid;
+  grid-row: span 8;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: subgrid;
+  row-gap: 0;
+}
+/* An owned game beside them keeps its own card, as tall as the same eight rows. */
+.grid:has(> .price-tag-card) > :not(.price-tag-card) {
+  grid-row: span 8;
+}
+
 /* iOS zooms the page when a focused text box is under 16px, and can stay zoomed. */
 @media (pointer: coarse) {
   input, select, textarea { font-size: 16px !important; }

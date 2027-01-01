@@ -192,35 +192,17 @@ describe('a price line with no position', () => {
   });
 });
 
-// jsdom has no layout: this checks which cards take the beside-the-tag classes
-// at the four-column width. Whether nothing overlaps needs a browser.
-describe('store and goal at the four-column card width', () => {
-  const at = '[@container(min-width:228px)]:';
-  function cue(overrides: Parameters<typeof draw>[1], title?: string) {
-    const offer = purchaseDisplay({ currentPrice: 20, historicalLow: 20, regularPrice: 40, bestStore: 'Steam', priceRecurrence: rec('none'),
-      hltbMain: 20, valueTargetState: 'hours', valueTargetHours: 8, valueTargetHourlyRate: 3, ...overrides } as EnrichedGame);
-    render(<PurchaseOffer offer={offer} title={title} />);
-    return screen.getByText(overrides?.bestStore ?? 'Steam').className.split(' ');
-  }
+describe('store and goal on the card', () => {
   it.each([
-    ['at the low', {}, 'right-0'], ['near the low', { currentPrice: 23 }, 'right-0'],
-    ['at the usual price', { currentPrice: 40 }, 'left-0'], ['near the usual price', { currentPrice: 37 }, 'left-0'],
-    ['with a rounded goal', { valueTargetHours: 5.27, valueTargetHourlyRate: 4 }, 'right-0'],
-    ['without a goal', { valueTargetState: undefined }, 'right-0'], ['without a scale', { regularPrice: undefined }, 'right-0'],
-  ] as const)('puts short words beside the tag %s', (_case, overrides, side) => {
-    expect(cue(overrides, 'Beaconfall II')).toEqual(expect.arrayContaining([side, `${at}absolute`, `${at}whitespace-nowrap`]));
-  });
-  it.each([
-    ['a middle position', { currentPrice: 30 }], ['a position just off the end', { currentPrice: 23.3 }],
-    ['a long store name', { bestStore: 'Lanternkeepers’ Cooperative Game Exchange' }],
-    ['a long goal', { valueTargetHours: 11.66 }], ['a long goal near the low', { currentPrice: 23, valueTargetHours: 5.5 }],
-    ['a goal with a ring', { valueTargetHours: 21.5 }],
-    ['a store name beside an unscaled old price', { regularPrice: undefined, priceIsStale: true, bestStore: 'Gamesplanets' }],
-  ] as const)('keeps the stacked layout for %s', (_case, overrides) => {
-    expect(cue(overrides, 'Beaconfall II').join(' ')).not.toContain(at);
-  });
-  it('keeps the stacked layout for a long title', () => {
-    expect(cue({}, 'The Cartographer of the Last Harbour').join(' ')).not.toContain(at);
+    ['at the low', { currentPrice: 20 }], ['in the middle', { currentPrice: 30 }], ['at the usual price', { currentPrice: 40 }],
+    ['with a long goal', { valueTargetHours: 11.66 }], ['with a goal with a ring', { valueTargetHours: 21.5 }],
+    ['without a scale', { regularPrice: undefined }], ['with a long store name', { bestStore: 'Lanternkeepers’ Cooperative Game Exchange' }],
+  ] as const)('keeps the store beside the tag and the goal in the region below %s', (_case, overrides) => {
+    const { container } = draw(false, { currentPrice: 24, historicalLow: 20, regularPrice: 40, ...overrides });
+    const [price, goal] = [...container.querySelectorAll(':scope > :not([data-recurrence-kind], [role="img"])')];
+    const store = screen.getByText('bestStore' in overrides ? overrides.bestStore : 'Steam');
+    expect([...price.children]).toEqual([screen.getByLabelText(/^Today/), store]);
+    expect([...goal.children]).toEqual([screen.getByLabelText(/^Play /)]);
   });
 });
 

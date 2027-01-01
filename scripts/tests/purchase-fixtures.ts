@@ -45,7 +45,8 @@ type Stretch = readonly [price: number, days: number];
 interface Offer {
   store: string;
   regular: number;
-  low: number;
+  /** Null when no historical low is known. */
+  low: number | null;
   /** One observation a day, oldest first. */
   history: readonly Stretch[];
   /** Days between the last observation and the anchor. */
@@ -126,6 +127,37 @@ const fixtures: readonly Fixture[] = [
       history: [[34.99, 3]],
     },
     expected: { kind: 'first-recorded', atLow: false, stale: false },
+  },
+  {
+    title: 'Moss Signal', genre: 'Puzzle', interest: 5,
+    reviews: { score: 91, count: 75, description: 'Positive' },
+    story: 9, median: { hours: 11, sample: 50 },
+    offer: {
+      store: 'Lanternkeepers’ Cooperative Game Exchange', regular: 40, low: 10,
+      history: [[40, 20], [10, 3], [40, 30], [25, 2]],
+    },
+    expected: { kind: 'repeat', atLow: false, stale: false },
+  },
+  {
+    title: 'Amber Static', genre: 'Action', interest: null,
+    reviews: { score: 82, count: 1500, description: 'Very Positive' },
+    story: 6, median: { hours: 8, sample: 120 },
+    offer: { store: 'Steam', regular: 18, low: null, history: [[18, 30]] },
+    expected: { kind: 'none', atLow: false, stale: false },
+  },
+  {
+    title: 'Flat Harbor', genre: 'Simulation', interest: 3,
+    reviews: { score: 78, count: 330, description: 'Mostly Positive' },
+    story: 12, median: { hours: 15, sample: 80 },
+    offer: { store: 'Steam', regular: 20, low: 20, history: [[20, 30]] },
+    expected: { kind: 'none', atLow: true, stale: false },
+  },
+  {
+    title: 'The Night Keeper of the Observatory at Salt Hollow', genre: 'Adventure', interest: 2,
+    reviews: { score: 85, count: 5200, description: 'Very Positive' },
+    story: 13, median: { hours: 17, sample: 210 },
+    offer: { store: 'Steam', regular: 16, low: null, history: [[16, 30]], endedDaysAgo: 4 },
+    expected: { kind: 'none', atLow: false, stale: true },
   },
   {
     title: 'Quiet Meridian', genre: 'Simulation', interest: 3, hiddenByDefault: true,
@@ -255,11 +287,11 @@ function insertFixture(db: Database.Database, fixture: Fixture, appId: number, a
       VALUES (?, ?, ?, ?, ?, 'USD', ?, ?, ?, ?, ?, ?)`);
     prices.forEach((price, i) => {
       const observed = ago(firstDay - i);
-      const score = calculateDealScore({ currentPrice: price, regularPrice: offer.regular, historicalLow: offer.low,
+      const score = calculateDealScore({ currentPrice: price, regularPrice: offer.regular, historicalLow: offer.low ?? price,
         reviewPercent: reviews?.score ?? null, hltbMainHours: basis.hours, personalInterest: interest }).overall;
       insertPrice.run(id, offer.store, price, offer.regular,
         offer.regular > 0 ? Math.round((1 - price / offer.regular) * 100) : 0,
-        offer.low, Number(price <= offer.low), score, observed.slice(0, 10), observed,
+        offer.low, Number(offer.low !== null && price <= offer.low), score, observed.slice(0, 10), observed,
         `https://store.fixture.invalid/games/${id}`);
     });
   }

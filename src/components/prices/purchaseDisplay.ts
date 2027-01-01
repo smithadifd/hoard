@@ -112,32 +112,6 @@ export function purchaseDisplay(game: EnrichedGame, basis = basisFor(game)): Off
   };
 }
 
-/** Generous width of 12px text in pixels. Unknown letters count as full width. */
-function textWidth(text: string): number {
-  return [...text].reduce((sum, c) => sum + (/[ .,:;!|'’ijltI]/.test(c) ? 3.6 : /[fr/()-]/.test(c) ? 4.8
-    : /[mwMW&%]/.test(c) ? 11.5 : /[a-z\d$<≈]/.test(c) ? 7.7 : /[A-Z]/.test(c) ? 9 : 12), 0);
-}
-
-/** Tag at or near an end of the line; anywhere else it leaves no wide side. */
-export function nearEnd({ position }: Offer): boolean {
-  return position == null || position <= .16 || position >= .84;
-}
-
-/**
- * Whether store and goal fit on one line each beside the 96px tag in a 228px
- * card, which has 204px inside its padding. A title longer than one line of
- * 16px text keeps the stacked layout.
- */
-export function cueFitsNarrowCard(offer: Offer, title = ''): boolean {
-  const { position, goal, ratio, stale, store = '' } = offer;
-  if (!nearEnd(offer) || textWidth(title) * 16 / 12 > 204) return false;
-  const p = position ?? 0;
-  const free = (204 - 96) * Math.max(p, 1 - p) - (position == null && stale ? 20 : 0);
-  const clock = ratio != null && ratio > 1 ? 28 : 20;
-  const goalWidth = goal && !stale ? clock + textWidth(`${duration(goal.hours)} for ${goal.rate}`) : 0;
-  return Math.max(goalWidth, textWidth(store)) <= free;
-}
-
 interface Estimate {
   hours: number;
   cost: number | null;
