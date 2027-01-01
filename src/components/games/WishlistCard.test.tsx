@@ -204,12 +204,14 @@ describe('from left to right', () => {
       expect(railOf(card)!.querySelector('svg')?.getAttribute('x')).toBe(`${(currentPrice - 20) * 5}%`);
     });
 
-  it.each([['paid', 24], ['free', 0]] as const)('the mark of an old %s price comes after the shop', (_case, currentPrice) => {
+  // Alone in the row the hollow mark reads as a control; beside the tag it would move the shop.
+  it.each([['paid', 24], ['free', 0]] as const)('the mark of an old %s price sits on the tag and leaves the shop in place', (_case, currentPrice) => {
     const card = draw({ ...noRange, currentPrice, priceIsStale: true });
-    const [tag, shop, mark] = regions(card)[4].children;
-    expect(tag.textContent).toMatch(/^\$/);
-    expect(shop.textContent).toBe('Steam');
-    expect(mark.querySelector('circle[fill="none"]')).toBeTruthy();
+    const mark = card.querySelector('circle[fill="none"]')!.closest('svg')!;
+    expect(mark.previousElementSibling).toBe(tagOf(card));
+    expect([style(mark, 'position'), style(mark.parentElement!, 'position')]).toEqual(['absolute', 'relative']);
+    expect([pixels(style(mark, 'right')), pixels(style(mark, 'top'))]).toEqual([-6, -6]);
+    expect([...regions(card)[4].children].map(part => part.textContent)).toEqual([tagOf(card)!.textContent, 'Steam']);
   });
 });
 

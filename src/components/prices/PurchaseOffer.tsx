@@ -144,15 +144,16 @@ const oldFree = ({ stale, date }: Offer) => stale ? `Old price: $0.00${date ? ` 
  */
 function CardOffer({ offer }: { offer: Offer }) {
   const { amount, paid, stale, store } = offer;
-  const freeLabel = paid ? undefined : oldFree(offer);
+  // With no place on the line, the mark of an old price sits on the corner of the tag it speaks of:
+  // alone in the row it reads as a control, and beside the tag it would push the store aside.
+  const oldDot = stale && offer.position == null
+    && <OldDot label={paid ? undefined : oldFree(offer)} className="absolute -right-1.5 -top-1.5 rounded-full bg-card" />;
   return <>
     <div className="flex min-h-11 items-start gap-2 px-3 pb-2 text-xs text-muted-foreground">
       {amount == null ? <p className="flex min-h-9 items-center text-xs text-muted-foreground">No price data</p> : <>
-        {paid ? <span role="img" aria-label={lineWords(offer, amount).name} className="shrink-0"><PriceTag amount={amount} /></span>
-          : <PriceTag amount={amount} />}
+        {paid ? <span role="img" aria-label={lineWords(offer, amount).name} className="relative flex shrink-0"><PriceTag amount={amount} />{oldDot}</span>
+          : oldDot ? <span className="relative flex shrink-0"><PriceTag amount={amount} />{oldDot}</span> : <PriceTag amount={amount} />}
         {store && <span className="flex min-h-9 min-w-0 items-center [overflow-wrap:anywhere]">{store}</span>}
-        {/* After the store, so an old price does not push the store aside. */}
-        {stale && offer.position == null && <OldDot label={freeLabel} className="ml-auto mt-2.5" />}
       </>}
     </div>
     <div className="min-h-8 px-3 pb-2">
