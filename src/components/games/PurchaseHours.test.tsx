@@ -55,6 +55,8 @@ it.each([
   const button = screen.getByRole('button', { name: missing, description: 'Not available' });
   expect(button.textContent).toBe(`${missing} · Not available`);
   expect(screen.getAllByRole('button', { description: 'Not available' })).toEqual([button]);
+  // Only the description: shown as well, the words would appear twice.
+  expect(screen.getByText('Not available').hidden).toBe(true);
 });
 
 it.each(['auto', 'hltb', 'steam_reviews'] as const)('draws every choice as a control and sets the pressed one apart: %s', preference => {

@@ -170,6 +170,7 @@ describe('a price line with no position', () => {
 
   it.each([
     ['reference prices', { regularPrice: undefined, ...old }, `${dated}, lowest $20.00. ${mark}`, 0],
+    ['a usual price only', { historicalLow: undefined, ...old }, `${dated}, usual $30.00. ${mark}`, 0],
     ['a dashed rail', { regularPrice: undefined, priceRecurrence: rec('first-recorded'), ...old },
       `${dated}, Too little history for a low. ${mark}`, 1],
   ] as const)('keeps the picture but no lone dot on the game page with %s', (_case, overrides, name, lines) => {
