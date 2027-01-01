@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PriceRecurrence, PriceRecurrenceKind } from '@/lib/scoring/priceRecurrence';
 import { calculateDealScore } from '@/lib/scoring/engine';
@@ -38,7 +38,6 @@ vi.mock('@/components/prices/PriceHistoryProvider', () => ({
 }));
 vi.mock('@/components/prices/PriceHistoryChart', () => ({ PriceHistoryChart: () => null }));
 vi.mock('@/components/prices/PriceHistoryEmpty', () => ({ NoPriceHistoryCard: () => null }));
-vi.mock('@/components/games/GameUserControls', () => ({ GameUserControls: () => null }));
 vi.mock('@/components/games/GameImage', () => ({ GameImage: () => null }));
 
 import GameDetailPage from './page';
@@ -89,10 +88,12 @@ it.each([false, true])('opens a lookup with no HLTB request (cached=%s)', async 
 it('shows 8 hours on the detail view when there is no duration data, without filling the value score', async () => {
   getGame.mockReturnValue(pricedWishlist());
   render(await GameDetailPage({ params: Promise.resolve({ id: '1' }), searchParams: Promise.resolve({ from: 'wishlist' }) }));
-  expect(screen.getByRole('heading', { name: 'Your value target' })).toBeTruthy();
-  expect(screen.getByText(
-    'Meets your $3.00/hr target if you play 8 hours — a condition on your play, not a length estimate.',
-  )).toBeTruthy();
+  expect(screen.getByRole('group', { name: 'Choose the estimate for cost per hour' })).toBeTruthy();
+  expect(screen.getByText('8h of play to reach your $3/h target')).toBeTruthy();
+  expect(screen.getByText('No playtime estimate')).toBeTruthy();
+  expect(screen.getByText('Interest uses the default, not your rating.')).toBeTruthy();
+  expect(screen.getByTestId('purchase-basis').closest('details')?.open).toBe(false);
+  fireEvent.click(screen.getByText('Sources and math'));
   const valueRow = screen.getByText('Value ($/hr)').parentElement;
   expect(valueRow?.textContent).toContain('No data');
   const neutral = calculateDealScore({
@@ -119,10 +120,10 @@ it('shows 8 hours on the detail view when there is no duration data, without fil
 it('distinguishes a length estimate from the target by source on the detail view', async () => {
   getGame.mockReturnValue(pricedWishlist({ hltbMain: 12 }));
   render(await GameDetailPage({ params: Promise.resolve({ id: '1' }), searchParams: Promise.resolve({}) }));
-  expect(screen.getByText(
-    'Meets your $3.00/hr target if you play 8 hours — not the HowLongToBeat estimate (12 hours main).',
-  )).toBeTruthy();
-  expect(screen.getByText('12h main')).toBeTruthy();
+  expect(screen.getByText('$24 ÷ 12h = $2.00/h')).toBeTruthy();
+  expect(screen.getByText('Story: cached HowLongToBeat estimate.')).toBeTruthy();
+  expect(screen.getByText('$24 ÷ $3/h = 8h of your play. This isn’t a length estimate.')).toBeTruthy();
+  expect(screen.getByText('12h')).toBeTruthy();
   expect(screen.getByText('Value ($/hr)').parentElement?.textContent).not.toContain('No data');
 });
 
@@ -145,8 +146,9 @@ describe('purchase basis on the detail view', () => {
     }, scoringConfig.weights, scoringConfig.thresholds);
     expect(onMedian.overall).not.toBe(onStory.overall);
     expect(screen.getByText(new RegExp(`${onMedian.overall} —`))).toBeTruthy();
-    const tile = screen.getByText(/reviewers' median playtime$/);
-    expect(tile.textContent).toContain('$/hr basis');
+    expect(screen.getByText('$1.50/h')).toBeTruthy();
+    expect(screen.getByText('$0.60/h')).toBeTruthy();
+    expect(screen.getByText('In use').parentElement?.textContent).toContain('Steam reviewers’ median');
     expect(screen.getByTestId('purchase-basis').textContent)
       .toBe("$/hr basis: Automatic: ~50h reviewers' median playtime (from 120 reviews)");
   });
@@ -154,23 +156,25 @@ describe('purchase basis on the detail view', () => {
   it('D4: the toggle shows Automatic selected and says which source it resolved to', async () => {
     await renderPage({ ...both, playtimeSource: 'auto' });
     expect(screen.getByRole('button', { name: /Automatic/ }).getAttribute('aria-pressed')).toBe('true');
-    expect(screen.getByRole('button', { name: /Story/ }).getAttribute('aria-pressed')).toBe('false');
-    expect(screen.getByText(/^Automatic: using Steam reviewers' median playtime/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Main story' }).getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByText('In use').parentElement?.textContent).toContain('Steam reviewers’ median');
   });
 
   it('E2: an explicit story choice with no story hours stays selected and says it is using the median', async () => {
     await renderPage({ ...both, hltbMain: undefined, playtimeSource: 'hltb', playtimeSourceChosenAt: '2026-12-01T00:00:00.000Z' });
-    expect(screen.getByRole('button', { name: /Story/ }).getAttribute('aria-pressed')).toBe('true');
-    expect(screen.getByText(/^No story hours — \$\/hour is using Steam reviewers' median playtime/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Main story' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByText('In use').parentElement?.textContent).toContain('Steam reviewers’ median');
+    expect(screen.getByText('Main story · Not available')).toBeTruthy();
     expect(screen.getByTestId('purchase-basis').textContent).toMatch(/^\$\/hr basis: Your choice: ~50h reviewers' median/);
   });
 
   it('E3: an automatic row with no median and no story still offers the toggle', async () => {
     await renderPage({ playtimeSource: 'auto' });
     expect(screen.getByRole('button', { name: /Automatic/ }).getAttribute('aria-pressed')).toBe('true');
-    expect((screen.getByRole('button', { name: /Story/ }) as HTMLButtonElement).disabled).toBe(false);
-    expect((screen.getByRole('button', { name: /Reviews/ }) as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByText(/no estimate, so value is scored neutral/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Main story' }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole('button', { name: 'Steam reviewers’ median' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('No playtime estimate')).toBeTruthy();
+    expect(screen.queryByText('In use')).toBeNull();
   });
 
   it('D8: a free offer has no deal breakdown or $/hr but still names its basis', async () => {
@@ -187,6 +191,10 @@ describe('reviewer hours against story length on the detail view', () => {
   async function renderPage(game: Record<string, unknown>) {
     getGame.mockReturnValue(pricedWishlist(game));
     render(await GameDetailPage({ params: Promise.resolve({ id: '1' }), searchParams: Promise.resolve({}) }));
+    if (game.source !== 'lookup') {
+      fireEvent.click(screen.getByText('Sources and math'));
+      expect(screen.getByTestId('purchase-basis').closest('details')?.open).toBe(true);
+    }
     return screen.queryByTestId('playtime-comparison');
   }
 
@@ -196,6 +204,7 @@ describe('reviewer hours against story length on the detail view', () => {
     ['equal', 20, "Reviewers' median and the main story match at 20 hours", '20 hours', /does not show that reviewers finished/],
   ] as const)('%s: names the gap, both sources and the sample', async (_kind, median, headline, shown, explanation) => {
     const section = await renderPage({ ...both, steamPlaytimeMedian: median });
+    expect(section?.closest('details')?.open).toBe(true);
     expect(screen.getByText(headline)).toBeTruthy();
     expect(screen.getByText(`Reviewers' median: ${shown} (Steam, from 1,200 reviews)`)).toBeTruthy();
     expect(screen.getByText('Main story: 20 hours (HowLongToBeat, cached)')).toBeTruthy();
@@ -224,12 +233,12 @@ describe('reviewer hours against story length on the detail view', () => {
   });
 
   it.each([
-    ['a story basis that fell back to the median', { hltbMain: undefined, playtimeSource: 'hltb' }, /~50h reviewers' median playtime$/],
-    ['a zero main story', { hltbMain: 0 }, /~50h reviewers' median playtime$/],
-    ['a reviews basis that fell back to the story', { steamPlaytimeMedian: undefined, playtimeSource: 'steam_reviews' }, /^20h main$/],
-    ['a nonpositive median', { steamPlaytimeMedian: 0 }, /^20h main$/],
-    ['too few reviews', { steamPlaytimeSampleSize: 19 }, /^20h main$/],
-    ['an unreleased game', { isReleased: false }, /^20h main$/],
+    ['a story basis that fell back to the median', { hltbMain: undefined, playtimeSource: 'hltb' }, /^50h$/],
+    ['a zero main story', { hltbMain: 0 }, /^50h$/],
+    ['a reviews basis that fell back to the story', { steamPlaytimeMedian: undefined, playtimeSource: 'steam_reviews' }, /^20h$/],
+    ['a nonpositive median', { steamPlaytimeMedian: 0 }, /^20h$/],
+    ['too few reviews', { steamPlaytimeSampleSize: 19 }, /^20h$/],
+    ['an unreleased game', { isReleased: false }, /^20h$/],
   ])('shows no comparison for %s and keeps the single figure', async (_case, overrides, tile) => {
     expect(await renderPage({ ...both, ...overrides })).toBeNull();
     expect(screen.queryByText(/than the main story|match at/)).toBeNull();
@@ -260,7 +269,7 @@ it('keeps a free offer and an invalid target as separate detail-view states', as
     valueTargetHourlyRate: undefined,
   }));
   render(await GameDetailPage({ params: Promise.resolve({ id: '1' }), searchParams: Promise.resolve({}) }));
-  expect(screen.getByText('No hourly target — cannot say what play would meet it')).toBeTruthy();
+  expect(screen.getByText('No hourly target')).toBeTruthy();
   expect(screen.queryByText(/if you play 8 hours/)).toBeNull();
 });
 
@@ -284,7 +293,7 @@ it('shows a date saved before the price arrived on the confirm prompt, not the d
 });
 
 it.each([
-  [true, 3 * 24 + 5, 'price from 3 days ago'],
+  [true, 3 * 24 + 5, 'Price from Dec 12, 2026'],
   [false, 10, null],
 ])('labels the detail price by its age (stale=%s)', async (priceIsStale, priceAgeHours, label) => {
   getGame.mockReturnValue({
@@ -301,11 +310,13 @@ it.each([
     discountPercent: 50,
     priceIsStale,
     priceAgeHours,
+    priceLastUpdated: '2026-12-12',
   });
   render(await GameDetailPage({ params: Promise.resolve({ id: '1' }), searchParams: Promise.resolve({}) }));
   expect(screen.getByRole('heading', { name: 'Pricing' })).toBeTruthy();
   if (label) expect(screen.getByText(label)).toBeTruthy();
-  else expect(screen.queryByText(/price from|price date unknown/)).toBeNull();
+  else expect(screen.queryByText(/price from|price date unknown/i)).toBeNull();
+  expect(screen.getByText(priceIsStale ? 'At $9.99 · Dec 12, 2026' : 'At $9.99')).toBeTruthy();
 });
 
 describe('the pricing block says new low, repeat or not judgeable', () => {

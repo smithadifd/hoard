@@ -74,9 +74,9 @@ The hours behind every buy-side $/hour — the live deal score, the stored score
 
 A median is usable when it is positive and drawn from at least 20 reviews; story hours are usable when positive. Under Automatic, anything else is not an estimate: the hours stay unknown and the value score is neutral.
 
-Every game added to a library or wishlist from now on starts on Automatic. Games already tracked keep the preference they had — the old default and a deliberate story choice look the same, so both stay on Story, and their scores do not move. A choice in the detail page's **$/hour basis** control (Automatic · Story · Reviews) is recorded with the time it was made (`playtime_source_chosen_at`); a re-import or sync never changes either value. A game you looked up but have not added is shown on Automatic, the basis adding it would give.
+New games start on Automatic. Existing games keep their preference. Before buying, choose **Automatic**, **Main story** or **Steam reviewers’ median** under **Hours**. **Selected** marks the preference; **In use** marks the estimate that supplies the score. They can differ when a source is missing. Owned games keep the **$/hour basis** control. A deliberate choice records its time (`playtime_source_chosen_at`); simply opening a game or syncing does not change it. A lookup starts on Automatic.
 
-The label always names the source: "~50h reviewers' median playtime (from 120 reviews)", "20h main story (HowLongToBeat, cached)" or "(entered by you)", or "No playtime estimate". It is prefixed "Automatic" for the automatic default and "Your choice" for an explicit selection.
+**Sources and math** gives the basis, including the review sample or whether the story time was cached or entered by you. It distinguishes an automatic default from an explicit selection.
 
 #### Moving older games to Automatic
 
@@ -86,7 +86,7 @@ The label always names the source: "~50h reviewers' median playtime (from 120 re
 - **If something changed since you looked.** Each confirm is checked against live data. If the hours, sources, scores or price shown for any selected game differ, nothing in that request is switched and the list reloads for you to review again.
 - **What follows a switch.** The stored score is refreshed at once and the game is labelled "Automatic, your choice". Story hours, older price history and Value Received stay as they were. Deal Outcomes' predicted $/hr follows the new basis.
 - **A game with no usable median** can be switched too. It keeps using story hours, if it has any, until a median arrives. A median from too few reviews is not used, so a game relying on one loses its estimate; the preview says so.
-- **Going back.** Pick Story in the game page's **$/hour basis** control. It works even for a game with no story hours, which then falls back to the reviewers' median. There is no bulk undo.
+- **Going back.** Pick **Main story** under **Hours** (or **Story** under **$/hour basis** for owned games). On a released game with no story hours it falls back to the reviewers' median. There is no bulk undo.
 
 Reviewer time never stands in for story progress. Up Next's "finish soon" bucket, its remaining-hours reason, the shelf's short-game count and the length filters read story hours only.
 
@@ -96,7 +96,7 @@ Unknown or zero hours leave the value score at 50. That gap is not filled with a
 hours = currentPrice / maxDollarsPerHour(review tier)
 ```
 
-At $24 with a $3/hr target, that is 8 hours. Unknown reviews use the Positive tier, the same policy as the value score. The line is a condition on you — "meets your target if you play 8 hours" — not a prediction of the game's length, and it is not an input to the deal score. Missing price, a free offer, and a non-positive target are separate states; none of them becomes an hour figure. When a HowLongToBeat or Steam reviewer-median estimate exists, it is named by that source and kept apart from the target.
+At $24 with a $3/h target, the goal is 8 hours. Unknown reviews use the Positive tier. The clock on the Wishlist and ticks under **Hours** show this goal, not an estimate or a score input. Each cost per hour divides the offer by that row's estimate. A missing price, free offer or unusable target gives no play goal.
 
 This is not [value received](/features/value-received/). Value received's break-even divides the price you paid on a game you own. This divides the current offer on a game you have not bought.
 
@@ -152,7 +152,7 @@ The numeric score maps to five rating labels:
 | 40–54 | `okay` |
 | 0–39 | `poor` |
 
-These labels drive the color-coded badges on game cards and the deal detail panel.
+The breakdown shows this rating. For games you don't own, the Wishlist shows the numeric score only on deal-score sort. Sorting still uses the stored score, so a freshly calculated figure can differ from the order.
 
 A short human-readable summary string is also generated from the raw scores — for example, "Back at its low, stellar reviews, great value ($1.23/hr)". It's built from the same threshold comparisons, so it stays consistent with the badge. At the historical low, the price phrase is the short form of the game's price-recurrence line (below): "New low", "Back at its low", "First recorded price", "Regular price reduced" or "Lowest seen". When a game has no classification, or its kind is `none`, the summary says nothing about a low.
 
@@ -216,8 +216,8 @@ Every surface that claims a low reads this one classification and words it the s
 
 `unknown` and `first-recorded` never read "New low". The `repeat` and `unknown` wordings assert that the price is at its low, so they show only where the game's snapshot is flagged at its historical low; the other kinds describe the current price on their own and always show.
 
-- **Game cards** carry the line under the price, in place of the old "New ATL" and "Hit ATL" badges.
-- **The game detail page** carries it under the price in the Pricing block, in place of "Currently at ATL!".
+- **Wishlist** cards for unowned games put the short event on the cover edge. When history supports it, a price above the low can show the gap instead. Other cards keep the line under the price.
+- **Price History** on the purchase page gives the full event above the chart. The reference is the latest offer's recorded low, not necessarily the cheapest price drawn that day. When that low conflicts with the event, the price tag stands alone.
 - **The deal summary** (above) uses the short form.
 - **Alerts**: the immediate new-low alert fires only for `new` and carries "New low · was $X.XX". The once-daily digest is headed "Today's low prices (N games)" and lists new lows first, then repeats, then games whose history is too short to judge. See [Discord alerts](/features/alerts/).
 

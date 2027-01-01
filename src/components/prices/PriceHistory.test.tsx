@@ -38,7 +38,8 @@ vi.mock('recharts', async () => {
         {cloneElement(content, { active: true, label: point.snapshotDate, payload: [{ payload: point }] })}
       </div>
     )),
-    ReferenceLine: ({ y }: { y: number }) => <div data-testid="low line">{y}</div>,
+    ReferenceLine: ({ y, ifOverflow }: { y: number; ifOverflow?: string }) =>
+      <div data-testid="low line" data-overflow={ifOverflow}>{y}</div>,
     XAxis: () => null,
     YAxis: () => null,
     CartesianGrid: () => null,
@@ -669,9 +670,9 @@ describe('prices of an earlier IsThereAnyDeal entry', () => {
     expect(stroke('Earlier entry, price')).not.toBe(stroke('Price'));
 
     expect(tooltips().map((text) => text?.includes(MARK))).toEqual([true, true, false, false]);
-    const priceColour = (n: number) => screen.getAllByText(/^Price: /)[n].style.color;
-    expect(priceColour(0)).toBe(priceColour(1));
-    expect(priceColour(1)).not.toBe(priceColour(2));
+    expect(screen.getAllByText(/^Price: /).map(p => p.className)).toEqual([
+      'text-chart-muted', 'text-chart-muted', 'text-chart-price', 'text-chart-price',
+    ]);
   });
 
   it('get one sentence with the first day that counts, whatever range is shown, and a chart without them gets none', async () => {
@@ -696,6 +697,30 @@ describe('prices of an earlier IsThereAnyDeal entry', () => {
     expect(screen.getByTestId('chart').textContent).toBe('2026-12-10 2026-12-11 2026-12-12');
     expect(sentences()).toEqual([]);
     expect(tooltips().some((text) => text?.includes(MARK))).toBe(false);
+  });
+
+  it.each([20.01, 0, null])('uses the purchase reference %s instead of the cheapest store’s low', async (low) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-12T12:00:00Z') });
+    try {
+      reads = [() => Response.json({ data: [
+        now('2026-12-11', 22, { historicalLowPrice: 19.99 }), now('2026-12-10', 24),
+      ] })];
+      render(<PriceHistoryProvider gameId={1}><PriceHistoryChart gameId={1} purchaseLow={low} /></PriceHistoryProvider>);
+      await settle();
+      await press('30d');
+      expect(screen.getByTestId('chart')).toBeTruthy();
+      expect(screen.queryByText(LOW_LABEL)).toBeNull();
+      if (low == null) {
+        expect(screen.queryByText(/Best recorded price/)).toBeNull();
+        expect(screen.queryByTestId('low line')).toBeNull();
+      } else {
+        expect(screen.getByText(`Best recorded price · $${low.toFixed(2)}`)).toBeTruthy();
+        expect(screen.getByTestId('low line').textContent).toBe(String(low));
+        expect(screen.getByTestId('low line').dataset.overflow).toBe('extendDomain');
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('give no all-time low, neither as a number nor as a line', async () => {

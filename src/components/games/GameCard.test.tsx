@@ -38,8 +38,53 @@ function wishlistGame(overrides: Partial<EnrichedGame> = {}): EnrichedGame {
 }
 
 describe('GameCard pre-purchase value target', () => {
+  it.each(['library', 'backlog', 'deals', 'releases', undefined] as const)('keeps the old card for %s', from => {
+    render(<GameCard game={wishlistGame({ isReleased: false, dealBadge: 'below-avg', belowAvgPercent: 30 })} from={from} />);
+    expect(screen.getByText('Coming Soon')).toBeTruthy();
+    expect(screen.getByText('30% below 90d avg')).toBeTruthy();
+    expect(screen.getByText(/Meets your/)).toBeTruthy();
+    expect(screen.getByRole('link').getAttribute('href')).toBe(from ? `/games/1?from=${from}` : '/games/1');
+  });
+
+  it('keeps owned Wishlist games on the library card', () => {
+    render(<GameCard game={wishlistGame({ isOwned: true, hasPricePaidSuggestion: true, pricePaidSuggested: 6 })} from="wishlist" />);
+    expect(screen.getByText('Unplayed')).toBeTruthy();
+    expect(screen.getByText('Paid ~$6.00?')).toBeTruthy();
+    expect(screen.queryByText('8h for $3/h')).toBeNull();
+  });
+
+  it('shows a zero score with limited evidence and only one link', () => {
+    render(<GameCard from="wishlist" showDealScore game={wishlistGame({ dealScore: 0, bestStore: 'Steam', storeUrl: 'https://example.org' })} />);
+    expect(screen.getByRole('link').getAttribute('href')).toBe('/games/1?from=wishlist');
+    expect(screen.getByLabelText('Deal score 0 of 100 · Limited data').textContent).toBe('Score 0');
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it.each([undefined, 0, Infinity, -1])('withholds scores on unusable offers: %s', currentPrice => {
+    render(<GameCard from="wishlist" showDealScore game={wishlistGame({ currentPrice, dealScore: 10 })} />);
+    expect(screen.queryByText('Score 10')).toBeNull();
+  });
+
+  it('omits the clock for an invalid target', () => {
+    render(<GameCard from="wishlist" game={wishlistGame({ valueTargetState: 'invalid-target' })} />);
+    expect(screen.queryByText(/for .*[/]h|hourly target|Meets your/)).toBeNull();
+  });
+
+  it.each([
+    [{}, 'No hours estimate.'],
+    [{ hltbMain: 12 }, 'Estimate 12h (main story).'],
+    [{ hltbMain: 12, hltbManual: true }, 'Estimate 12h (main story).'],
+    [{ steamPlaytimeMedian: 30, steamPlaytimeSampleSize: 40 }, 'Estimate 30h (Steam reviewers’ median).'],
+  ] as const)('uses a compact goal and accessible estimate for %j', (values, label) => {
+    render(<GameCard game={wishlistGame({ playtimeSource: 'auto', ...values })} from="wishlist" />);
+    expect(screen.getByText('$24')).toBeTruthy();
+    expect(screen.getByText('8h for $3/h')).toBeTruthy();
+    expect(screen.getByLabelText(`Play 8h to reach $3/h. ${label}`)).toBeTruthy();
+    expect(screen.queryByText(/No duration|HLTB|manual|Meets your/)).toBeNull();
+  });
+
   it('shows 8 hours on a priced wishlist card with no duration data', () => {
-    render(<GameCard game={wishlistGame()} from="wishlist" />);
+    render(<GameCard game={wishlistGame()} from="deals" />);
     expect(screen.getByText('No duration')).toBeTruthy();
     expect(screen.getByText(
       'Meets your $3.00/hr target if you play 8 hours — a condition on your play, not a length estimate.',
@@ -48,7 +93,7 @@ describe('GameCard pre-purchase value target', () => {
   });
 
   it('distinguishes a HowLongToBeat estimate from the target by source', () => {
-    render(<GameCard game={wishlistGame({ hltbMain: 12, playtimeSource: 'hltb' })} from="wishlist" />);
+    render(<GameCard game={wishlistGame({ hltbMain: 12, playtimeSource: 'hltb' })} from="deals" />);
     expect(screen.getByText('12h HLTB')).toBeTruthy();
     expect(screen.getByText(
       'Meets your $3.00/hr target if you play 8 hours — not the HowLongToBeat estimate (12 hours main).',
@@ -57,7 +102,7 @@ describe('GameCard pre-purchase value target', () => {
   });
 
   it('distinguishes a manually entered estimate from the target', () => {
-    render(<GameCard game={wishlistGame({ hltbMain: 12, hltbManual: true })} from="wishlist" />);
+    render(<GameCard game={wishlistGame({ hltbMain: 12, hltbManual: true })} from="deals" />);
     expect(screen.getByText('12h manual')).toBeTruthy();
     expect(screen.getByText(/manually entered estimate \(12 hours main\)/)).toBeTruthy();
   });
@@ -68,7 +113,7 @@ describe('GameCard pre-purchase value target', () => {
       steamPlaytimeSampleSize: 40,
       playtimeSource: 'hltb',
       isReleased: true,
-    })} from="wishlist" />);
+    })} from="deals" />);
     expect(screen.getByText("~10h reviewers' median")).toBeTruthy();
     expect(screen.getByText(/Steam reviewer median \(10 hours\)/)).toBeTruthy();
   });
@@ -81,7 +126,7 @@ describe('GameCard pre-purchase value target', () => {
       steamPlaytimeSampleSize: 5,
       playtimeSource: 'auto',
       isReleased: true,
-    })} from="wishlist" />);
+    })} from="deals" />);
     const chip = screen.getByText('12h manual');
     expect(chip.getAttribute('title')).toBe('Automatic: 12h main story (entered by you)');
   });
@@ -93,7 +138,7 @@ describe('GameCard pre-purchase value target', () => {
       steamPlaytimeSampleSize: 40,
       playtimeSource: 'auto',
       isReleased: true,
-    })} from="wishlist" />);
+    })} from="deals" />);
     const chip = screen.getByText("~30h reviewers' median");
     expect(chip.getAttribute('title')).toBe("Automatic: ~30h reviewers' median playtime (from 40 reviews)");
     expect(screen.getByText(/Steam reviewer median \(30 hours\)/)).toBeTruthy();
@@ -105,7 +150,7 @@ describe('GameCard pre-purchase value target', () => {
       valueTargetHours: 12,
       valueTargetHourlyRate: 2,
     })} from="wishlist" />);
-    expect(screen.getByText(/Meets your \$2\.00\/hr target if you play 12 hours/)).toBeTruthy();
+    expect(screen.getByText('12h for $2/h')).toBeTruthy();
     expect(screen.queryByText('No duration')).toBeNull();
   });
 

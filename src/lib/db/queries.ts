@@ -1756,6 +1756,10 @@ interface BaseEnrichedRow {
   metadataLastUpdated: string | null;
 }
 
+function projectInterest(game: EnrichedGame, row: { interestRatedAt: string | null; personalInterest: number | null }): void {
+  if (row.interestRatedAt != null && row.personalInterest != null) game.explicitInterest = row.personalInterest;
+}
+
 /** Map the shared base columns to an EnrichedGame. Callers layer on the
  *  view-specific fields (atlHitDate/dealBadge, description, snapshot, value-received). */
 function mapBaseEnrichedGame(r: BaseEnrichedRow, bucket: TagBucket): EnrichedGame {
@@ -2362,6 +2366,7 @@ export function getEnrichedGames(
   // Map to EnrichedGame
   const enriched: EnrichedGame[] = results.map((r) => {
     const base = mapBaseEnrichedGame(r, tagsByGame.get(r.id) ?? EMPTY_TAG_BUCKET);
+    projectInterest(base, r);
     // List-view-specific fields not carried by the base mapper.
     base.atlHitDate = r.atlHitDate ?? undefined;
     base.belowAvgPercent = r.belowAvgPercent ?? undefined;
@@ -2501,6 +2506,7 @@ export function getEnrichedGameById(gameId: number, userId: string): EnrichedGam
   const snapshot = pricesByGame.get(gameId);
 
   const game = mapBaseEnrichedGame(row, bucket);
+  projectInterest(game, row);
   // Detail-view-specific fields not carried by the base mapper.
   game.description = row.description ?? undefined;
   game.hltbManual = row.hltbManual ?? undefined;

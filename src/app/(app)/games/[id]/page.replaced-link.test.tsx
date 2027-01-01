@@ -22,18 +22,17 @@ vi.mock('next/navigation', () => ({
 }));
 vi.mock('@/components/games/SteamPlaytimeAutoFetch', () => ({ SteamPlaytimeAutoFetch: () => null }));
 vi.mock('@/components/games/ITADOverviewCard', () => ({ ITADOverviewCard: () => null }));
-vi.mock('@/components/games/GameUserControls', () => ({ GameUserControls: () => null }));
 vi.mock('@/components/games/GameImage', () => ({ GameImage: () => null }));
 vi.mock('recharts', () => ({
   ResponsiveContainer: ({ children }: PropsWithChildren) => <>{children}</>,
-  AreaChart: ({ data }: { data: Array<{ snapshotDate: string }> }) => (
-    <div data-testid="chart">{data.map((d) => d.snapshotDate).join(' ')}</div>
+  AreaChart: ({ data, children }: PropsWithChildren<{ data: Array<{ snapshotDate: string }> }>) => (
+    <><div data-testid="chart">{data.map((d) => d.snapshotDate).join(' ')}</div>{children}</>
   ),
   Area: () => null,
   XAxis: () => null,
   YAxis: () => null,
   Tooltip: () => null,
-  ReferenceLine: () => null,
+  ReferenceLine: ({ y }: { y: number }) => <div data-testid="reference">{y}</div>,
   CartesianGrid: () => null,
 }));
 
@@ -99,18 +98,19 @@ describe.each([
     const [game] = getEnrichedGames({ view: 'wishlist' }, 1, 24, 'default').games;
     const { container } = render(<GameCard game={game} from="wishlist" />);
 
-    expect(screen.getByText('$10.00')).toBeTruthy();
+    expect(screen.getByText('$10')).toBeTruthy();
     expect(saleLine(container)).toBe(`Lowest seen · tracking since ${monthOf(ago(0))}`);
     expect(container.textContent).not.toMatch(/New low|ATL|all-time|Historical low/i);
     expect(container.textContent).not.toContain('$5.00');
   });
 
-  it('the page shows the same line, the ATL badge, the historical low, and a sentence for the chart or the marked earlier prices', async () => {
+  it('qualifies the first price and gives a snapshot reference only with a chart', async () => {
     const container = await openPage();
 
     expect(saleLine(container)).toBe(`Lowest seen · tracking since ${monthOf(ago(0))}`);
-    expect(screen.getByText('ATL')).toBeTruthy();
-    expect(screen.getByText('Historical low: $10.00')).toBeTruthy();
+    expect(screen.queryByText('ATL')).toBeNull();
+    expect(screen.queryByText('Historical low: $10.00')).toBeNull();
+    expect(screen.queryAllByText('Best recorded price · $10.00')).toHaveLength(hasEarlier ? 1 : 0);
     const button = hasEarlier ? 'Refresh from ITAD' : 'Backfill from ITAD';
     expect((screen.getByRole('button', { name: button }) as HTMLButtonElement).disabled).toBe(false);
     // The earlier price of today is left out: only the one from before the first current day is drawn.
@@ -131,6 +131,28 @@ describe.each([
     expect(section('New all-time lows').queryByText(TITLE)).toBeNull();
     expect(section('Deepest discounts').getByText(TITLE)).toBeTruthy();
   });
+});
+
+it.each([20.01, null])('keeps the latest offer low %s independent of the cheapest store that day', async low => {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-12T12:00:00Z') });
+  try {
+    for (const days of [3, 2, 1, 0]) {
+      seedPriceSnapshot(db, gameId, {
+        snapshotDate: ago(days), observedAt: `${ago(days)}T11:00:00Z`, priceCurrent: 24, priceRegular: 24,
+        discountPercent: 0, historicalLowPrice: days ? 19.99 : low, fetchedItadId: 'current-entry',
+      });
+    }
+    seedPriceSnapshot(db, gameId, { store: 'gog', snapshotDate: ago(0), observedAt: `${ago(0)}T09:00:00Z`,
+      priceCurrent: 22, priceRegular: 24, historicalLowPrice: 19.99, fetchedItadId: 'current-entry' });
+    await openPage();
+    expect(screen.getByTestId('chart')).toBeTruthy();
+    expect(screen.queryByText(/above low/)?.textContent).toBe(low == null ? undefined : '$3.99 above low');
+    expect(screen.queryByText(/Best recorded price/)?.textContent).toBe(low == null ? undefined : 'Best recorded price · $20.01');
+    expect(screen.queryByTestId('reference')?.textContent).toBe(low == null ? undefined : '20.01');
+    expect(screen.queryByText(/All-Time Low/)).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 describe('the game page after a replaced link', () => {

@@ -54,7 +54,11 @@ it.each([false, true])('keeps stored order separate from live scoring, custom=%s
   expect(pages(false)).toStrictEqual([[[2, 4], 4, undefined], [[3, 1], 4, undefined]]);
   expect(pages(true)).toStrictEqual([[[4, 3], 3, 4], [[1], 3, 4]]);
   const game = getEnrichedGameById(1, 'a')!;
-  const basis = resolvePurchaseBasis({ ...game, playtimePreference: game.playtimeSource });
+  const basis = resolvePurchaseBasis({
+    playtimePreference: game.playtimeSource ?? null, hltbMain: game.hltbMain ?? null,
+    hltbManual: game.hltbManual ?? null, steamPlaytimeMedian: game.steamPlaytimeMedian ?? null,
+    steamPlaytimeSampleSize: game.steamPlaytimeSampleSize ?? null, isReleased: game.isReleased ?? null,
+  });
   expect(basis).toMatchObject({ preference: 'auto', source: 'steam_reviews', hours: 32, sampleSize: 200 });
   const score = calculateDealScore({ currentPrice: 24, regularPrice: 24, historicalLow: 20, reviewPercent: 90,
     personalInterest: game.personalInterest, hltbMainHours: basis.hours }, config.weights, config.thresholds);

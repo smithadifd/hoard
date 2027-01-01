@@ -29,6 +29,8 @@ interface PriceSnapshot {
 
 interface PriceHistoryChartProps {
   gameId: number;
+  /** Undefined retains the history scan. Null explicitly withholds the reference. */
+  purchaseLow?: number | null;
 }
 
 /** The last finished price read, and which game and reload it answered. */
@@ -59,11 +61,10 @@ const BACKFILL_DEPTHS = [
 
 type BackfillDepth = (typeof BACKFILL_DEPTHS)[number]['value'];
 
-const PRIMARY_AMBER = '#F59E0B';
-const TEAL = '#14B8A6';
-const MUTED_FG = '#D8C3AD';
-const BORDER_COLOR = '#2A2A2A';
-const CARD_BG = '#201F1F';
+const PRIMARY_AMBER = 'var(--chart-price)';
+const TEAL = 'var(--price-low)';
+const MUTED_FG = 'var(--chart-muted)';
+const BORDER_COLOR = 'var(--chart-grid)';
 /** A closed circle, also on a dashed line. */
 const LONE_DOT = { strokeDasharray: 'none' };
 
@@ -181,15 +182,12 @@ function CustomTooltip({ active, payload, label }: {
   const hasDiscount = snapshot.discountPercent > 0;
 
   return (
-    <div
-      className="rounded-md border border-white/[0.08] px-3 py-2 text-xs shadow-md"
-      style={{ backgroundColor: CARD_BG }}
-    >
+    <div className="rounded-md border border-chart-hairline bg-chart-card px-3 py-2 text-xs shadow-md">
       <p className="font-medium text-foreground mb-1">
         {label ? formatDate(label) : ''}
       </p>
       <div className="space-y-0.5">
-        <p style={{ color: snapshot.isEarlierLink ? MUTED_FG : PRIMARY_AMBER }}>
+        <p className={snapshot.isEarlierLink ? 'text-chart-muted' : 'text-chart-price'}>
           Price: ${snapshot.priceCurrent.toFixed(2)}
           {hasDiscount && (
             <span className="text-muted-foreground ml-1">
@@ -292,7 +290,7 @@ function BackfillControl({
         value={depth}
         onChange={(e) => setDepth(e.target.value as BackfillDepth)}
         disabled={isPending}
-        className="rounded-md border border-white/[0.08] bg-card px-2 py-1 text-xs"
+        className="rounded-md border border-chart-hairline bg-card px-2 py-1 text-xs"
         aria-label="Backfill depth"
       >
         {BACKFILL_DEPTHS.map((d) => (
@@ -319,7 +317,7 @@ function BackfillControl({
   );
 }
 
-export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
+export function PriceHistoryChart({ gameId, purchaseLow }: PriceHistoryChartProps) {
   const { reloadKey, reloadChart } = usePriceHistory();
   const [lastRead, setLastRead] = useState<PriceRead | null>(null);
   const read = lastRead?.gameId === gameId ? lastRead : null;
@@ -442,7 +440,7 @@ export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
   const currentDot = chartData.length - earlierPoints === 1 && LONE_DOT;
 
   // Find the most recent non-null historicalLowPrice (older backfilled rows leave it null)
-  const historicalLow = (() => {
+  const historicalLow = purchaseLow !== undefined ? purchaseLow : (() => {
     for (let i = data.length - 1; i >= 0; i--) {
       if (!data[i].isEarlierLink && data[i].historicalLowPrice != null) return data[i].historicalLowPrice;
     }
@@ -482,17 +480,19 @@ export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
 
       <div className="flex flex-wrap gap-x-4 gap-y-1 mb-2 text-xs text-muted-foreground">
         <span className="flex items-center gap-1.5">
-          <span className="inline-block w-4 h-0.5 rounded" style={{ backgroundColor: PRIMARY_AMBER }} />
+          <span className="inline-block w-4 h-0.5 rounded bg-chart-price" />
           Sale Price
         </span>
         <span className="flex items-center gap-1.5">
-          <span className="inline-block w-4 h-0.5 rounded border-t border-dashed" style={{ borderColor: MUTED_FG }} />
+          <span className="inline-block w-4 h-0.5 rounded border-t border-dashed border-chart-muted" />
           Regular Price
         </span>
         {historicalLow != null && (
           <span className="flex items-center gap-1.5">
-            <span className="inline-block w-4 h-0.5 rounded border-t border-dashed" style={{ borderColor: TEAL }} />
-            All-Time Low (${historicalLow.toFixed(2)})
+            <span className="inline-block w-4 h-0.5 rounded border-t border-dashed border-price-low" />
+            {purchaseLow === undefined
+              ? `All-Time Low ($${historicalLow.toFixed(2)})`
+              : `Best recorded price · $${historicalLow.toFixed(2)}`}
           </span>
         )}
       </div>
@@ -568,6 +568,7 @@ export function PriceHistoryChart({ gameId }: PriceHistoryChartProps) {
             {historicalLow != null && (
               <ReferenceLine
                 y={historicalLow}
+                ifOverflow={purchaseLow === undefined ? 'discard' : 'extendDomain'}
                 stroke={TEAL}
                 strokeDasharray="6 3"
               />
