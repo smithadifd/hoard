@@ -114,6 +114,15 @@ describe('regions of the price tag card', () => {
       expect(pixels(style(region, 'min-height')) - pixels(style(region, 'padding-bottom')), part).toBe(needed[part]);
     });
   });
+
+  // The name on the price tag says these two figures, so their drawing is not read out again.
+  it('hides the low and usual price from a screen reader, which hears them from the tag', () => {
+    const card = draw();
+    expect(tagOf(card)!.closest('[role="img"]')?.getAttribute('aria-label')).toContain('lowest $20.00, usual $40.00');
+    for (const figure of ['$20 low', '$40 usual']) {
+      expect(text(card, figure)!.closest('[aria-hidden="true"]'), figure).not.toBeNull();
+    }
+  });
 });
 
 describe('each part keeps its place when the game lacks another', () => {
@@ -222,6 +231,11 @@ describe('rows shared with the cards beside it', () => {
     expect(style(card, 'grid-row')).toMatch(new RegExp(`^span ${regions(card).length}\\b`));
     // Containment would cut the card off from those rows.
     expect(style(card, 'container-type')).toMatch(/^(normal)?$/);
+  });
+
+  // Left unset, the card takes the surrounding grid's gap and puts it between its regions.
+  it('leaves no gap between its own regions', () => {
+    expect(style(draw(), 'row-gap')).toMatch(/^0(px)?$/);
   });
 
   it('shows long titles and shop names whole, in the same regions', () => {
