@@ -182,7 +182,9 @@ describe('wishlist answer completeness before removal', () => {
       isWishlisted: true, isWatchlisted: true, wishlistRemovedAt: null, isActive: true,
     });
     expect(result.stats).toEqual({ attempted: 2, succeeded: 2, failed: 0, skipped: 0 });
-    expect(client.getWishlistItemCount).toHaveBeenCalledTimes(1);
+    // The first run asks to confirm its removal candidate; the second has nothing
+    // to remove and asks once more, only so that its count can be logged.
+    expect(client.getWishlistItemCount).toHaveBeenCalledTimes(2);
     expect(warning).toHaveBeenCalledTimes(1);
   });
 
@@ -240,7 +242,8 @@ describe('wishlist removal reconciliation', () => {
       expect(row()).toMatchObject({ isWishlisted: false, wishlistRemovedAt: stamp });
       expect(result.stats.skipped).toBe(1);
     }
-    expect(client.getWishlistItemCount).not.toHaveBeenCalled();
+    // Nothing is removed or unmarked, so the count is asked for only to be logged.
+    expect(client.getWishlistItemCount).toHaveBeenCalledTimes(2);
   });
 
   it('keeps a stamp after a partial answer and skips the later listed game', async () => {
@@ -345,5 +348,140 @@ describe('wishlist removal reconciliation', () => {
     await sync();
     expect(row().wishlistRemovedAt).toBeNull();
     expect([row(targetId, OTHER), row(otherGame, OTHER)]).toEqual(otherRows);
+  });
+});
+
+describe('item count line', () => {
+  const PREFIX = '[WishlistSync] Item count:';
+
+  beforeEach(() => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+  });
+
+  function countLines(): string[] {
+    return vi.mocked(console.log).mock.calls
+      .map((call) => String(call[0]))
+      .filter((line) => line.startsWith(PREFIX));
+  }
+
+  it('logs agreement with the numbers of the run when nothing needs removing', async () => {
+    answer([TARGET, ANCHOR], 2);
+    const result = await sync();
+    expect(countLines()).toEqual([`${PREFIX} count=2 returned=2 imported=2 skipped=0 failed=0`]);
+    expect(client.getWishlistItemCount).toHaveBeenCalledTimes(1);
+    expect(result.stats).toEqual({ attempted: 2, succeeded: 2, failed: 0, skipped: 0 });
+  });
+
+  it('logs a disagreeing count without a warning and without changing the result', async () => {
+    updateUserGame(targetId, { isWishlisted: false }, USER);
+    const stamp = row().wishlistRemovedAt;
+    answer([TARGET, ANCHOR], 7);
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const result = await sync();
+    expect(countLines()).toEqual([`${PREFIX} count=7 returned=2 imported=1 skipped=1 failed=0`]);
+    expect(warning).not.toHaveBeenCalled();
+    expect(row()).toMatchObject({ isWishlisted: false, wishlistRemovedAt: stamp });
+    expect(result.stats).toEqual({ attempted: 2, succeeded: 1, failed: 0, skipped: 1 });
+  });
+
+  it.each([
+    ['an unreadable count', () => client.getWishlistItemCount.mockResolvedValue(null)],
+    ['a missing count', () => client.getWishlistItemCount.mockResolvedValue(undefined)],
+    ['a failed request', () => client.getWishlistItemCount.mockRejectedValue(new Error('fixture count unavailable'))],
+  ] as const)('logs count=null and changes nothing for %s when nothing needs removing', async (_reason, fail) => {
+    updateUserGame(targetId, { isWishlisted: false }, USER);
+    const stamp = row().wishlistRemovedAt;
+    answer([TARGET, ANCHOR]);
+    fail();
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const result = await sync();
+    expect(countLines()).toEqual([`${PREFIX} count=null returned=2 imported=1 skipped=1 failed=0`]);
+    expect(client.getWishlistItemCount).toHaveBeenCalledTimes(1);
+    expect(warning).not.toHaveBeenCalled();
+    expect(row()).toMatchObject({ isWishlisted: false, wishlistRemovedAt: stamp });
+    expect(result.stats).toEqual({ attempted: 2, succeeded: 1, failed: 0, skipped: 1 });
+  });
+
+  it('logs once, with one request, on a run that removes a game', async () => {
+    answer([ANCHOR], 1);
+    await sync();
+    expect(row()).toMatchObject({ isWishlisted: false, wishlistRemovedAt: null });
+    expect(countLines()).toEqual([`${PREFIX} count=1 returned=1 imported=1 skipped=0 failed=0`]);
+    expect(client.getWishlistItemCount).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs a short answer next to the existing warning and still holds the removal back', async () => {
+    answer([ANCHOR], 2);
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await sync();
+    expect(row()).toMatchObject({ isWishlisted: true, wishlistRemovedAt: null });
+    expect(countLines()).toEqual([`${PREFIX} count=2 returned=1 imported=1 skipped=0 failed=0`]);
+    expect(client.getWishlistItemCount).toHaveBeenCalledTimes(1);
+    expect(warning).toHaveBeenCalledTimes(1);
+    expect(warning).toHaveBeenCalledWith(
+      '[WishlistSync] Reconciliation held back: count=2 returned=1 candidates=1',
+    );
+  });
+
+  it('still fails the sync when the count request fails on a run that would remove a game', async () => {
+    answer([ANCHOR]);
+    client.getWishlistItemCount.mockRejectedValue(new Error('fixture count unavailable'));
+    await expect(sync()).rejects.toThrow('fixture count unavailable');
+    expect(row()).toMatchObject({ isWishlisted: true, wishlistRemovedAt: null });
+    expect(client.getWishlistItemCount).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs count=null without asking when the sync is cancelled', async () => {
+    answer([TARGET, ANCHOR]);
+    const controller = new AbortController();
+    controller.abort();
+    await sync(controller.signal);
+    expect(client.getWishlistItemCount).not.toHaveBeenCalled();
+    expect(countLines()).toEqual([`${PREFIX} count=null returned=2 imported=0 skipped=0 failed=0`]);
+  });
+
+  it('writes no line for an empty answer', async () => {
+    answer([]);
+    await sync();
+    expect(client.getWishlistItemCount).not.toHaveBeenCalled();
+    expect(countLines()).toEqual([]);
+  });
+
+  it('counts distinct games and names no game, app id or account', async () => {
+    answer([TARGET, ANCHOR, ANCHOR], 2);
+    await sync();
+    const [line] = countLines();
+    expect(line).toMatch(
+      /^\[WishlistSync\] Item count: count=(\d+|null) returned=2 imported=\d+ skipped=\d+ failed=\d+$/,
+    );
+    for (const forbidden of ['Cloud Orchard', 'Paper Comet', String(TARGET), String(ANCHOR), USER]) {
+      expect(line).not.toContain(forbidden);
+    }
+  });
+
+  it('still fails the sync when the count request fails on a run that would only clear a removal mark', async () => {
+    updateUserGame(targetId, { isWishlisted: false }, USER);
+    const stamp = row().wishlistRemovedAt;
+    expect(stamp).not.toBeNull();
+    answer([ANCHOR]);
+    client.getWishlistItemCount.mockRejectedValue(new Error('fixture count unavailable'));
+    await expect(sync()).rejects.toThrow('fixture count unavailable');
+    expect(row()).toMatchObject({ isWishlisted: false, wishlistRemovedAt: stamp });
+    expect(client.getWishlistItemCount).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['a disagreeing count', () => client.getWishlistItemCount.mockResolvedValue(7)],
+    ['an unreadable count', () => client.getWishlistItemCount.mockResolvedValue(null)],
+    ['a failed request', () => client.getWishlistItemCount.mockRejectedValue(new Error('fixture count unavailable'))],
+  ] as const)('keeps every wishlist entry for %s when nothing needs removing', async (_reason, given) => {
+    const localId = seedGame(db, { steamAppId: 910003, title: 'Velvet Satellite' });
+    seedUserGame(db, localId, { userId: USER, isWishlisted: true, wishlistedLocally: true });
+    answer([TARGET, ANCHOR]);
+    given();
+    await sync();
+    const entries = db.select({ isWishlisted: userGames.isWishlisted, wishlistRemovedAt: userGames.wishlistRemovedAt })
+      .from(userGames).where(eq(userGames.userId, USER)).all();
+    expect(entries).toEqual(Array(3).fill({ isWishlisted: true, wishlistRemovedAt: null }));
   });
 });

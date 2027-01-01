@@ -75,6 +75,7 @@ function makeMockClient(overrides: Record<string, unknown> = {}) {
     getWishlist: vi.fn().mockResolvedValue([]),
     getAppDetails: vi.fn().mockResolvedValue(null),
     getReviewSummary: vi.fn().mockResolvedValue(null),
+    getWishlistItemCount: vi.fn().mockResolvedValue(null),
     ...overrides,
   } as unknown as ReturnType<typeof getSteamClient>;
 }
@@ -133,6 +134,26 @@ describe('syncWishlist', () => {
 
     // attempted 3, processed 0, two skipped (570, 580), one failed (440)
     expect(mockCompleteSyncLog).toHaveBeenCalledWith(42, 'success', 0, undefined, 3, 1, 0);
+  });
+
+  it('logs the count and the skipped and failed numbers of the run, and nothing else about it', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    mockGetSteamClient.mockReturnValue(makeMockClient({
+      getWishlist: vi.fn().mockResolvedValue([makeWishlistEntry(440), makeWishlistEntry(570), makeWishlistEntry(580)]),
+      getAppDetails: vi.fn().mockRejectedValue(new Error('boom')),
+      getWishlistItemCount: vi.fn().mockResolvedValue(4),
+    }));
+    mockDbAll.mockReturnValueOnce([{ steamAppId: 570 }, { steamAppId: 580 }]); // removed locally => skipped
+
+    const promise = syncWishlist();
+    await vi.runAllTimersAsync();
+    const result = await promise;
+
+    const lines = log.mock.calls.map((call) => String(call[0])).filter((line) => line.startsWith('[WishlistSync] Item count:'));
+    expect(lines).toEqual(['[WishlistSync] Item count: count=4 returned=3 imported=0 skipped=2 failed=1']);
+    expect(result.stats).toEqual({ attempted: 3, succeeded: 0, failed: 1, skipped: 2 });
+    log.mockRestore();
   });
 
   it('uses fast path for games already in the database', async () => {

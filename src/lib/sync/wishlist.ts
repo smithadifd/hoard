@@ -213,8 +213,26 @@ export async function syncWishlist(onProgress?: ProgressCallback, signal?: Abort
 
     // Auto-remove only after Steam's independent count confirms a whole answer.
     const candidates = firstAbsentWishlisted.size + firstAbsentRemoved.size;
+    // Ask once per run. A run with candidates depends on the answer, so a failed
+    // request fails the sync as it always has. Any other run asks only so the
+    // count can be logged: a failed or missing answer there changes nothing.
+    let count: number | null = null;
+    if (!signal?.aborted) {
+      if (candidates > 0) {
+        count = await client.getWishlistItemCount();
+      } else {
+        try {
+          count = await client.getWishlistItemCount();
+        } catch {
+          count = null;
+        }
+      }
+    }
+    // Numbers only, so that a person can compare Steam's count with the answer.
+    console.log(
+      `[WishlistSync] Item count: count=${count ?? null} returned=${steamAppIdSet.size} imported=${processed} skipped=${skipped} failed=${failed}`
+    );
     if (candidates > 0) {
-      const count = signal?.aborted ? null : await client.getWishlistItemCount();
       if (count === steamAppIdSet.size && !signal?.aborted) {
         // Re-read after the await: a library sync may have bought a candidate.
         // Act only on rows that were candidates at the first read as well and that
