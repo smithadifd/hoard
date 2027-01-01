@@ -375,9 +375,9 @@ describe('the header of a game that is not owned', () => {
 
   const sampled = { steamPlaytimeMedian: 68.7, steamPlaytimeSampleSize: 214 };
 
-  it('says in the one line of reviews what half of the reviewers played', async () => {
+  it('says in the one line of reviews what half of the recent reviewers played', async () => {
     expect(header(await open(sampled)).textContent)
-      .toBe('Priced wishlistPrice$24Steam90% positive, 1,200 Steam reviews, half of reviewers played 68 hours or more');
+      .toBe('Priced wishlistPrice$24Steam90% positive, 1,200 Steam reviews, half of recent reviewers played 68 hours or more');
   });
 
   it.each([
@@ -429,7 +429,7 @@ describe('the header of a game that is not owned', () => {
   ])('leaves the page of an %s game as it was', async (_case, overrides, priced) => {
     const container = await open({ ...earlyAccess, ...sampled, ...overrides, isWatchlisted: priced });
     expect(container.querySelector('header')).toBeNull();
-    expect(container.textContent).not.toMatch(/half of reviewers/i);
+    expect(container.textContent).not.toMatch(/half of recent reviewers/i);
     expect(screen.queryByTestId('game-banner')).toBeNull();
     expect(container.textContent).toContain('In Early Access — last refreshed 12/12/2026');
     expect(container.textContent).toContain('Fixture Workshop·2026-01-05');

@@ -40,9 +40,9 @@ function headerLine(extra: Partial<EnrichedGame>) {
   return render(<SteamMark game={game} detail />).container.querySelector('p')!;
 }
 
-it('says what half of the reviewers played, rounded down so that "or more" stays true', () => {
+it('says what half of the recent reviewers played, rounded down so that "or more" stays true', () => {
   expect(headerLine(reviewed).textContent)
-    .toBe('96% positive, 742,318 Steam reviews, half of reviewers played 68 hours or more');
+    .toBe('96% positive, 742,318 Steam reviews, half of recent reviewers played 68 hours or more');
 });
 
 it.each([
@@ -50,7 +50,7 @@ it.each([
   [2, '2 hours or more'], [1240.4, '1,240 hours or more'],
 ])('words a median of %s hours', (steamPlaytimeMedian, played) => {
   expect(headerLine({ ...reviewed, steamPlaytimeMedian }).textContent)
-    .toBe(`96% positive, 742,318 Steam reviews, half of reviewers played ${played}`);
+    .toBe(`96% positive, 742,318 Steam reviews, half of recent reviewers played ${played}`);
 });
 
 it.each([
@@ -63,21 +63,21 @@ it.each([
   ['from an unknown number of reviews', { steamPlaytimeSampleSize: undefined }],
   ['of an unreleased game', { isReleased: false }],
 ])('leaves the header line as it was when the median is %s', (_case, extra) => {
-  // A story length is known, and it must never stand in for what reviewers played.
+  // A story length is known, and it must never stand in for what recent reviewers played.
   expect(headerLine({ ...reviewed, hltbMain: 52, ...extra }).innerHTML).toBe('96% positive, 742,318 Steam reviews');
 });
 
 it.each(['auto', 'hltb', 'steam_reviews'] as const)('names the median whichever $/hr basis the game is on: %s', playtimeSource => {
   expect(headerLine({ ...reviewed, playtimeSource, hltbMain: 52 }).textContent)
-    .toContain('half of reviewers played 68 hours or more');
+    .toContain('half of recent reviewers played 68 hours or more');
 });
 
 it.each([
-  [undefined, undefined, 'Half of reviewers played 68 hours or more'],
-  [90, 0, 'Half of reviewers played 68 hours or more'],
-  [90, undefined, '90% positive on Steam, half of reviewers played 68 hours or more'],
-  [undefined, 64, '64 Steam reviews, half of reviewers played 68 hours or more'],
-  [100, 1, '100% positive, 1 Steam review, half of reviewers played 68 hours or more'],
+  [undefined, undefined, 'Half of recent reviewers played 68 hours or more'],
+  [90, 0, 'Half of recent reviewers played 68 hours or more'],
+  [90, undefined, '90% positive on Steam, half of recent reviewers played 68 hours or more'],
+  [undefined, 64, '64 Steam reviews, half of recent reviewers played 68 hours or more'],
+  [100, 1, '100% positive, 1 Steam review, half of recent reviewers played 68 hours or more'],
 ])('keeps the hours with an incomplete score %s / count %s, with no separator left over', (reviewScore, reviewCount, text) => {
   expect(headerLine({ ...reviewed, reviewScore, reviewCount }).textContent).toBe(text);
 });
@@ -86,8 +86,8 @@ it('keeps each part of the header line whole, its comma with it', () => {
   const line = headerLine(reviewed);
   const parts = [...line.children];
   expect(parts.map(part => part.textContent))
-    .toEqual(['96% positive,', '742,318 Steam reviews,', 'half of reviewers played 68 hours or more']);
-  expect([...parts[2].children].map(part => part.textContent)).toEqual(['half of reviewers played', '68 hours or more']);
+    .toEqual(['96% positive,', '742,318 Steam reviews,', 'half of recent reviewers played 68 hours or more']);
+  expect([...parts[2].children].map(part => part.textContent)).toEqual(['half of recent reviewers played', '68 hours or more']);
   for (const part of line.querySelectorAll('span')) expect(part.className).toBe('inline-block');
 });
 

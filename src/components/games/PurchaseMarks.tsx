@@ -33,7 +33,7 @@ export function InterestButtons({ rating, onChange, saving }: { rating?: number;
 }
 
 /**
- * What the header may say half of the reviewers played, or null. The stored figure is the median of
+ * What the header may say half of the recent reviewers played, or null. The stored figure is the median of
  * the total hours on record of a game's recent Steam reviewers. It is named under the conditions of
  * the automatic $/hr basis, whichever basis this game is on, and rounded down so that "or more"
  * stays true.
@@ -51,7 +51,7 @@ function ReviewLine({ said, played }: { said: string[]; played: string }) {
   return <p className="text-sm tabular-nums">
     {said.map(part => <Fragment key={part}><span className="inline-block">{`${part},`}</span>{' '}</Fragment>)}
     <span className="inline-block">
-      <span className="inline-block">{said.length ? 'half' : 'Half'} of reviewers played</span>{' '}
+      <span className="inline-block">{said.length ? 'half' : 'Half'} of recent reviewers played</span>{' '}
       <span className="inline-block">{played}</span>
     </span>
   </p>;
