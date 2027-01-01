@@ -373,6 +373,13 @@ describe('the header of a game that is not owned', () => {
   const header = (container: HTMLElement) => container.querySelector('header')!;
   const about = () => screen.queryByRole('heading', { name: 'About' })?.closest('section')?.textContent;
 
+  const sampled = { steamPlaytimeMedian: 68.7, steamPlaytimeSampleSize: 214 };
+
+  it('says in the one line of reviews what half of the recent reviewers played', async () => {
+    expect(header(await open(sampled)).textContent)
+      .toBe('Priced wishlistPrice$24Steam90% positive, 1,200 Steam reviews, half of recent reviewers played 68 hours or more');
+  });
+
   it.each([
     ['a priced game', {}, 'Priced wishlistPrice$24Steam90% positive, 1,200 Steam reviews'],
     ['Early Access', earlyAccess, 'Priced wishlistPrice$24SteamEarly Access90% positive, 1,200 Steam reviews'],
@@ -420,8 +427,9 @@ describe('the header of a game that is not owned', () => {
     ['owned', { isOwned: true, source: 'library' }, true],
     ['looked-up', { isWishlisted: false, source: 'lookup' }, false],
   ])('leaves the page of an %s game as it was', async (_case, overrides, priced) => {
-    const container = await open({ ...earlyAccess, ...overrides, isWatchlisted: priced });
+    const container = await open({ ...earlyAccess, ...sampled, ...overrides, isWatchlisted: priced });
     expect(container.querySelector('header')).toBeNull();
+    expect(container.textContent).not.toMatch(/half of recent reviewers/i);
     expect(screen.queryByTestId('game-banner')).toBeNull();
     expect(container.textContent).toContain('In Early Access — last refreshed 12/12/2026');
     expect(container.textContent).toContain('Fixture Workshop·2026-01-05');
