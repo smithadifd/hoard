@@ -156,6 +156,7 @@ describe('journaled release status repair', () => {
       vi.mocked(getSteamClient).mockReturnValue({
         getOwnedGames: vi.fn().mockResolvedValue({ game_count: 1, games: [{ appid: 10, name: 'Owned unknown', playtime_forever: 60, rtime_last_played: 0 }] }),
         getWishlist: vi.fn().mockResolvedValue([{ appid: 20 }, { appid: 30 }]),
+        getWishlistItemCount: vi.fn().mockResolvedValue(2),
         getAppDetails: vi.fn().mockImplementation(async (id: number) => ({ name: `Wishlisted ${id}`, release_date: { date: 'Dec 20, 2026', coming_soon: id === 20 } })),
         getReviewSummary: vi.fn().mockResolvedValue(null),
       } as unknown as SteamClient);

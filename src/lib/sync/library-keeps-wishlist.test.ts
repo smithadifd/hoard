@@ -13,6 +13,7 @@ vi.mock('../db/index', async () => ({
 const steam = vi.hoisted(() => ({
   getOwnedGames: vi.fn(),
   getWishlist: vi.fn(),
+  getWishlistItemCount: vi.fn().mockResolvedValue(null),
   getAppDetails: vi.fn(),
 }));
 vi.mock('../steam/client', () => ({
