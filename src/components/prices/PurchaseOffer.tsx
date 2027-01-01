@@ -1,5 +1,4 @@
 import { ArrowDown, ArrowUp, Bell, CircleDashed, Clock, Sparkle, Undo2 } from 'lucide-react';
-import type { ReactNode } from 'react';
 import { cueFitsNarrowCard, duration, nearEnd, usd, type Offer } from './purchaseDisplay';
 
 export function SaleBadge({ offer, detail = false }: { offer: Offer; detail?: boolean }) {
@@ -17,10 +16,10 @@ export function SaleBadge({ offer, detail = false }: { offer: Offer; detail?: bo
   </div>;
 }
 
-/** The one price tag: fixed size on a card, where the line positions it, larger on the game page. */
+/** The price: a fixed-size tag on a card, where the line positions it; plain type on the game page, where it follows the title. */
 export function PriceTag({ amount, detail = false }: { amount: number; detail?: boolean }) {
-  return <span className={`shrink-0 rounded-lg bg-price-tag font-bold text-price-tag-foreground ${detail ? 'px-2 py-1 text-xl'
-    : 'inline-flex h-9 w-24 items-center justify-center text-lg'}`}>{usd(amount, amount === 0)}</span>;
+  return <span className={`shrink-0 font-bold ${detail ? 'font-headline text-2xl'
+    : 'inline-flex h-9 w-24 items-center justify-center rounded-lg bg-price-tag text-lg text-price-tag-foreground'}`}>{usd(amount, amount === 0)}</span>;
 }
 
 function GoalClock({ offer, narrow }: { offer: Offer; narrow: boolean }) {
@@ -116,22 +115,23 @@ interface PurchaseOfferProps {
   detail?: boolean;
   threshold?: number;
   title?: string;
-  /** Store shown beside a free tag on the game page; the card names its own. */
-  store?: ReactNode;
 }
 
-export function PurchaseOffer({ offer, detail = false, threshold, title, store }: PurchaseOfferProps) {
+export function PurchaseOffer({ offer, detail = false, threshold, title }: PurchaseOfferProps) {
   if (offer.amount == null) return <p className="text-xs text-muted-foreground">No price data</p>;
+  const free = <p className="text-xs text-muted-foreground">Free — no hourly target applies</p>;
+  // The header of the game page says the price, its store and its date.
+  if (!offer.paid && detail) return free;
   if (!offer.paid) return <div className="space-y-1 tabular-nums">
     <div className="flex items-center gap-2">
-      <PriceTag amount={offer.amount} detail={detail} />
+      <PriceTag amount={offer.amount} />
       {offer.stale && <svg role="img" aria-label={`Old price: $0.00${offer.date ? ` from ${offer.date}` : ', date unknown'}`}
         width="16" height="16" className="shrink-0 text-muted-foreground">
         <circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" strokeWidth="2" />
       </svg>}
-      {detail ? store : offer.store && <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{offer.store}</span>}
+      {offer.store && <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{offer.store}</span>}
     </div>
-    <p className="text-xs text-muted-foreground">Free — no hourly target applies</p>
+    {free}
   </div>;
   // Beside the tag when its wider side has room. Around the midpoint, or for
   // long labels, let the cue take its own row above instead.

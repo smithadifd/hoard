@@ -6,7 +6,8 @@ import { getEnrichedGameById, getPriceAlertForGame, getScoringConfig } from '@/l
 import { getSession } from '@/lib/auth-helpers';
 import { calculateDealScore, purchaseBasisLabel } from '@/lib/scoring/engine';
 import { basisFor, purchaseDisplay, purchaseHours } from '@/components/prices/purchaseDisplay';
-import { Pricing, PurchaseMath, PurchaseMetadata } from '@/components/games/PurchaseDetail';
+import { Pricing, PurchaseFacts, PurchaseMath, PurchaseReviews, purchaseFacts } from '@/components/games/PurchaseDetail';
+import { GameBanner } from '@/components/games/GameBanner';
 import { GameImage } from '@/components/games/GameImage';
 import { GameUserControls } from '@/components/games/GameUserControls';
 import { PriceBadge } from '@/components/prices/PriceBadge';
@@ -90,14 +91,16 @@ export default async function GameDetailPage({
       }, scoringConfig.weights, scoringConfig.thresholds)
     : null;
 
+  const facts = purchase ? purchaseFacts(game) : [];
   const support = <>
           {/* Description */}
-          {game.description && (
+          {(game.description || facts.length > 0) && (
             <section className="rounded-xl bg-card p-5">
               <h2 className="text-xs font-label font-semibold uppercase tracking-widest text-muted-foreground mb-2">About</h2>
-              <p className="text-sm text-muted-foreground leading-relaxed">
+              {game.description && <p className="text-sm text-muted-foreground leading-relaxed">
                 {decodeHtmlEntities(game.description)}
-              </p>
+              </p>}
+              <PurchaseFacts facts={facts} />
             </section>
           )}
 
@@ -290,9 +293,9 @@ export default async function GameDetailPage({
     alertActive={alert?.isActive}
     purchase={offer && hours ? {
       offer,
-      art: <GameImage src={game.headerImageUrl} title={game.title} fill className="object-cover" sizes="(max-width: 1023px) 100vw, 320px" priority />,
+      art: <GameBanner src={game.headerImageUrl} steamAppId={game.steamAppId} title={game.title} />,
       title: game.title,
-      metadata: <PurchaseMetadata game={game} />,
+      metadata: <PurchaseReviews game={game} />,
       pricing: <Pricing offer={offer} />,
       history: offer.amount == null ? <NoPriceHistoryCard /> : (
         <PriceHistoryChart gameId={game.id} purchaseLow={offer.low == null ? null : offer.low / 100} />

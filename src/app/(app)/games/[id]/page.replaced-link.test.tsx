@@ -173,7 +173,7 @@ describe('the game page after a replaced link', () => {
 
     const container = await openPage();
 
-    expect(screen.queryByRole('heading', { name: 'Pricing' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Price' })).toBeNull();
     expect(screen.getByText('IsThereAnyDeal has no price history for this game yet.')).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Check again' }) as HTMLButtonElement).disabled).toBe(false);
     expect(container.textContent).not.toContain('$5.00');

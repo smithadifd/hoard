@@ -105,7 +105,8 @@ describe.each([false, true])('purchase offer, detail=%s', detail => {
 
   it.each([true, false])('keeps zero and suppresses sale claims (stale %s)', priceIsStale => {
     const { container } = draw(detail, { currentPrice: 0, priceIsStale, priceRecurrence: rec('new') });
-    expect(container.textContent).toContain('$0.00');
+    // The header of the game page says the price, so its history card does not repeat it.
+    expect(container.textContent?.includes('$0.00')).toBe(!detail);
     expect(container.textContent).toContain('Free — no hourly target applies');
     expect(container.textContent?.includes('Price date unknown')).toBe(priceIsStale);
     expect(container.textContent).not.toMatch(/New low|above low|8h/);
@@ -232,7 +233,7 @@ describe('free and unpriced states', () => {
   it.each([
     ['card', (offer: ReturnType<typeof offerAt>) => <PurchaseOffer offer={offer} />],
     ['game page', (offer: ReturnType<typeof offerAt>) => <Pricing offer={offer} />],
-  ] as const)('gives the free tag the paid look with the store beside it on the %s', (_where, view) => {
+  ] as const)('gives the free tag the paid look with the store beside it on the %s', (where, view) => {
     render(view(offerAt(24)));
     const paid = screen.getByText('$24').className;
     cleanup();
@@ -241,11 +242,55 @@ describe('free and unpriced states', () => {
     expect(tag.className).toBe(paid);
     expect(screen.getAllByText('Steam')).toHaveLength(1);
     expect(tag.nextElementSibling).toBe(screen.getByText('Steam').closest('a') ?? screen.getByText('Steam'));
-    expect(screen.getByText('Free — no hourly target applies').className.split(' ')).toEqual(expect.arrayContaining(small));
+    const free = screen.queryByText('Free — no hourly target applies');
+    if (where === 'card') expect(free?.className.split(' ')).toEqual(expect.arrayContaining(small));
+    else expect(free).toBeNull();
     cleanup();
     render(view(offerAt(undefined)));
-    expect(screen.getByText('No price data').className.split(' ')).toEqual(expect.arrayContaining(small));
+    // In the header it stands where the price would be, so it is larger than on a card.
+    expect(screen.getByText('No price data').className.split(' ')).toEqual(expect.arrayContaining(where === 'card' ? small : ['text-lg', 'text-muted-foreground']));
     expect(screen.queryByText('Steam')).toBeNull();
+  });
+
+  it('keeps the white tag on the card and plain type on the game page', () => {
+    render(<PurchaseOffer offer={offerAt(24)} />);
+    expect(screen.getByText('$24').className).toContain('bg-price-tag');
+    cleanup();
+    render(<Pricing offer={offerAt(24)} />);
+    expect(screen.getByText('$24').className).not.toContain('bg-');
+  });
+});
+
+describe('the price in the header of the game page', () => {
+  const header = (more: Partial<EnrichedGame>) => render(<Pricing offer={purchaseDisplay({
+    currentPrice: 24, bestStore: 'Steam', storeUrl: 'https://example.org', ...more } as EnrichedGame)} />).container;
+
+  it('is called Price for a screen reader only', () => {
+    header({});
+    const heading = screen.getByRole('heading', { name: 'Price' });
+    expect(heading.className).toBe('sr-only');
+    expect(screen.queryByText('Pricing')).toBeNull();
+  });
+
+  it('dates an old price, and only an old one', () => {
+    expect(header({ priceIsStale: true, priceLastUpdated: '2026-12-12' }).textContent).toBe('Price$24SteamPrice from Dec 12, 2026');
+    cleanup();
+    expect(header({ currentPrice: 0, priceIsStale: true }).textContent).toBe('Price$0.00SteamPrice date unknown');
+    cleanup();
+    expect(header({ priceLastUpdated: '2026-12-12' }).textContent).toBe('Price$24Steam');
+  });
+
+  it('keeps the link mark with the last word of a store name that wraps', () => {
+    const bestStore = 'Lanternkeepers’ Cooperative Game Exchange';
+    header({ bestStore });
+    const link = screen.getByRole('link', { name: bestStore });
+    expect(link.getAttribute('href')).toBe('https://example.org');
+    // Beside the whole name it would stand at the far edge of a wrapped one; after it, alone on a line.
+    expect(link.querySelector('svg')?.parentElement?.textContent).toBe('Exchange');
+    cleanup();
+    header({ bestStore, storeUrl: undefined });
+    expect(screen.queryByRole('link')).toBeNull();
+    expect(screen.getByText(bestStore)).toBeTruthy();
   });
 });
 

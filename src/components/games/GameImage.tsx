@@ -7,6 +7,8 @@ type GameImageProps = Omit<ImageProps, 'src' | 'onError' | 'alt'> & {
   src: string | null | undefined;
   title: string;
   alt?: string;
+  /** Called once when the source cannot be loaded, so a parent can show something better. */
+  onFail?: () => void;
 };
 
 /**
@@ -14,7 +16,7 @@ type GameImageProps = Omit<ImageProps, 'src' | 'onError' | 'alt'> & {
  * fails to load (Steam CDN 404 for newer apps using the legacy URL pattern),
  * renders a deterministic gradient placeholder with the title.
  */
-export function GameImage({ src, title, alt, ...rest }: GameImageProps) {
+export function GameImage({ src, title, alt, onFail, ...rest }: GameImageProps) {
   // Reset failure when src changes, using React's "derive state from props" pattern.
   const [prevSrc, setPrevSrc] = useState(src);
   const [failed, setFailed] = useState(false);
@@ -31,7 +33,7 @@ export function GameImage({ src, title, alt, ...rest }: GameImageProps) {
     <Image
       src={src}
       alt={alt ?? title}
-      onError={() => setFailed(true)}
+      onError={() => { setFailed(true); onFail?.(); }}
       {...rest}
     />
   );

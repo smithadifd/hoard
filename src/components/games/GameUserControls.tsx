@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useRef } from 'react';
+import { useState, useRef, useSyncExternalStore } from 'react';
 import { Eye, EyeOff, Star, Loader2, Bell, BellOff, BellRing, Check, Ban, ListMinus, ListPlus } from 'lucide-react';
 import { useApiMutation } from '@/hooks/useApiMutation';
 import { ExternalAppLink } from '@/components/layout/ExternalAppLink';
@@ -24,6 +24,22 @@ interface GameUserControlsProps {
   purchase?: PurchaseSlots;
   explicitInterest?: number;
   alertActive?: boolean;
+}
+
+/** Tailwind's `lg`, from which the purchase page has two columns. */
+const TWO_COLUMNS = '(min-width: 1024px)';
+
+/** True on the server, which cannot know. */
+function useTwoColumns(): boolean {
+  return useSyncExternalStore(
+    (onStoreChange) => {
+      const query = window.matchMedia?.(TWO_COLUMNS);
+      query?.addEventListener('change', onStoreChange);
+      return () => query?.removeEventListener('change', onStoreChange);
+    },
+    () => window.matchMedia?.(TWO_COLUMNS).matches ?? true,
+    () => true,
+  );
 }
 
 export function GameUserControls({
@@ -57,6 +73,7 @@ export function GameUserControls({
   const [notifyThreshold, setNotifyThreshold] = useState(initialThresholdNotify);
   const [thresholdSaved, setThresholdSaved] = useState(false);
   const thresholdRef = useRef<HTMLInputElement>(null);
+  const twoColumns = useTwoColumns();
 
   const gameMutation = useApiMutation<Record<string, unknown>>(
     () => `/api/games/${gameId}`,
@@ -204,7 +221,7 @@ export function GameUserControls({
       <button
         onClick={toggleWatchlist}
         className={`w-full flex items-center justify-center gap-2 px-4 py-2 rounded-md text-sm font-medium transition-colors ${
-          isWatchlisted
+          isWatchlisted && !purchase
             ? 'bg-primary text-primary-foreground hover:bg-primary/90'
             : 'bg-secondary text-secondary-foreground hover:bg-secondary/80'
         }`}
@@ -250,6 +267,15 @@ export function GameUserControls({
         </button>
       )}
   </>;
+  const automaticSwitch = isWishlisted && (
+    <button type="button" role="switch" aria-checked={!autoAlertDisabled} onClick={toggleAutoAlert}
+      className="group flex min-h-11 w-full items-center justify-between gap-3 rounded-md text-left text-sm focus-visible:ring-2 ring-ring">
+      Auto deal alerts
+      <span aria-hidden className="flex h-6 w-10 shrink-0 items-center rounded-full bg-surface-highest p-1 transition-colors group-aria-checked:bg-price-low">
+        <span className="size-4 rounded-full bg-foreground transition-transform group-aria-checked:translate-x-4" />
+      </span>
+    </button>
+  );
   const switches = <>
           <div className="space-y-2">
             <label className="flex items-center gap-2 cursor-pointer min-h-[44px]">
@@ -300,12 +326,12 @@ export function GameUserControls({
   );
 
   if (purchase) {
-    return <PurchaseDetail {...purchase}
+    return <PurchaseDetail {...purchase} stacked={!twoColumns}
       interest={<InterestButtons rating={interest} saving={saving} onChange={handleInterestChange} />}
       threshold={isWatchlisted && active && notifyThreshold ? savedThreshold : undefined}
       alerts={<PurchaseAlerts watched={isWatchlisted} threshold={savedThreshold} input={thresholdRef}
         saving={saving} saved={thresholdSaved} save={handleThresholdSave} edit={() => setThresholdSaved(false)}
-        watch={watch} automatic={automatic} switches={switches} />}
+        watch={watch} automatic={automaticSwitch} switches={switches} />}
       sidebar={<>{wishlist}{ignore}{notesBox}</>} />;
   }
 
