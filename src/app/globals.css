@@ -24,6 +24,18 @@
     --input: 0 0% 5.5%;
     --ring: 38 92% 50%;
     --radius: 0.5rem;
+    --interest-heart: #F0647C;
+    --price-tag: #E9E2DD;
+    --price-tag-foreground: #171412;
+    --price-low: #14B8A6;
+    --price-low-foreground: #04211D;
+    --price-return: #0D3B36;
+    --price-return-foreground: #9FE9DE;
+    --chart-price: #F59E0B;
+    --chart-muted: #D8C3AD;
+    --chart-grid: #2A2A2A;
+    --chart-card: #201F1F;
+    --chart-hairline: rgb(255 255 255 / 8%);
   }
 }
 

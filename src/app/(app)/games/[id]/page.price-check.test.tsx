@@ -38,7 +38,6 @@ vi.mock('@/components/prices/PriceHistoryProvider', () => ({
 }));
 vi.mock('@/components/prices/PriceHistoryChart', () => ({ PriceHistoryChart: () => null }));
 vi.mock('@/components/prices/PriceHistoryEmpty', () => ({ NoPriceHistoryCard: () => null }));
-vi.mock('@/components/games/GameUserControls', () => ({ GameUserControls: () => null }));
 vi.mock('@/components/games/GameImage', () => ({ GameImage: () => null }));
 
 import { syncPrices } from '@/lib/sync/prices';

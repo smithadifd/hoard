@@ -5,7 +5,7 @@ description: How Hoard scores whether you've gotten your money's worth from a ga
 
 The [deal score](/architecture/scoring-engine/) answers a forward-looking question: is this a good price to buy? **Value received** answers the mirror image for games you already own: have you gotten what you paid for — and have you blown past it?
 
-It shows up as a badge on owned-game cards (where the buy-oriented deal badge would otherwise be blank, since Hoard only price-syncs wishlisted and watchlisted games) and as a breakdown card on the game detail page. Wishlist games keep the deal score; owned games lead with value received.
+Owned games lead with a value received badge and a breakdown on the game page, even if they're also on your Wishlist. Wishlist cards for games you don't own show a buy score only when sorting by deal score.
 
 It also drives a set of **Library sorts** — *Value Received* (tier), *Realized $/hr*, *Completion %*, and *Price Paid* — and two dashboard cards: a **Value Received** donut breaking your owned library down by tier, and a **Spending & Value** tile rolling up total spent, hours played, blended $/hour, and how often you've paid a fair rate.
 
@@ -34,7 +34,7 @@ When a game has no story time and its baseline is the Steam reviewers' median pl
 
 On a game's detail page, the **What you paid** card lets you enter the purchase price. It's optional, and it's the only honest source — Steam's API doesn't expose what you actually paid, and Hoard won't invent a number for you. Recording a price unlocks the money lens: your *realized* dollars-per-hour, graded against the exact same per-review-tier thresholds the deal score uses.
 
-For an Overwhelmingly Positive game the target is $4/hour, so a $24.99 game you've played 41 hours sits at $0.61/hour — value exceeded, with plenty of room to spare. The card also shows your **break-even point**: the hours you'd need to play to reach the target for that review tier. That break-even uses the price you recorded, and only after you own the game. A wishlist card's "meets your target if you play N hours" line is a different question: it divides the **current offer** by the same hourly target, before you buy, and it is not a length estimate. The two numbers can disagree, and neither one is copied into the other.
+For an Overwhelmingly Positive game the target is $4/hour, so a $24.99 game you've played 41 hours sits at $0.61/hour. The **break-even point** uses what you paid. The Wishlist clock instead divides the current offer by your hourly target before you buy. It's neither a length estimate nor a price alert. The two play goals can differ.
 
 "Paid a fair rate" means your realized $/hour is at or under the target. Falling past twice the target reads as unrealized; getting it for half the target or less reads as exceeded — the same 0.5×/1×/2× bands the forward-looking value score uses, so a game that was a good-value *buy* reads as "realized" once you've played it through. This is a different question from the Deal Outcomes report's "Played it through," which grades hours played against the purchase-time estimate rather than $/hour against a fixed target — the two can land on different percentages over different games without either being wrong.
 

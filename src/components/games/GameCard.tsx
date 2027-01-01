@@ -9,6 +9,7 @@ import { StalePriceLabel } from '@/components/prices/StalePriceLabel';
 import { PriceRecurrenceLine } from '@/components/prices/PriceRecurrenceLine';
 import { gameDetailHref, type GameDetailOrigin } from '@/lib/utils/backNav';
 import { GameImage } from './GameImage';
+import { WishlistCard } from './WishlistCard';
 
 /**
  * GameCard - Displays a game in the grid view with key info at a glance.
@@ -20,9 +21,12 @@ interface GameCardProps {
   game: EnrichedGame;
   /** Origin list — sets the detail page's "Back to <origin>" link. */
   from?: GameDetailOrigin;
+  showDealScore?: boolean;
 }
 
-export function GameCard({ game, from }: GameCardProps) {
+export function GameCard({ game, from, showDealScore = false }: GameCardProps) {
+  if (from === 'wishlist' && !game.isOwned) return <WishlistCard game={game} showDealScore={showDealScore} />;
+
   // The purchase basis actually driving $/hour — the same resolution the deal
   // score used — lets the duration chip name that source, and lets the
   // value-target note stay distinct from it.

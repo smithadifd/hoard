@@ -3577,6 +3577,23 @@ describe('pre-purchase value target', () => {
     return id;
   }
 
+  it('separates a deliberate interest rating from the neutral score input for each account', () => {
+    const id = seedOffer();
+    const rowId = seedUserGame(testDb, id, { userId: 'second', isWishlisted: true, interestRatedAt: '2026-12-12' });
+    function ratings(user: string) {
+      return [getEnrichedGames({ view: 'wishlist' }, 1, 24, user).games[0], getEnrichedGameById(id, user)!]
+        .map(game => [game.explicitInterest, game.personalInterest, game.dealScore]);
+    }
+    const blank = [[undefined, 3, 75], [undefined, 3, 75]];
+    expect(ratings('default')).toStrictEqual(blank);
+    expect(ratings('second')).toStrictEqual([[3, 3, 75], [3, 3, 75]]);
+    testDb.update(schema.userGames).set({ personalInterest: 5 }).where(eq(schema.userGames.id, rowId)).run();
+    expect(ratings('second')).toStrictEqual([[5, 5, 85], [5, 5, 85]]);
+    expect(ratings('default')).toStrictEqual(blank);
+    testDb.update(schema.userGames).set({ personalInterest: null }).where(eq(schema.userGames.id, rowId)).run();
+    expect(ratings('second')).toStrictEqual(blank);
+  });
+
   it('shows 8 hours on a priced wishlist game with no duration, on the list and the detail row', () => {
     const id = seedOffer();
     const { weights, thresholds } = getScoringConfig();

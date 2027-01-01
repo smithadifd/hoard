@@ -80,7 +80,9 @@ See [Architecture](/architecture/) for the full scheduler chain.
 
 A game's latest price is only treated as current while it is fresh. Its age is measured from when the price check last saw it (`observed_at`), or, for a row with no observation time (history backfill and older rows), from the end of its snapshot day in UTC. A latest price older than **36 hours** (`STALE_PRICE_HOURS` in `src/lib/db/price-age.ts`) is stale: the game is left out of explicit alerts, auto alerts and every digest until a fresh price arrives, so an ended sale cannot keep appearing in the daily list. A price whose age cannot be worked out is treated the same way.
 
-Game cards, the game detail page and the watchlist still show a stale price, labelled with its age ("price from 5 days ago", or "price date unknown"). A current price carries no label. There is no setting for the threshold.
+On the Wishlist and purchase page, an old offer shows its snapshot date or **Price date unknown**. A hollow dot marks the old price. Other cards and the watchlist still show its age. The freshness limit isn't configurable.
+
+**Price alert** on the game page is a dollar threshold, not the hourly play goal. A bell on the price line marks the saved amount only when the watch and threshold alert are active and the amount fits the scale. Editing the input doesn't move it until you save. A saved amount doesn't guarantee delivery. Automatic deal alerts have a separate switch.
 
 ## Throttle and deduplication
 
