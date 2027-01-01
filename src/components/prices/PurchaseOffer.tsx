@@ -1,5 +1,6 @@
 import { ArrowDown, ArrowUp, Bell, CircleDashed, Clock, Sparkle, Undo2 } from 'lucide-react';
-import { duration, usd, type Offer } from './purchaseDisplay';
+import type { ReactNode } from 'react';
+import { cueFitsNarrowCard, duration, nearEnd, usd, type Offer } from './purchaseDisplay';
 
 export function SaleBadge({ offer, detail = false }: { offer: Offer; detail?: boolean }) {
   const { kind, dateLabel, event, compactEvent, stale } = offer;
@@ -16,13 +17,20 @@ export function SaleBadge({ offer, detail = false }: { offer: Offer; detail?: bo
   </div>;
 }
 
-function GoalClock({ offer }: { offer: Offer }) {
+/** The one price tag: fixed size on a card, where the line positions it, larger on the game page. */
+export function PriceTag({ amount, detail = false }: { amount: number; detail?: boolean }) {
+  return <span className={`shrink-0 rounded-lg bg-price-tag font-bold text-price-tag-foreground ${detail ? 'px-2 py-1 text-xl'
+    : 'inline-flex h-9 w-24 items-center justify-center text-lg'}`}>{usd(amount, amount === 0)}</span>;
+}
+
+function GoalClock({ offer, narrow }: { offer: Offer; narrow: boolean }) {
   const { goal, ratio, estimateLabel } = offer;
   if (!goal || offer.stale) return null;
   const hours = duration(goal.hours);
   return <span role="img" aria-label={`Play ${hours} to reach ${goal.rate}. ${estimateLabel}`}
     className="flex items-center gap-1 text-primary text-xs font-medium">
-    <svg aria-hidden width="24" height="24" className="shrink-0" stroke="currentColor" fill="none">
+    <svg aria-hidden width="24" height="24" stroke="currentColor" fill="none"
+      className={`shrink-0 ${narrow && !(ratio != null && ratio > 1) ? '[@container(min-width:228px)]:-mx-1' : ''}`}>
       <circle cx="12" cy="12" r="8" strokeDasharray={ratio == null ? '2 2' : undefined} fill={ratio != null && ratio >= 1 ? 'currentColor' : 'none'} />
       {ratio != null && ratio < 1 && <path fill="currentColor" stroke="none"
         d={`M12 12V4 A8 8 0 ${ratio > .5 ? 1 : 0} 1 ${12 + 8 * Math.sin(2 * Math.PI * ratio)} ${12 - 8 * Math.cos(2 * Math.PI * ratio)}Z`} />}
@@ -55,7 +63,9 @@ function PriceLine({ offer, threshold, detail }: { offer: Offer; threshold?: num
     bell && target != null && `Price alert at ${usd(target / 100, true)} or less`].filter(Boolean).join('. ');
   const label = [`${dateLabel ?? 'Today'} ${exact}`, thin && !conflict && 'Too little history for a low',
     showLow && `lowest ${usd(low / 100, true)}`, showUsual && `usual ${usd(usual / 100, true)}`].filter(Boolean).join(', ');
-  const tag = <span className="inline-flex h-9 w-24 items-center justify-center rounded-lg bg-price-tag text-lg font-bold text-price-tag-foreground">{usd(amount)}</span>;
+  const tag = <PriceTag amount={amount} />;
+  // Only what nothing else on the page shows; the name above keeps every figure.
+  const note = [thin && !conflict && 'Too little history for a low', marks].filter(Boolean).join('. ');
   return <>
     <div role="img" aria-label={marks ? `${label}. ${marks}` : label} className="relative text-xs">
       {!detail && (point ? (
@@ -93,30 +103,43 @@ function PriceLine({ offer, threshold, detail }: { offer: Offer; threshold?: num
         {showUsual && <span className="ml-auto">{usd(usual / 100)} usual</span>}
       </div>
     </div>
-    {detail && <p className="text-xs text-muted-foreground" aria-hidden>{label}{marks && `. ${marks}`}</p>}
+    {detail && note && <p className="text-xs text-muted-foreground" aria-hidden>{note}</p>}
   </>;
 }
 
-export function PurchaseOffer({ offer, detail = false, threshold }: { offer: Offer; detail?: boolean; threshold?: number }) {
-  if (offer.amount == null) return <p>No price data</p>;
-  const p = offer.position ?? 0;
-  // Reserve a full tag width plus clearance on the wider side. Around the
-  // midpoint, or for long labels, let the cue take its own row instead.
-  const beside = p <= .16 || p >= .84;
-  const side = p < .5 ? 'right-0 items-end' : 'left-0 items-start';
-  const fit = beside ? '[@container(min-width:320px)]:absolute [@container(min-width:320px)]:max-w-[155px]' : '';
+interface PurchaseOfferProps {
+  offer: Offer;
+  detail?: boolean;
+  threshold?: number;
+  title?: string;
+  /** Store shown beside a free tag on the game page; the card names its own. */
+  store?: ReactNode;
+}
+
+export function PurchaseOffer({ offer, detail = false, threshold, title, store }: PurchaseOfferProps) {
+  if (offer.amount == null) return <p className="text-xs text-muted-foreground">No price data</p>;
+  if (!offer.paid) return <div className="space-y-1 tabular-nums">
+    <div className="flex items-center gap-2">
+      <PriceTag amount={offer.amount} detail={detail} />
+      {offer.stale && <svg role="img" aria-label={`Old price: $0.00${offer.date ? ` from ${offer.date}` : ', date unknown'}`}
+        width="16" height="16" className="shrink-0 text-muted-foreground">
+        <circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" strokeWidth="2" />
+      </svg>}
+      {detail ? store : offer.store && <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{offer.store}</span>}
+    </div>
+    <p className="text-xs text-muted-foreground">Free — no hourly target applies</p>
+  </div>;
+  // Beside the tag when its wider side has room. Around the midpoint, or for
+  // long labels, let the cue take its own row above instead.
+  const side = (offer.position ?? 0) < .5 ? 'right-0 items-end' : 'left-0 items-start';
+  const narrow = cueFitsNarrowCard(offer, title);
+  const wide = nearEnd(offer) && (offer.store?.length ?? 0) < 14 && (offer.goal?.rate.length ?? 0) < 9 && (offer.goal?.hours ?? 0) < 1000;
+  const fit = narrow ? '[@container(min-width:228px)]:absolute [@container(min-width:228px)]:-top-0.5 [@container(min-width:228px)]:whitespace-nowrap'
+    : wide ? '[@container(min-width:320px)]:absolute [@container(min-width:320px)]:max-w-[155px]' : '';
   return <div className="relative tabular-nums">
-    {!detail && <div className={`top-0 flex flex-col text-xs text-muted-foreground [overflow-wrap:anywhere] ${side} ${offer.paid && (offer.store?.length ?? 0) < 14 && (offer.goal?.rate.length ?? 0) < 9 && (offer.goal?.hours ?? 0) < 1000 ? fit : ''}`}>
-      {offer.store}<GoalClock offer={offer} />
+    {!detail && <div className={`top-0 flex flex-col text-xs text-muted-foreground [overflow-wrap:anywhere] ${side} ${fit}`}>
+      {offer.store}<GoalClock offer={offer} narrow={narrow} />
     </div>}
-    {offer.paid ? <PriceLine offer={offer} detail={detail} threshold={threshold} /> : <>
-      <span className="inline-flex items-center rounded bg-price-tag px-2 text-price-tag-foreground">
-        $0.00
-        {offer.stale && <svg role="img" aria-label={`Old price: $0.00${offer.date ? ` from ${offer.date}` : ', date unknown'}`} width="16" height="16">
-          <circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" strokeWidth="2" />
-        </svg>}
-      </span>
-      <p>Free — no hourly target applies</p>
-    </>}
+    <PriceLine offer={offer} detail={detail} threshold={threshold} />
   </div>;
 }

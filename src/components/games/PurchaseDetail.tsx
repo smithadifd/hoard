@@ -2,7 +2,7 @@ import type { ReactNode, RefObject } from 'react';
 import { Check } from 'lucide-react';
 import type { EnrichedGame } from '@/types';
 import { ExternalAppLink } from '../layout/ExternalAppLink';
-import { PurchaseOffer, SaleBadge } from '../prices/PurchaseOffer';
+import { PriceTag, PurchaseOffer, SaleBadge } from '../prices/PurchaseOffer';
 import { duration, usd, type Hours, type Offer } from '../prices/purchaseDisplay';
 import { SteamMark } from './PurchaseMarks';
 
@@ -30,14 +30,14 @@ export function PurchaseMetadata({ game }: { game: EnrichedGame }) {
 }
 
 export function Pricing({ offer }: { offer: Offer }) {
-  if (offer.amount == null) return <p>No price data</p>;
-  return <section className="flex flex-wrap items-center gap-3">
+  if (offer.amount == null) return <PurchaseOffer offer={offer} detail />;
+  const store = offer.store && (offer.url
+    ? <ExternalAppLink href={offer.url} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">{offer.store}</ExternalAppLink>
+    : <span>{offer.store}</span>);
+  return <section className={`flex flex-wrap gap-3 ${offer.paid ? 'items-center' : 'items-baseline'}`}>
     <h2 className="font-headline font-bold">Pricing</h2>
-    {offer.paid ? <span className="rounded-lg bg-price-tag text-price-tag-foreground px-2 py-1 text-xl font-bold">{usd(offer.amount)}</span>
-      : <PurchaseOffer offer={offer} detail />}
-    {offer.store && (offer.url
-      ? <ExternalAppLink href={offer.url} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">{offer.store}</ExternalAppLink>
-      : <span>{offer.store}</span>)}
+    {offer.paid ? <><PriceTag amount={offer.amount} detail />{store}</>
+      : <PurchaseOffer offer={offer} detail store={store} />}
   </section>;
 }
 

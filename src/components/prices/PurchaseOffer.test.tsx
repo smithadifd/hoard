@@ -3,6 +3,7 @@ import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { EnrichedGame } from '@/types';
 import type { PriceRecurrence, PriceRecurrenceKind } from '@/lib/scoring/priceRecurrence';
+import { Pricing } from '../games/PurchaseDetail';
 import { HoursBar, PurchaseOffer, SaleBadge } from './PurchaseOffer';
 import { purchaseDisplay } from './purchaseDisplay';
 
@@ -109,6 +110,86 @@ describe.each([false, true])('purchase offer, detail=%s', detail => {
   });
   it.each([undefined, -1, NaN, Infinity])('withholds invalid price %s', currentPrice => {
     expect(draw(detail, { currentPrice }).container.textContent).toBe('No price data');
+  });
+});
+
+describe('the sentence under the game page line', () => {
+  function line(overrides: Parameters<typeof draw>[1], threshold?: number) {
+    const offer = purchaseDisplay({ currentPrice: 24, historicalLow: 20, regularPrice: 30, priceRecurrence: rec('none'), ...overrides } as EnrichedGame);
+    const { container } = render(<PurchaseOffer offer={offer} detail threshold={threshold} />);
+    return { name: screen.getByRole('img').getAttribute('aria-label'), text: container.querySelector('p')?.textContent };
+  }
+  it.each([
+    ['nothing beyond the tag and the endpoints', {}, undefined, 'Today $24.00, lowest $20.00, usual $30.00', undefined],
+    ['the alert mark', {}, 20, 'Today $24.00, lowest $20.00, usual $30.00. Price alert at $20.00 or less', 'Price alert at $20.00 or less'],
+    ['the low and previous-low marks', { historicalLow: 24, priceRecurrence: rec('new') }, undefined,
+      'Today $24.00, lowest $24.00, usual $30.00. At the low of $24.00. Previous low $26.00', 'At the low of $24.00. Previous low $26.00'],
+    ['the old-price mark', { priceIsStale: true, priceLastUpdated: '2026-12-12' }, undefined,
+      'Price from Dec 12, 2026 $24.00, lowest $20.00, usual $30.00. Old price: $24.00 from Dec 12, 2026', 'Old price: $24.00 from Dec 12, 2026'],
+    ['a dashed rail', { priceRecurrence: rec('first-recorded') }, undefined,
+      'Today $24.00, Too little history for a low, usual $30.00', 'Too little history for a low'],
+    ['a dashed rail with an alert', { priceRecurrence: null }, 20,
+      'Today $24.00, Too little history for a low, usual $30.00. Price alert at $20.00 or less', 'Too little history for a low. Price alert at $20.00 or less'],
+    ['no rail at all', { priceRecurrence: rec('unknown'), isAtHistoricalLow: true }, 20, 'Today $24.00', undefined],
+  ] as const)('shows only %s and keeps the full name', (_case, overrides, threshold, name, text) => {
+    expect(line(overrides, threshold)).toEqual({ name, text });
+  });
+});
+
+// jsdom has no layout: this checks which cards take the beside-the-tag classes
+// at the four-column width. Whether nothing overlaps needs a browser.
+describe('store and goal at the four-column card width', () => {
+  const at = '[@container(min-width:228px)]:';
+  function cue(overrides: Parameters<typeof draw>[1], title?: string) {
+    const offer = purchaseDisplay({ currentPrice: 20, historicalLow: 20, regularPrice: 40, bestStore: 'Steam', priceRecurrence: rec('none'),
+      hltbMain: 20, valueTargetState: 'hours', valueTargetHours: 8, valueTargetHourlyRate: 3, ...overrides } as EnrichedGame);
+    render(<PurchaseOffer offer={offer} title={title} />);
+    return screen.getByText(overrides?.bestStore ?? 'Steam').className.split(' ');
+  }
+  it.each([
+    ['at the low', {}, 'right-0'], ['near the low', { currentPrice: 23 }, 'right-0'],
+    ['at the usual price', { currentPrice: 40 }, 'left-0'], ['near the usual price', { currentPrice: 37 }, 'left-0'],
+    ['with a rounded goal', { valueTargetHours: 5.27, valueTargetHourlyRate: 4 }, 'right-0'],
+    ['without a goal', { valueTargetState: undefined }, 'right-0'], ['without a scale', { regularPrice: undefined }, 'right-0'],
+  ] as const)('puts short words beside the tag %s', (_case, overrides, side) => {
+    expect(cue(overrides, 'Beaconfall II')).toEqual(expect.arrayContaining([side, `${at}absolute`, `${at}whitespace-nowrap`]));
+  });
+  it.each([
+    ['a middle position', { currentPrice: 30 }], ['a position just off the end', { currentPrice: 23.3 }],
+    ['a long store name', { bestStore: 'Lanternkeepers’ Cooperative Game Exchange' }],
+    ['a long goal', { valueTargetHours: 11.66 }], ['a long goal near the low', { currentPrice: 23, valueTargetHours: 5.5 }],
+    ['a goal with a ring', { valueTargetHours: 21.5 }],
+    ['a store name beside an unscaled old price', { regularPrice: undefined, priceIsStale: true, bestStore: 'Gamesplanets' }],
+  ] as const)('keeps the stacked layout for %s', (_case, overrides) => {
+    expect(cue(overrides, 'Beaconfall II').join(' ')).not.toContain(at);
+  });
+  it('keeps the stacked layout for a long title', () => {
+    expect(cue({}, 'The Cartographer of the Last Harbour').join(' ')).not.toContain(at);
+  });
+});
+
+describe('free and unpriced states', () => {
+  const small = ['text-xs', 'text-muted-foreground'];
+  const offerAt = (currentPrice?: number, more: Partial<EnrichedGame> = {}) =>
+    purchaseDisplay({ currentPrice, bestStore: 'Steam', storeUrl: 'https://example.org', ...more } as EnrichedGame);
+
+  it.each([
+    ['card', (offer: ReturnType<typeof offerAt>) => <PurchaseOffer offer={offer} />],
+    ['game page', (offer: ReturnType<typeof offerAt>) => <Pricing offer={offer} />],
+  ] as const)('gives the free tag the paid look with the store beside it on the %s', (_where, view) => {
+    render(view(offerAt(24)));
+    const paid = screen.getByText('$24').className;
+    cleanup();
+    render(view(offerAt(0)));
+    const tag = screen.getByText('$0.00');
+    expect(tag.className).toBe(paid);
+    expect(screen.getAllByText('Steam')).toHaveLength(1);
+    expect(tag.nextElementSibling).toBe(screen.getByText('Steam').closest('a') ?? screen.getByText('Steam'));
+    expect(screen.getByText('Free — no hourly target applies').className.split(' ')).toEqual(expect.arrayContaining(small));
+    cleanup();
+    render(view(offerAt(undefined)));
+    expect(screen.getByText('No price data').className.split(' ')).toEqual(expect.arrayContaining(small));
+    expect(screen.queryByText('Steam')).toBeNull();
   });
 });
 

@@ -28,7 +28,7 @@ export function WishlistCard({ game, showDealScore }: { game: EnrichedGame; show
         {game.isReleased === false ? 'Coming Soon' : game.isWishlisted && game.wishlistedLocally && 'Hoard only'}
       </div>
       <div className="flex flex-wrap items-center justify-between gap-1"><InterestMark rating={game.explicitInterest} /><SteamMark game={game} /></div>
-      <PurchaseOffer offer={offer} />
+      <PurchaseOffer offer={offer} title={game.title} />
     </div>
   </Link>;
 }

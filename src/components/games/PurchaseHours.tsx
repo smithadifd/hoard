@@ -1,3 +1,4 @@
+import { Fragment } from 'react';
 import type { PlaytimePreference } from '@/lib/playtimeSource';
 import type { PurchaseBasis } from '@/lib/scoring/engine';
 import { duration, usd, type Hours } from '../prices/purchaseDisplay';
@@ -24,25 +25,29 @@ export function PurchaseHours({ hours, preference, basis, saving, storyBlocked, 
       <h2 className="font-headline font-bold">Hours</h2>
       {hours.price && <span className="text-sm text-muted-foreground">{hours.price}</span>}
     </div>
-    <div role="group" aria-label="Choose the estimate for cost per hour" className="space-y-2">
+    <div role="group" aria-label="Choose the estimate for cost per hour"
+      className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 text-sm">
       {(['auto', 'hltb', 'steam_reviews'] as const).map(source => {
         const row = source === 'auto' ? null : hours[source];
         const selected = source === preference;
         const name = choices[source];
-        return <div key={source}>
-          <div className="flex flex-wrap items-center gap-2 text-sm">
+        // One grid for all rows, so hours and cost line up and only the label wraps.
+        return <Fragment key={source}>
+          <div className={`flex items-center gap-2 ${row ? '' : 'col-span-full'}`}>
             <button type="button" aria-label={name} aria-pressed={selected} onClick={() => select(source)}
               disabled={saving || (source === 'hltb' && storyBlocked) || (source === 'steam_reviews' && !steamAvailable)}
-              className="min-h-11 rounded-lg px-2 text-left hover:bg-accent focus-visible:ring-2 ring-ring aria-pressed:bg-accent disabled:text-muted-foreground">
+              className="min-h-11 rounded-lg border border-muted-foreground px-2 text-left hover:bg-accent focus-visible:ring-2 ring-ring aria-pressed:border-primary aria-pressed:bg-accent disabled:text-muted-foreground">
               {name}{source !== 'auto' && !row && ' · Not available'}
             </button>
-            {selected && <span className="text-xs text-primary">Selected</span>}
-            {source === active && <span className="text-xs font-bold">In use</span>}
-            {row && <span className="ml-auto font-label">{duration(row.hours)}</span>}
-            {row?.cost != null && <span className="min-w-16 text-right font-label">{usd(row.cost, true)}/h</span>}
+            {selected && <span className="shrink-0 text-xs text-primary">Selected</span>}
+            {source === active && <span className="shrink-0 text-xs font-bold">In use</span>}
           </div>
-          {row && <HoursBar hours={row.hours} maximum={maximum} goal={goal?.hours} active={source === active} />}
-        </div>;
+          {row && <>
+            <span className={`whitespace-nowrap text-right font-label ${row.cost == null ? 'col-span-2' : ''}`}>{duration(row.hours)}</span>
+            {row.cost != null && <span className="whitespace-nowrap text-right font-label">{usd(row.cost, true)}/h</span>}
+            <div className="col-span-full"><HoursBar hours={row.hours} maximum={maximum} goal={goal?.hours} active={source === active} /></div>
+          </>}
+        </Fragment>;
       })}
     </div>
     {!active && <p>No playtime estimate</p>}
