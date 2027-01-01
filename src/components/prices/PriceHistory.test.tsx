@@ -130,6 +130,9 @@ const noPricePage = () => (
 );
 
 beforeEach(() => {
+  // The chart picks its default range from today, and the prices here are from December 2026.
+  // Only Date is faked: settle() needs real timers.
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-10T12:00:00') });
   vi.clearAllMocks();
   refresh.mockReturnValue(undefined);
   ensure = ensured(NOTHING_DUE);
@@ -145,7 +148,7 @@ beforeEach(() => {
   });
   vi.stubGlobal('fetch', fetchMock);
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe('prices stored by the automatic fetch', () => {
   it('appear in a chart that had already read none', async () => {
