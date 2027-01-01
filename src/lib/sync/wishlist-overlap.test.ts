@@ -64,6 +64,13 @@ async function finish<T>(run: Promise<T>): Promise<T> {
   return run;
 }
 
+// Write rows two minutes back, so that a sync started next asks Steam strictly later.
+function earlier(write: () => void) {
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - 120_000 });
+  write();
+  vi.useRealTimers();
+}
+
 const kept = { isWishlisted: true, isWatchlisted: true, wishlistRemovedAt: null, alertActive: true };
 const removedBySync = { isWishlisted: false, isWatchlisted: false, wishlistRemovedAt: null, alertActive: false };
 
@@ -77,7 +84,7 @@ beforeEach(() => {
   gainedId = seedGame(db, { steamAppId: GAINED, title: 'Tin Lantern' });
   seedUserGame(db, anchorId, { userId: USER, isWishlisted: true });
   seedUserGame(db, goneId, { userId: USER, isWishlisted: true });
-  updateUserGame(goneId, { isWatchlisted: true }, USER);
+  earlier(() => updateUserGame(goneId, { isWatchlisted: true }, USER));
   seedUserGame(db, lostId, { userId: USER, isWishlisted: true });
   // Watched but not wishlisted: the game Steam gains between the two answers.
   seedUserGame(db, gainedId, { userId: USER, isWishlisted: false });
@@ -187,12 +194,12 @@ describe('rows that were already candidates when the older run first looked', ()
   }
 
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    // Absent from every answer and last written in the millisecond the older run
-    // asks, so it is still removed.
+    // Absent from every answer and last written before the older run asks, so it
+    // is still removed.
     staleId = seedGame(db, { steamAppId: 920008, title: 'Velvet Satellite' });
     seedUserGame(db, staleId, { userId: USER, isWishlisted: true });
-    updateUserGame(staleId, { isWatchlisted: true }, USER);
+    earlier(() => updateUserGame(staleId, { isWatchlisted: true }, USER));
+    vi.useFakeTimers({ toFake: ['Date'] });
   });
 
   it('keeps a game a newer sync confirmed while the older one waited for the count', async () => {
@@ -224,6 +231,7 @@ describe('rows that were already candidates when the older run first looked', ()
       .mockImplementationOnce(async () => {
         later();
         await sync();
+        later();
         return entries([ANCHOR, LOST]);
       })
       .mockResolvedValueOnce(entries([ANCHOR, GONE]));
@@ -238,8 +246,33 @@ describe('rows that were already candidates when the older run first looked', ()
     expect(state(staleId)).toEqual(removedBySync);
   });
 
+  it('keeps a game a newer sync confirmed in the very millisecond the older one asked', async () => {
+    expect(state(goneId)).toEqual(kept);
+    client.getWishlist
+      .mockResolvedValueOnce(entries([ANCHOR, LOST]))
+      .mockResolvedValueOnce(entries([ANCHOR, GONE]));
+    client.getWishlistItemCount
+      .mockImplementationOnce(async () => {
+        await sync();
+        return 2;
+      })
+      // The newer run's own count is unreadable, so only the older run removes.
+      .mockResolvedValueOnce(null);
+    const askedAt = new Date().toISOString();
+
+    await sync();
+
+    expect(client.getWishlistItemCount).toHaveBeenCalledTimes(2);
+    const confirmed = db.select().from(userGames)
+      .where(and(eq(userGames.gameId, goneId), eq(userGames.userId, USER))).get()!;
+    expect(confirmed.updatedAt).toBe(askedAt);
+    expect(state(goneId)).toEqual(kept);
+    expect(state(staleId)).toEqual(removedBySync);
+  });
+
   it('keeps the new mark of a game the person added and removed again during the count', async () => {
     updateUserGame(gainedId, { isWishlisted: false }, USER);
+    later();
     const oldStamp = state(gainedId).wishlistRemovedAt;
     expect(oldStamp).not.toBeNull();
     client.getWishlist.mockResolvedValueOnce(entries([ANCHOR, LOST]));
@@ -285,9 +318,34 @@ describe('a change in the same millisecond as the wishlist request', () => {
   });
 });
 
+describe('a change made after the clock was set back mid-sync', () => {
+  it('is left alone, because the game was not a candidate at the first look', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+    client.getWishlist.mockResolvedValueOnce(entries([ANCHOR, FRESH]));
+    let stamp: string | null = null;
+    client.getAppDetails.mockImplementationOnce(async () => {
+      // The new rows now look older than the request.
+      vi.setSystemTime(Date.now() - 1000);
+      updateUserGame(gainedId, { isWishlisted: true }, USER);
+      updateUserGame(goneId, { isWishlisted: false }, USER);
+      stamp = state(goneId).wishlistRemovedAt;
+      return { name: 'North Tide' };
+    });
+    client.getWishlistItemCount.mockResolvedValueOnce(2);
+    const secondBefore = new Date(Date.now() - 1000).toISOString();
+
+    await finish(sync());
+
+    expect(stamp).toBe(secondBefore);
+    expect(state(gainedId)).toEqual(kept);
+    expect(state(goneId).wishlistRemovedAt).toBe(stamp);
+    expect(state(lostId)).toMatchObject({ isWishlisted: false, wishlistRemovedAt: null });
+  });
+});
+
 describe('removal with no overlap', () => {
   it('removes absent games and clears marks, including the ones its own removals made', async () => {
-    updateUserGame(gainedId, { isWishlisted: false }, USER);
+    earlier(() => updateUserGame(gainedId, { isWishlisted: false }, USER));
     const localId = seedGame(db, { steamAppId: 920006, title: 'Velvet Satellite' });
     seedUserGame(db, localId, { userId: USER, isWishlisted: true, wishlistedLocally: true });
     const ownedId = seedGame(db, { steamAppId: 920007, title: 'Amber Loom' });
