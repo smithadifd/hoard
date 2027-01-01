@@ -25,7 +25,13 @@ Every game card links to its detail page at `/games/[id]`, where you can see the
 
 Your Steam wishlist, sorted by [deal score](/architecture/scoring-engine/) (highest first) by default. The page filters out unreleased games and games with incomplete price/review data by default — the subtitle shows a count of what's hidden and links to toggle it back in. A separate link points to `/releases` for the unreleased games.
 
-Filter and sort controls are the same `GameListFilters` component as the library. Like the library, the grid is infinite-scrolling. A priced card also shows how many hours of play would meet your $/hr target at the current price, even when neither HowLongToBeat nor a Steam reviewer median is available. That figure is a condition on your play, not a predicted length; the game's detail page shows the same sentence. The deal score's value component still stays neutral when the length is unknown.
+On the Wishlist, games you don't own have a price tag. Open the card for the exact figures. Other lists and owned games keep their usual cards. The score appears only when sorting by deal score. A dashed score means limited data.
+
+- Hearts show your interest. A dotted heart means **Not rated**, not three out of five. The thumb shows the share of positive Steam reviews. One, two or three filled bars mean 1–49, 50–499 or 500 or more reviews. The number beside them is the total.
+- The tag shows the offer between the recorded low and the store's regular price (**usual**). Amber shows the distance above the low. A diamond marks an exact low; a notch marks the previous low. A dashed line means too little history to judge a low. A hollow dot marks an old price: check the date before relying on it.
+- **8h for $3/h** means you'd need to play eight hours at this price to meet your hourly target. The clock fills as a fraction of the estimate in use. An outer ring means you'd need to play longer than that estimate. A dotted clock means no estimate; the score still treats missing hours as neutral.
+
+On the game page, **Price History** explains whether the price is new, returning or too early to judge. **Hours** compares estimates and their costs per hour. The ticks show your play goal. Open **Sources and math** for the comparison, story editor and score breakdown.
 
 ## Releases (`/releases`)
 

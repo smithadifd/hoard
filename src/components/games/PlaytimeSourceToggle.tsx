@@ -4,6 +4,8 @@ import { useState } from 'react';
 import { Clock, Users, Sparkles, Loader2 } from 'lucide-react';
 import type { PlaytimePreference } from '@/lib/playtimeSource';
 import type { PurchaseBasis } from '@/lib/scoring/engine';
+import type { Hours } from '../prices/purchaseDisplay';
+import { PurchaseHours } from './PurchaseHours';
 
 interface PlaytimeSourceToggleProps {
   gameId: number;
@@ -21,6 +23,7 @@ interface PlaytimeSourceToggleProps {
   hltbMain?: number;
   /** Reviewers' median hours, if sampled. The Reviews option is disabled when absent. */
   steamPlaytimeMedian?: number;
+  hours?: Hours;
 }
 
 function hint(preference: PlaytimePreference, basis: PurchaseBasis): string {
@@ -55,6 +58,7 @@ export function PlaytimeSourceToggle({
   basis,
   hltbMain,
   steamPlaytimeMedian,
+  hours,
 }: PlaytimeSourceToggleProps) {
   const [saving, setSaving] = useState<PlaytimePreference | null>(null);
   const hltbAvailable = hltbMain != null;
@@ -81,6 +85,9 @@ export function PlaytimeSourceToggle({
       setSaving(null);
     }
   };
+
+  if (hours) return <PurchaseHours hours={hours} preference={preference} basis={basis}
+    saving={saving !== null} storyBlocked={storyBlocked} steamAvailable={steamAvailable} select={select} />;
 
   const baseBtn =
     'flex-1 flex items-center justify-center gap-1.5 py-2 px-2 text-xs font-medium transition-colors min-h-[40px] disabled:opacity-40 disabled:cursor-not-allowed';

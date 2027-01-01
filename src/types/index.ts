@@ -60,6 +60,8 @@ export interface EnrichedGame {
   autoAlertDisabled: boolean;
   playtimeMinutes: number;
   personalInterest: number;
+  /** Only a deliberate rating, unlike the scorer's neutral default. */
+  explicitInterest?: number;
   lastPlayed?: string;
 
   // Backlog lifecycle (issue #12)

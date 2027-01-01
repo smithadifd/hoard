@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { PropsWithChildren } from 'react';
-import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 // The page with its real price-history provider, chart and no-price card; only the
@@ -9,7 +9,7 @@ const { getGame, refresh } = vi.hoisted(() => ({ getGame: vi.fn(), refresh: vi.f
 vi.mock('@/lib/auth-helpers', () => ({ getSession: async () => ({ user: { id: 'default' } }) }));
 vi.mock('@/lib/db/queries', () => ({
   getEnrichedGameById: getGame,
-  getPriceAlertForGame: () => null,
+  getPriceAlertForGame: () => ({ targetPrice: 20, isActive: true, notifyOnThreshold: true }),
   getSetting: () => null,
   getScoringConfig: () => ({
     weights: { priceWeight: 0.3, reviewWeight: 0.25, valueWeight: 0.25, interestWeight: 0.2 },
@@ -25,11 +25,10 @@ vi.mock('next/navigation', () => ({
 }));
 vi.mock('@/components/games/SteamPlaytimeAutoFetch', () => ({ SteamPlaytimeAutoFetch: () => null }));
 vi.mock('@/components/games/ITADOverviewCard', () => ({ ITADOverviewCard: () => null }));
-vi.mock('@/components/games/GameUserControls', () => ({ GameUserControls: () => null }));
 vi.mock('@/components/games/GameImage', () => ({ GameImage: () => null }));
 vi.mock('recharts', () => ({
   ResponsiveContainer: ({ children }: PropsWithChildren) => <>{children}</>,
-  AreaChart: () => <div data-testid="chart" />,
+  AreaChart: ({ children }: PropsWithChildren) => <div data-testid="chart">{children}</div>,
   Area: () => null,
   XAxis: () => null,
   YAxis: () => null,
@@ -97,6 +96,28 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock);
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+it('keeps the watch-only price edit and history provider through the first offer', async () => {
+  ensureReply = { status: 'backfilled', inserted: 2, events: 2, itadLinked: true, missCount: 0 };
+  const watched = { ...lookedUp, isWatchlisted: true };
+  const view = render(await pageFor(watched));
+  await settle();
+  const input = screen.getByPlaceholderText('No price target') as HTMLInputElement;
+  expect(input.value).toBe('20.00');
+  fireEvent.change(input, { target: { value: '18.75' } });
+  expect(screen.queryByRole('heading', { name: 'Pricing' })).toBeNull();
+  expect(input.compareDocumentPosition(sectionOf('Price History')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  view.rerender(await pageFor({ ...watched, currentPrice: 24, historicalLow: 20, regularPrice: 30 }));
+  await settle();
+  expect(screen.getByPlaceholderText('No price target')).toBe(input);
+  expect(input.value).toBe('18.75');
+  const order = [sectionOf('Pricing'), input, screen.getByTestId('chart'), sectionOf('Hours')];
+  for (let i = 1; i < order.length; i++) {
+    expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  }
+  expect(screen.getByLabelText(/Price alert at [$]20.00 or less/)).toBeTruthy();
+  expect(counts()).toEqual({ ensure: 1, reads: 1, refreshes: 1 });
+});
 
 it('fetches once when the refresh it asked for brings the first price and the Pricing card', async () => {
   ensureReply = { status: 'backfilled', inserted: 2, events: 2, itadLinked: true, missCount: 0 };

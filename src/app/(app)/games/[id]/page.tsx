@@ -4,7 +4,9 @@ import { ExternalAppLink } from '@/components/layout/ExternalAppLink';
 import { ArrowLeft, Star, Clock, Gamepad2, DollarSign, ExternalLink, Users } from 'lucide-react';
 import { getEnrichedGameById, getPriceAlertForGame, getScoringConfig } from '@/lib/db/queries';
 import { getSession } from '@/lib/auth-helpers';
-import { calculateDealScore, purchaseBasisLabel, resolvePurchaseBasis } from '@/lib/scoring/engine';
+import { calculateDealScore, purchaseBasisLabel } from '@/lib/scoring/engine';
+import { basisFor, purchaseDisplay, purchaseHours } from '@/components/prices/purchaseDisplay';
+import { Pricing, PurchaseMath, PurchaseMetadata } from '@/components/games/PurchaseDetail';
 import { GameImage } from '@/components/games/GameImage';
 import { GameUserControls } from '@/components/games/GameUserControls';
 import { PriceBadge } from '@/components/prices/PriceBadge';
@@ -60,14 +62,7 @@ export default async function GameDetailPage({
   // The purchase basis that ACTUALLY drives $/hour (may differ from the stored
   // preference, e.g. Automatic with no usable median uses story hours). One
   // resolution drives the breakdown, the chip, the toggle and the label.
-  const purchaseBasis = resolvePurchaseBasis({
-    playtimePreference: game.playtimeSource ?? null,
-    hltbMain: game.hltbMain ?? null,
-    hltbManual: game.hltbManual ?? null,
-    steamPlaytimeMedian: game.steamPlaytimeMedian ?? null,
-    steamPlaytimeSampleSize: game.steamPlaytimeSampleSize ?? null,
-    isReleased: game.isReleased ?? null,
-  });
+  const purchaseBasis = basisFor(game);
   const { source: effectivePlaytimeSource, hours: effectivePlaytimeHours } = purchaseBasis;
   const purchaseBasisText = purchaseBasisLabel(purchaseBasis, game.playtimeSourceChosenAt);
 
@@ -77,6 +72,9 @@ export default async function GameDetailPage({
   const isLookupMode = game.source === 'lookup' && !game.isOwned && !game.isWishlisted && !game.isWatchlisted;
 
   const alert = getPriceAlertForGame(gameId, session.user.id);
+  const purchase = !game.isOwned && !isLookupMode;
+  const offer = purchase ? purchaseDisplay(game, purchaseBasis) : null;
+  const hours = offer ? purchaseHours(game, purchaseBasis, offer) : undefined;
 
   // Compute full deal score breakdown for transparency display
   const scoringConfig = getScoringConfig();
@@ -91,6 +89,226 @@ export default async function GameDetailPage({
         priceRecurrence: game.priceRecurrence,
       }, scoringConfig.weights, scoringConfig.thresholds)
     : null;
+
+  const support = <>
+          {/* Description */}
+          {game.description && (
+            <section className="rounded-xl bg-card p-5">
+              <h2 className="text-xs font-label font-semibold uppercase tracking-widest text-muted-foreground mb-2">About</h2>
+              <p className="text-sm text-muted-foreground leading-relaxed">
+                {decodeHtmlEntities(game.description)}
+              </p>
+            </section>
+          )}
+
+          {/* Tags & Genres */}
+          {(game.genres.length > 0 || game.tags.length > 0) && (
+            <div className="space-y-2">
+              {game.genres.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {game.genres.map((g) => (
+                    <span
+                      key={g}
+                      className="px-2 py-1 rounded-md bg-primary/10 text-primary text-xs font-medium"
+                    >
+                      {g}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {game.tags.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {game.tags.slice(0, 15).map((t) => (
+                    <span
+                      key={t}
+                      className="px-2 py-1 rounded-md bg-secondary text-secondary-foreground text-xs"
+                    >
+                      {t}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Status Badges */}
+          <div className="flex flex-wrap gap-2">
+            {game.isOwned && (
+              <span className="px-2 py-1 rounded-md bg-teal/10 text-teal text-xs font-medium">
+                Owned
+              </span>
+            )}
+            {game.isWishlisted && (
+              <span className="px-2 py-1 rounded-md bg-pink-500/10 text-pink-500 text-xs font-medium">
+                Wishlisted
+              </span>
+            )}
+            {game.isWishlisted && game.wishlistedLocally && (
+              <span
+                className="px-2 py-1 rounded-md bg-amber-500/10 text-amber-400 text-xs font-medium"
+                title="On your Hoard wishlist but not your Steam wishlist"
+              >
+                Hoard only
+              </span>
+            )}
+            {game.isReleased === false && (
+              <span className="px-2 py-1 rounded-md bg-blue-600/10 text-blue-400 text-xs font-medium">
+                Coming Soon
+              </span>
+            )}
+            {game.isCoop && (
+              <span className="px-2 py-1 rounded-md bg-purple-500/10 text-purple-400 text-xs font-medium">
+                Co-op
+              </span>
+            )}
+            {game.isMultiplayer && (
+              <span className="px-2 py-1 rounded-md bg-orange-500/10 text-orange-400 text-xs font-medium">
+                Multiplayer
+              </span>
+            )}
+          </div>
+
+          {/* Data Status */}
+          <DataStatus
+            gameId={game.id}
+            reviewLastUpdated={game.reviewLastUpdated}
+            hltbLastUpdated={game.hltbLastUpdated}
+            priceLastUpdated={game.priceLastUpdated}
+            followed={game.isWishlisted || game.isWatchlisted}
+            heldUnreleased={game.isReleased === false}
+            demoMode={isDemoMode()}
+            missReason={readMissReason(game.id, game.priceLastUpdated)}
+          />
+  </>;
+  const links = (
+          <div className="rounded-xl bg-card p-5">
+            <h3 className="text-xs font-label font-semibold uppercase tracking-widest text-muted-foreground mb-3">Links</h3>
+
+            <div className="space-y-1">
+              <ExternalLinkItem
+                href={`https://store.steampowered.com/app/${game.steamAppId}`}
+                label="Steam Store"
+              />
+              <ExternalLinkItem
+                href={`https://steamdb.info/app/${game.steamAppId}/`}
+                label="SteamDB"
+              />
+              <ExternalLinkItem
+                href={`https://www.protondb.com/app/${game.steamAppId}`}
+                label="ProtonDB"
+              />
+            </div>
+
+            <p className="text-xs font-medium text-muted-foreground mt-3 mb-1">Prices</p>
+            <div className="space-y-1">
+              {game.storeUrl && (
+                <ExternalLinkItem href={game.storeUrl} label="IsThereAnyDeal" />
+              )}
+              <ExternalLinkItem
+                href={`https://gg.deals/games/?title=${encodeURIComponent(game.title)}`}
+                label="GG.deals"
+              />
+            </div>
+
+            <p className="text-xs font-medium text-muted-foreground mt-3 mb-1">Stores</p>
+            <div className="space-y-1">
+              <ExternalLinkItem
+                href={`https://www.gog.com/en/games?query=${encodeURIComponent(game.title)}`}
+                label="GOG"
+              />
+              <ExternalLinkItem
+                href={`https://www.greenmangaming.com/search?query=${encodeURIComponent(game.title)}`}
+                label="Green Man Gaming"
+              />
+              <ExternalLinkItem
+                href={`https://www.fanatical.com/en/search?search=${encodeURIComponent(game.title)}`}
+                label="Fanatical"
+              />
+            </div>
+
+            <p className="text-xs font-medium text-muted-foreground mt-3 mb-1">Grey Market</p>
+            <div className="space-y-1">
+              <ExternalLinkItem
+                href={`https://www.eneba.com/store?text=${encodeURIComponent(game.title)}`}
+                label="Eneba"
+              />
+              <ExternalLinkItem
+                href={`https://www.loaded.com/customsearch?q=${encodeURIComponent(game.title)}`}
+                label="loaded.com"
+              />
+            </div>
+          </div>
+  );
+  const editor = !isLookupMode && (
+            <HltbEditor
+              gameId={game.id}
+              hltbMain={game.hltbMain}
+              hltbMainExtra={game.hltbMainExtra}
+              hltbCompletionist={game.hltbCompletionist}
+              hltbManual={game.hltbManual}
+            />
+  );
+  const breakdown = <>
+              {fullDealScore && (
+                <ScoreBreakdown
+                  dealScore={fullDealScore}
+                  weights={scoringConfig.weights}
+                  hasReviewData={game.reviewScore !== undefined}
+                  hasHltbData={effectivePlaytimeHours !== null && effectivePlaytimeHours > 0}
+                />
+              )}
+  </>;
+  const basisLabel = (
+              <p className="text-xs text-muted-foreground" data-testid="purchase-basis">
+                $/hr basis: {purchaseBasisText}
+              </p>
+  );
+  const toggle = !isLookupMode && <PlaytimeSourceToggle
+              gameId={game.id}
+              preference={purchaseBasis.preference}
+              chosenAt={game.playtimeSourceChosenAt}
+              basis={purchaseBasis}
+              hltbMain={game.hltbMain}
+              steamPlaytimeMedian={game.steamPlaytimeMedian}
+    hours={hours}
+  />;
+  const controls = !isLookupMode && <GameUserControls
+    key={game.id}
+              gameId={game.id}
+              steamAppId={game.steamAppId}
+              isWishlisted={game.isWishlisted}
+              interest={game.personalInterest}
+              isWatchlisted={game.isWatchlisted}
+              isIgnored={game.isIgnored}
+              autoAlertDisabled={game.autoAlertDisabled}
+              priceThreshold={alert?.targetPrice ?? undefined}
+              notifyOnAllTimeLow={alert?.notifyOnAllTimeLow}
+              notifyOnThreshold={alert?.notifyOnThreshold}
+              currentPrice={game.currentPrice}
+              lastNotifiedAt={alert?.lastNotifiedAt ?? undefined}
+    explicitInterest={game.explicitInterest}
+    alertActive={alert?.isActive}
+    purchase={offer && hours ? {
+      offer,
+      art: <GameImage src={game.headerImageUrl} title={game.title} fill className="object-cover" sizes="(max-width: 1023px) 100vw, 320px" priority />,
+      title: game.title,
+      metadata: <PurchaseMetadata game={game} />,
+      pricing: <Pricing offer={offer} />,
+      history: offer.amount == null ? <NoPriceHistoryCard /> : (
+        <PriceHistoryChart gameId={game.id} purchaseLow={offer.low == null ? null : offer.low / 100} />
+      ),
+      hours: toggle,
+      sources: <>
+        {basisLabel}
+        <PurchaseMath game={game} hours={hours} offer={offer} />
+        <PlaytimeComparison game={game} />
+        {editor}
+        {offer.paid && breakdown}
+      </>,
+      support,
+      links,
+    } : undefined}
+  />;
 
   return (
     <div className="space-y-6">
@@ -108,6 +326,9 @@ export default async function GameDetailPage({
         {backTarget.label}
       </Link>
 
+      {/* One history request per open, even if a refresh brings the first offer. */}
+      <PriceHistoryProvider key={game.id} gameId={game.id}>
+      {purchase ? controls : <>
       {/* Lookup mode banner */}
       {isLookupMode && <LookupModeBanner />}
 
@@ -219,12 +440,7 @@ export default async function GameDetailPage({
               the resolved purchase basis. Absent unless both are usable. */}
           <PlaytimeComparison game={game} />
 
-          {/* Price Section — lookup mode shows live ITAD overview, library mode shows history.
-              The provider sends the price-history self-heal once per open. It wraps every
-              branch, unconditionally: the refresh it asks for can swap the branches, and the
-              route is the one place that decides whether a pull is due (a page-side gate on
-              the stamp would keep a stamped-but-short game from ever healing). */}
-          <PriceHistoryProvider key={game.id} gameId={game.id}>
+          {/* Lookup uses the live overview; owned games keep the original price panel. */}
           {isLookupMode ? (
             <>
               <ITADOverviewCard gameId={game.id} />
@@ -309,7 +525,6 @@ export default async function GameDetailPage({
               <NoPriceHistoryCard />
             )
           )}
-          </PriceHistoryProvider>
 
           {/* Score Breakdown — owned games lead with Value Received; others show the buy score.
               The value-target note is a condition on the buyer, not a fill-in for missing duration. */}
@@ -317,14 +532,7 @@ export default async function GameDetailPage({
             <ValueReceivedBreakdown game={game} />
           ) : (
             <>
-              {fullDealScore && (
-                <ScoreBreakdown
-                  dealScore={fullDealScore}
-                  weights={scoringConfig.weights}
-                  hasReviewData={game.reviewScore !== undefined}
-                  hasHltbData={effectivePlaytimeHours !== null && effectivePlaytimeHours > 0}
-                />
-              )}
+              {breakdown}
               {!game.isOwned && (
                 <ValueTargetNote
                   state={game.valueTargetState}
@@ -335,9 +543,7 @@ export default async function GameDetailPage({
                   estimateManual={purchaseBasis.storyOrigin === 'manual'}
                 />
               )}
-              <p className="text-xs text-muted-foreground" data-testid="purchase-basis">
-                $/hr basis: {purchaseBasisText}
-              </p>
+              {basisLabel}
             </>
           )}
 
@@ -351,140 +557,16 @@ export default async function GameDetailPage({
             />
           )}
 
-          {/* Description */}
-          {game.description && (
-            <section className="rounded-xl bg-card p-5">
-              <h2 className="text-xs font-label font-semibold uppercase tracking-widest text-muted-foreground mb-2">About</h2>
-              <p className="text-sm text-muted-foreground leading-relaxed">
-                {decodeHtmlEntities(game.description)}
-              </p>
-            </section>
-          )}
-
-          {/* Tags & Genres */}
-          {(game.genres.length > 0 || game.tags.length > 0) && (
-            <div className="space-y-2">
-              {game.genres.length > 0 && (
-                <div className="flex flex-wrap gap-2">
-                  {game.genres.map((g) => (
-                    <span
-                      key={g}
-                      className="px-2 py-1 rounded-md bg-primary/10 text-primary text-xs font-medium"
-                    >
-                      {g}
-                    </span>
-                  ))}
-                </div>
-              )}
-              {game.tags.length > 0 && (
-                <div className="flex flex-wrap gap-2">
-                  {game.tags.slice(0, 15).map((t) => (
-                    <span
-                      key={t}
-                      className="px-2 py-1 rounded-md bg-secondary text-secondary-foreground text-xs"
-                    >
-                      {t}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Status Badges */}
-          <div className="flex flex-wrap gap-2">
-            {game.isOwned && (
-              <span className="px-2 py-1 rounded-md bg-teal/10 text-teal text-xs font-medium">
-                Owned
-              </span>
-            )}
-            {game.isWishlisted && (
-              <span className="px-2 py-1 rounded-md bg-pink-500/10 text-pink-500 text-xs font-medium">
-                Wishlisted
-              </span>
-            )}
-            {game.isWishlisted && game.wishlistedLocally && (
-              <span
-                className="px-2 py-1 rounded-md bg-amber-500/10 text-amber-400 text-xs font-medium"
-                title="On your Hoard wishlist but not your Steam wishlist"
-              >
-                Hoard only
-              </span>
-            )}
-            {game.isReleased === false && (
-              <span className="px-2 py-1 rounded-md bg-blue-600/10 text-blue-400 text-xs font-medium">
-                Coming Soon
-              </span>
-            )}
-            {game.isCoop && (
-              <span className="px-2 py-1 rounded-md bg-purple-500/10 text-purple-400 text-xs font-medium">
-                Co-op
-              </span>
-            )}
-            {game.isMultiplayer && (
-              <span className="px-2 py-1 rounded-md bg-orange-500/10 text-orange-400 text-xs font-medium">
-                Multiplayer
-              </span>
-            )}
-          </div>
-
-          {/* Data Status */}
-          <DataStatus
-            gameId={game.id}
-            reviewLastUpdated={game.reviewLastUpdated}
-            hltbLastUpdated={game.hltbLastUpdated}
-            priceLastUpdated={game.priceLastUpdated}
-            followed={game.isWishlisted || game.isWatchlisted}
-            heldUnreleased={game.isReleased === false}
-            demoMode={isDemoMode()}
-            missReason={readMissReason(game.id, game.priceLastUpdated)}
-          />
+          {support}
         </div>
 
         {/* Sidebar */}
         <div className="space-y-4">
-          {/* User Controls — hidden in lookup mode */}
-          {!isLookupMode && (
-            <GameUserControls
-              gameId={game.id}
-              steamAppId={game.steamAppId}
-              isWishlisted={game.isWishlisted}
-              interest={game.personalInterest}
-              isWatchlisted={game.isWatchlisted}
-              isIgnored={game.isIgnored}
-              autoAlertDisabled={game.autoAlertDisabled}
-              priceThreshold={alert?.targetPrice ?? undefined}
-              notifyOnAllTimeLow={alert?.notifyOnAllTimeLow}
-              notifyOnThreshold={alert?.notifyOnThreshold}
-              currentPrice={game.currentPrice}
-              lastNotifiedAt={alert?.lastNotifiedAt ?? undefined}
-            />
-          )}
+          {controls}
 
-          {/* HLTB Duration Editor — hidden in lookup mode */}
-          {!isLookupMode && (
-            <HltbEditor
-              gameId={game.id}
-              hltbMain={game.hltbMain}
-              hltbMainExtra={game.hltbMainExtra}
-              hltbCompletionist={game.hltbCompletionist}
-              hltbManual={game.hltbManual}
-            />
-          )}
+          {editor}
 
-          {/* Purchase-basis toggle (Automatic · Story · Reviews). Always offered
-              outside lookup mode: Automatic is a choice even before any median
-              or story hours exist. */}
-          {!isLookupMode && (
-            <PlaytimeSourceToggle
-              gameId={game.id}
-              preference={purchaseBasis.preference}
-              chosenAt={game.playtimeSourceChosenAt}
-              basis={purchaseBasis}
-              hltbMain={game.hltbMain}
-              steamPlaytimeMedian={game.steamPlaytimeMedian}
-            />
-          )}
+          {toggle}
 
           {/* Price Paid Editor — owned games only (unlocks the realized $/hr lens).
               Hidden while a suggestion is pending; the prompt above handles entry then. */}
@@ -503,66 +585,11 @@ export default async function GameDetailPage({
             <EnjoymentRatingEditor gameId={game.id} enjoymentRating={game.enjoymentRating} />
           )}
 
-          {/* External Links */}
-          <div className="rounded-xl bg-card p-5">
-            <h3 className="text-xs font-label font-semibold uppercase tracking-widest text-muted-foreground mb-3">Links</h3>
-
-            <div className="space-y-1">
-              <ExternalLinkItem
-                href={`https://store.steampowered.com/app/${game.steamAppId}`}
-                label="Steam Store"
-              />
-              <ExternalLinkItem
-                href={`https://steamdb.info/app/${game.steamAppId}/`}
-                label="SteamDB"
-              />
-              <ExternalLinkItem
-                href={`https://www.protondb.com/app/${game.steamAppId}`}
-                label="ProtonDB"
-              />
-            </div>
-
-            <p className="text-xs font-medium text-muted-foreground mt-3 mb-1">Prices</p>
-            <div className="space-y-1">
-              {game.storeUrl && (
-                <ExternalLinkItem href={game.storeUrl} label="IsThereAnyDeal" />
-              )}
-              <ExternalLinkItem
-                href={`https://gg.deals/games/?title=${encodeURIComponent(game.title)}`}
-                label="GG.deals"
-              />
-            </div>
-
-            <p className="text-xs font-medium text-muted-foreground mt-3 mb-1">Stores</p>
-            <div className="space-y-1">
-              <ExternalLinkItem
-                href={`https://www.gog.com/en/games?query=${encodeURIComponent(game.title)}`}
-                label="GOG"
-              />
-              <ExternalLinkItem
-                href={`https://www.greenmangaming.com/search?query=${encodeURIComponent(game.title)}`}
-                label="Green Man Gaming"
-              />
-              <ExternalLinkItem
-                href={`https://www.fanatical.com/en/search?search=${encodeURIComponent(game.title)}`}
-                label="Fanatical"
-              />
-            </div>
-
-            <p className="text-xs font-medium text-muted-foreground mt-3 mb-1">Grey Market</p>
-            <div className="space-y-1">
-              <ExternalLinkItem
-                href={`https://www.eneba.com/store?text=${encodeURIComponent(game.title)}`}
-                label="Eneba"
-              />
-              <ExternalLinkItem
-                href={`https://www.loaded.com/customsearch?q=${encodeURIComponent(game.title)}`}
-                label="loaded.com"
-              />
-            </div>
-          </div>
+          {links}
         </div>
       </div>
+      </>}
+      </PriceHistoryProvider>
     </div>
   );
 }

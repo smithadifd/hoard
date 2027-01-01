@@ -10,6 +10,18 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
+        'interest-heart': 'var(--interest-heart)',
+        'price-tag': 'var(--price-tag)',
+        'price-tag-foreground': 'var(--price-tag-foreground)',
+        'price-low': 'var(--price-low)',
+        'price-low-foreground': 'var(--price-low-foreground)',
+        'price-return': 'var(--price-return)',
+        'price-return-foreground': 'var(--price-return-foreground)',
+        'chart-price': 'var(--chart-price)',
+        'chart-muted': 'var(--chart-muted)',
+        'chart-grid': 'var(--chart-grid)',
+        'chart-card': 'var(--chart-card)',
+        'chart-hairline': 'var(--chart-hairline)',
         // shadcn/ui CSS variable colors
         border: 'hsl(var(--border))',
         input: 'hsl(var(--input))',

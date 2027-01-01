@@ -4,6 +4,8 @@ import { useState, useRef } from 'react';
 import { Eye, EyeOff, Star, Loader2, Bell, BellOff, BellRing, Check, Ban, ListMinus, ListPlus } from 'lucide-react';
 import { useApiMutation } from '@/hooks/useApiMutation';
 import { ExternalAppLink } from '@/components/layout/ExternalAppLink';
+import { InterestButtons } from './PurchaseMarks';
+import { PurchaseAlerts, PurchaseDetail, type PurchaseSlots } from './PurchaseDetail';
 
 interface GameUserControlsProps {
   gameId: number;
@@ -19,6 +21,9 @@ interface GameUserControlsProps {
   notifyOnThreshold?: boolean;
   currentPrice?: number;
   lastNotifiedAt?: string;
+  purchase?: PurchaseSlots;
+  explicitInterest?: number;
+  alertActive?: boolean;
 }
 
 export function GameUserControls({
@@ -35,10 +40,15 @@ export function GameUserControls({
   notifyOnThreshold: initialThresholdNotify = true,
   currentPrice,
   lastNotifiedAt,
+  purchase,
+  explicitInterest,
+  alertActive,
 }: GameUserControlsProps) {
   const [isWishlisted, setIsWishlisted] = useState(initialWishlisted);
   const [showSteamHint, setShowSteamHint] = useState(false);
-  const [interest, setInterest] = useState(initialInterest);
+  const [interest, setInterest] = useState(purchase ? explicitInterest : initialInterest);
+  const [active, setActive] = useState(alertActive === true);
+  const [savedThreshold, setSavedThreshold] = useState(initialThreshold);
   const [isWatchlisted, setIsWatchlisted] = useState(initialWatchlisted);
   const [isIgnored, setIsIgnored] = useState(initialIgnored);
   const [autoAlertDisabled, setAutoAlertDisabled] = useState(initialAutoAlertDisabled);
@@ -68,7 +78,9 @@ export function GameUserControls({
   const removeFromWishlist = () => {
     setIsWishlisted(false);
     setShowSteamHint(true);
-    save({ isWishlisted: false });
+    save({ isWishlisted: false }).then(result => {
+      if (purchase && result !== undefined) setIsWatchlisted(false);
+    });
     setTimeout(() => setShowSteamHint(false), 8000);
   };
 
@@ -79,14 +91,21 @@ export function GameUserControls({
   };
 
   const handleInterestChange = (value: number) => {
-    setInterest(value);
-    save({ personalInterest: value });
+    if (!purchase) setInterest(value);
+    save({ personalInterest: value }).then(result => {
+      if (purchase && result !== undefined) setInterest(value);
+    });
   };
 
   const toggleWatchlist = () => {
     const newValue = !isWatchlisted;
-    setIsWatchlisted(newValue);
-    save({ isWatchlisted: newValue });
+    if (!purchase) setIsWatchlisted(newValue);
+    save({ isWatchlisted: newValue }).then(result => {
+      if (purchase && result !== undefined) {
+        setIsWatchlisted(newValue);
+        setActive(newValue);
+      }
+    });
   };
 
   const toggleIgnored = () => {
@@ -112,7 +131,14 @@ export function GameUserControls({
     const numValue = value ? parseFloat(value) : undefined;
     if (numValue === undefined || isNaN(numValue)) return;
     setThresholdSaved(false);
-    save({ priceThreshold: numValue }).then(() => {
+    if (purchase && !thresholdRef.current?.validity.valid) return;
+    save({ priceThreshold: numValue }).then(result => {
+      if (purchase) {
+        if (result === undefined) return;
+        setSavedThreshold(numValue);
+        setActive(true);
+        if (thresholdRef.current) thresholdRef.current.value = numValue.toFixed(2);
+      }
       setThresholdSaved(true);
       setTimeout(() => setThresholdSaved(false), 2000);
     });
@@ -120,41 +146,27 @@ export function GameUserControls({
 
   const handleAtlToggle = () => {
     const newValue = !notifyAtl;
-    setNotifyAtl(newValue);
-    saveAlert({ notifyOnAllTimeLow: newValue });
+    if (!purchase) setNotifyAtl(newValue);
+    saveAlert({ notifyOnAllTimeLow: newValue }).then(result => {
+      if (purchase && result !== undefined) {
+        setNotifyAtl(newValue);
+        setActive(true);
+      }
+    });
   };
 
   const handleThresholdNotifyToggle = () => {
     const newValue = !notifyThreshold;
-    setNotifyThreshold(newValue);
-    saveAlert({ notifyOnThreshold: newValue });
+    if (!purchase) setNotifyThreshold(newValue);
+    saveAlert({ notifyOnThreshold: newValue }).then(result => {
+      if (purchase && result !== undefined) {
+        setNotifyThreshold(newValue);
+        setActive(true);
+      }
+    });
   };
 
-  return (
-    <div className="space-y-4">
-      {/* Interest Rating */}
-      <div className="rounded-xl bg-card p-4 space-y-2">
-        <div className="flex items-center justify-between">
-          <span className="text-sm font-medium">Interest</span>
-          {saving && <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />}
-        </div>
-        <div className="flex gap-1">
-          {[1, 2, 3, 4, 5].map((value) => (
-            <button
-              key={value}
-              aria-label={`Set interest to ${value} of 5`}
-              onClick={() => handleInterestChange(value)}
-              className={`p-2 transition-colors min-w-[44px] min-h-[44px] flex items-center justify-center ${
-                value <= interest ? 'text-yellow-500' : 'text-muted-foreground/30'
-              } hover:text-yellow-400`}
-            >
-              <Star className="h-6 w-6 fill-current" />
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Wishlist Toggle */}
+  const wishlist = (
       <div className="space-y-1">
         {isWishlisted ? (
           <button
@@ -187,8 +199,8 @@ export function GameUserControls({
           </p>
         )}
       </div>
-
-      {/* Watchlist Toggle */}
+  );
+  const watch = (
       <button
         onClick={toggleWatchlist}
         className={`w-full flex items-center justify-center gap-2 px-4 py-2 rounded-md text-sm font-medium transition-colors ${
@@ -209,8 +221,8 @@ export function GameUserControls({
           </>
         )}
       </button>
-
-      {/* Ignore Toggle (excludes from backlog & play again) */}
+  );
+  const ignore = (
       <button
         onClick={toggleIgnored}
         className={`w-full flex items-center justify-center gap-2 px-4 py-2 rounded-md text-sm font-medium transition-colors ${
@@ -222,8 +234,8 @@ export function GameUserControls({
         <Ban className="h-4 w-4" />
         {isIgnored ? 'Excluded from Backlog' : 'Exclude from Backlog'}
       </button>
-
-      {/* Auto ATL Deal Alert Opt-Out (shown when wishlisted) */}
+  );
+  const automatic = <>
       {isWishlisted && (
         <button
           onClick={toggleAutoAlert}
@@ -237,6 +249,97 @@ export function GameUserControls({
           {autoAlertDisabled ? 'Auto Deal Alerts Disabled' : 'Auto Deal Alerts Enabled'}
         </button>
       )}
+  </>;
+  const switches = <>
+          <div className="space-y-2">
+            <label className="flex items-center gap-2 cursor-pointer min-h-[44px]">
+              <input
+                type="checkbox"
+                checked={notifyAtl}
+                onChange={handleAtlToggle}
+                className="rounded border-input"
+              />
+              <span className="text-sm text-muted-foreground">Alert at all-time low</span>
+            </label>
+            <label className="flex items-center gap-2 cursor-pointer min-h-[44px]">
+              <input
+                type="checkbox"
+                checked={notifyThreshold}
+                onChange={handleThresholdNotifyToggle}
+                className="rounded border-input"
+              />
+              <span className="text-sm text-muted-foreground">Alert at price threshold</span>
+            </label>
+          </div>
+
+          {/* Last Notified */}
+          {lastNotifiedAt && (
+            <p className="text-xs text-muted-foreground flex items-center gap-1">
+              <BellOff className="h-3 w-3" />
+              Last notified: {new Date(lastNotifiedAt).toLocaleDateString('en-US', {
+                month: 'short',
+                day: 'numeric',
+                hour: 'numeric',
+                minute: '2-digit',
+              })}
+            </p>
+          )}
+  </>;
+  const notesBox = (
+      <div className="space-y-1">
+        <label className="text-sm font-medium">Notes</label>
+        <textarea
+          value={notes}
+          onChange={(e) => setNotes(e.target.value)}
+          onBlur={handleNotesBlur}
+          placeholder="Add personal notes..."
+          rows={3}
+          className="w-full px-3 py-2 rounded-md bg-background border border-input text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring resize-none"
+        />
+      </div>
+  );
+
+  if (purchase) {
+    return <PurchaseDetail {...purchase}
+      interest={<InterestButtons rating={interest} saving={saving} onChange={handleInterestChange} />}
+      threshold={isWatchlisted && active && notifyThreshold ? savedThreshold : undefined}
+      alerts={<PurchaseAlerts watched={isWatchlisted} threshold={savedThreshold} input={thresholdRef}
+        saving={saving} saved={thresholdSaved} save={handleThresholdSave} edit={() => setThresholdSaved(false)}
+        watch={watch} automatic={automatic} switches={switches} />}
+      sidebar={<>{wishlist}{ignore}{notesBox}</>} />;
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* Interest Rating */}
+      <div className="rounded-xl bg-card p-4 space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="text-sm font-medium">Interest</span>
+          {saving && <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />}
+        </div>
+        <div className="flex gap-1">
+          {[1, 2, 3, 4, 5].map((value) => (
+            <button
+              key={value}
+              aria-label={`Set interest to ${value} of 5`}
+              onClick={() => handleInterestChange(value)}
+              className={`p-2 transition-colors min-w-[44px] min-h-[44px] flex items-center justify-center ${
+                interest != null && value <= interest ? 'text-yellow-500' : 'text-muted-foreground/30'
+              } hover:text-yellow-400`}
+            >
+              <Star className="h-6 w-6 fill-current" />
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {wishlist}
+
+      {watch}
+
+      {ignore}
+
+      {automatic}
 
       {/* Alert Controls (shown when watchlisted) */}
       {isWatchlisted && (
@@ -285,55 +388,11 @@ export function GameUserControls({
             )}
           </div>
 
-          {/* Notification Toggles */}
-          <div className="space-y-2">
-            <label className="flex items-center gap-2 cursor-pointer min-h-[44px]">
-              <input
-                type="checkbox"
-                checked={notifyAtl}
-                onChange={handleAtlToggle}
-                className="rounded border-input"
-              />
-              <span className="text-sm text-muted-foreground">Alert at all-time low</span>
-            </label>
-            <label className="flex items-center gap-2 cursor-pointer min-h-[44px]">
-              <input
-                type="checkbox"
-                checked={notifyThreshold}
-                onChange={handleThresholdNotifyToggle}
-                className="rounded border-input"
-              />
-              <span className="text-sm text-muted-foreground">Alert at price threshold</span>
-            </label>
-          </div>
-
-          {/* Last Notified */}
-          {lastNotifiedAt && (
-            <p className="text-xs text-muted-foreground flex items-center gap-1">
-              <BellOff className="h-3 w-3" />
-              Last notified: {new Date(lastNotifiedAt).toLocaleDateString('en-US', {
-                month: 'short',
-                day: 'numeric',
-                hour: 'numeric',
-                minute: '2-digit',
-              })}
-            </p>
-          )}
+          {switches}
         </div>
       )}
 
-      {/* Notes */}
-      <div className="space-y-1">
-        <label className="text-sm font-medium">Notes</label>
-        <textarea
-          value={notes}
-          onChange={(e) => setNotes(e.target.value)}
-          onBlur={handleNotesBlur}
-          placeholder="Add personal notes..."
-          rows={3}
-          className="w-full px-3 py-2 rounded-md bg-background border border-input text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring resize-none"
-        />
-      </div>
+      {notesBox}
     </div>
   );
 }
