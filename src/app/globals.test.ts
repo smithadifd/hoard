@@ -21,13 +21,21 @@ it('enforces 16px important for every text control only in a top-level coarse-po
   expect(sizes[0]).toMatchObject({ value: '16px', important: true });
 });
 
-it('leaves mouse-device text control font sizes unchanged', () => {
-  root.walkRules((rule) => {
-    if (rule.selectors.some((selector) => controls.includes(selector))) {
-      rule.walkDecls('font-size', () => {
-        expect(rule.parent, 'Text control font sizes must stay inside the coarse-pointer media rule')
-          .toBe(touchMedia[0]);
-      });
+it('allows only the approved coarse-pointer font declaration in the global stylesheet', () => {
+  const media = touchMedia[0];
+  const rule = media?.type === 'atrule'
+    ? media.nodes?.find((node) => node.type === 'rule')
+    : undefined;
+  const approved = rule?.type === 'rule'
+    ? rule.nodes.find((node) => node.type === 'decl'
+      && node.prop === 'font-size' && node.value === '16px' && node.important)
+    : undefined;
+
+  // Misses sizes from @apply, escaped property names, other stylesheets, and component code.
+  root.walkDecls((declaration) => {
+    if (['font-size', 'font', 'all'].includes(declaration.prop.toLowerCase())) {
+      expect(declaration, 'Only the approved coarse-pointer font declaration is allowed')
+        .toBe(approved);
     }
   });
 });
