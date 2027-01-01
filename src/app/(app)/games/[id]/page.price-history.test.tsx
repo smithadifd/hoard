@@ -105,13 +105,13 @@ it('keeps the watch-only price edit and history provider through the first offer
   const input = screen.getByPlaceholderText('No price target') as HTMLInputElement;
   expect(input.value).toBe('20.00');
   fireEvent.change(input, { target: { value: '18.75' } });
-  expect(screen.queryByRole('heading', { name: 'Pricing' })).toBeNull();
-  expect(input.compareDocumentPosition(sectionOf('Price History')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: 'Price' })).toBeNull();
+  expect(sectionOf('Price History').compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   view.rerender(await pageFor({ ...watched, currentPrice: 24, historicalLow: 20, regularPrice: 30 }));
   await settle();
   expect(screen.getByPlaceholderText('No price target')).toBe(input);
   expect(input.value).toBe('18.75');
-  const order = [sectionOf('Pricing'), input, screen.getByTestId('chart'), sectionOf('Hours')];
+  const order = [sectionOf('Price'), screen.getByTestId('chart'), input, sectionOf('Hours')];
   for (let i = 1; i < order.length; i++) {
     expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   }

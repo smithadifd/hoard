@@ -313,8 +313,9 @@ it.each([
     priceLastUpdated: '2026-12-12',
   });
   render(await GameDetailPage({ params: Promise.resolve({ id: '1' }), searchParams: Promise.resolve({}) }));
-  expect(screen.getByRole('heading', { name: 'Pricing' })).toBeTruthy();
-  if (label) expect(screen.getByText(label)).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Price' })).toBeTruthy();
+  // Once by the price in the header, once in the badge that opens the price history.
+  if (label) expect(screen.getAllByText(label).map(node => node.closest('header') !== null)).toEqual([true, false]);
   else expect(screen.queryByText(/price from|price date unknown/i)).toBeNull();
   expect(screen.getByText(priceIsStale ? 'At $9.99 · Dec 12, 2026' : 'At $9.99')).toBeTruthy();
 });
@@ -359,6 +360,76 @@ describe('the pricing block says new low, repeat or not judgeable', () => {
     ['absent', undefined, null],
   ] as const)('%s', async (_kind, recurrence, expected) => {
     expect(await pricingLine(recurrence)).toBe(expected);
+  });
+});
+
+describe('the header of a game that is not owned', () => {
+  const known = { bestStore: 'Steam', storeUrl: 'https://example.org', reviewCount: 1200, developer: 'Fixture Workshop', releaseDate: '2026-01-05' };
+  const earlyAccess = { isEarlyAccess: true, metadataLastUpdated: '2026-12-12T00:00:00.000Z' };
+  async function open(overrides: Record<string, unknown> = {}) {
+    getGame.mockReturnValue(pricedWishlist({ ...known, ...overrides }));
+    return render(await GameDetailPage({ params: Promise.resolve({ id: '1' }), searchParams: Promise.resolve({}) })).container;
+  }
+  const header = (container: HTMLElement) => container.querySelector('header')!;
+  const about = () => screen.queryByRole('heading', { name: 'About' })?.closest('section')?.textContent;
+
+  it.each([
+    ['a priced game', {}, 'Priced wishlistPrice$24Steam90% positive, 1,200 Steam reviews'],
+    ['Early Access', earlyAccess, 'Priced wishlistPrice$24SteamEarly Access90% positive, 1,200 Steam reviews'],
+    ['a free game', { currentPrice: 0 }, 'Priced wishlistPrice$0.00Steam90% positive, 1,200 Steam reviews'],
+    ['no data', { currentPrice: undefined, bestStore: undefined, reviewScore: undefined, reviewCount: undefined },
+      'Priced wishlistNo price dataNo reviews'],
+  ])('is the art, the title, the price with its store and one line of reviews: %s', async (_case, overrides, text) => {
+    const top = header(await open(overrides));
+    expect(top.textContent).toBe(text);
+    // The art is a row of its own, above all the rest.
+    expect(top.firstElementChild).toBe(screen.getByTestId('game-banner'));
+    expect(top.firstElementChild?.nextElementSibling?.textContent).toBe(text);
+    expect(top.querySelector('button, input, details')).toBeNull();
+  });
+
+  it('asks for the wide art of this game, and for none without a Steam app id', async () => {
+    expect(header(await open({ steamAppId: 42 })).querySelector('source')?.srcset).toContain(encodeURIComponent('/steam/apps/42/library_hero.jpg'));
+    cleanup();
+    expect(header(await open({ steamAppId: undefined })).querySelector('source')).toBeNull();
+  });
+
+  it('says that a free game has no hourly target in the price history', async () => {
+    const container = await open({ currentPrice: 0 });
+    const line = screen.getByText('Free — no hourly target applies');
+    expect(line.closest('section')?.querySelector('h2')?.textContent).toBe('Price History');
+    expect(header(container).contains(line)).toBe(false);
+  });
+
+  it('closes the About card with who made it, when, and the Early Access refresh', async () => {
+    await open({ ...earlyAccess, description: 'A made-up game.' });
+    expect(about()).toBe('AboutA made-up game.DeveloperFixture WorkshopReleased2026-01-05Early Access details refreshed12/12/2026');
+  });
+
+  it.each([
+    ['only the refresh date of an Early Access game', earlyAccess, 'AboutEarly Access details refreshed12/12/2026'],
+    ['only a developer', { developer: 'Fixture Workshop' }, 'AboutDeveloperFixture Workshop'],
+    ['nothing', {}, undefined],
+    ['a refresh date outside Early Access', { ...earlyAccess, isEarlyAccess: false }, undefined],
+  ])('draws the About card for what there is to say: %s', async (_case, overrides, text) => {
+    await open({ developer: undefined, releaseDate: undefined, ...overrides });
+    expect(about()).toBe(text);
+  });
+
+  it.each([
+    ['owned', { isOwned: true, source: 'library' }, true],
+    ['looked-up', { isWishlisted: false, source: 'lookup' }, false],
+  ])('leaves the page of an %s game as it was', async (_case, overrides, priced) => {
+    const container = await open({ ...earlyAccess, ...overrides, isWatchlisted: priced });
+    expect(container.querySelector('header')).toBeNull();
+    expect(screen.queryByTestId('game-banner')).toBeNull();
+    expect(container.textContent).toContain('In Early Access — last refreshed 12/12/2026');
+    expect(container.textContent).toContain('Fixture Workshop·2026-01-05');
+    expect(about()).toBeUndefined();
+    expect(screen.queryByRole('heading', { name: 'Pricing' }) !== null).toBe(priced);
+    if (!priced) return;
+    expect(screen.getByRole('button', { name: 'Auto Deal Alerts Enabled' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Remove from Watchlist' }).className.split(' ')).toContain('bg-primary');
   });
 });
 
