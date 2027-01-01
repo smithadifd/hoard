@@ -260,12 +260,15 @@ function BackfillControl({
   onComplete,
   hasExistingData = false,
   stillOneDay = false,
+  quiet = false,
 }: {
   gameId: number;
   onComplete: () => void;
   hasExistingData?: boolean;
   /** True only when the latest chart read succeeded and found one day of prices. */
   stillOneDay?: boolean;
+  /** Upkeep beside a chart that already has data, not the thing to do. */
+  quiet?: boolean;
 }) {
   const [depth, setDepth] = useState<BackfillDepth>('all');
   const [outcome, setOutcome] = useState<BackfillOutcome | null>(null);
@@ -304,7 +307,7 @@ function BackfillControl({
           mutate({ since: sinceFor(depth) });
         }}
         disabled={isPending}
-        className="inline-flex items-center gap-1.5 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-60"
+        className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-opacity hover:opacity-90 disabled:opacity-60 ${quiet ? 'bg-accent text-foreground' : 'bg-primary text-primary-foreground'}`}
       >
         <Download className="h-3.5 w-3.5" />
         {isPending ? 'Backfilling…' : idleLabel}
@@ -447,6 +450,9 @@ export function PriceHistoryChart({ gameId, purchaseLow }: PriceHistoryChartProp
     return null;
   })();
 
+  const onPurchase = purchaseLow !== undefined;
+  const backfill = <BackfillControl gameId={gameId} onComplete={reloadChart} hasExistingData quiet={onPurchase} />;
+
   return (
     <div>
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -465,14 +471,10 @@ export function PriceHistoryChart({ gameId, purchaseLow }: PriceHistoryChartProp
             </button>
           ))}
         </div>
-        <BackfillControl
-          gameId={gameId}
-          onComplete={reloadChart}
-          hasExistingData
-        />
+        {!onPurchase && backfill}
       </div>
 
-      {earliestLabel && (
+      {!onPurchase && earliestLabel && (
         <p className="text-xs text-muted-foreground mb-2">
           Historical data from {earliestLabel}
         </p>
@@ -582,6 +584,10 @@ export function PriceHistoryChart({ gameId, purchaseLow }: PriceHistoryChartProp
           another edition. Hoard does not use them for lows, scores or alerts.
         </p>
       )}
+      {onPurchase && <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        {earliestLabel && <p className="text-xs text-muted-foreground">Historical data from {earliestLabel}</p>}
+        {backfill}
+      </div>}
       {notLatest}
     </div>
   );

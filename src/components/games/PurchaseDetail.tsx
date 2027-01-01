@@ -1,5 +1,5 @@
 import type { ReactNode, RefObject } from 'react';
-import { Check } from 'lucide-react';
+import { Check, ExternalLink } from 'lucide-react';
 import type { EnrichedGame } from '@/types';
 import { ExternalAppLink } from '../layout/ExternalAppLink';
 import { PriceTag, PurchaseOffer, SaleBadge } from '../prices/PurchaseOffer';
@@ -19,25 +19,51 @@ export interface PurchaseSlots {
   links: ReactNode;
 }
 
-export function PurchaseMetadata({ game }: { game: EnrichedGame }) {
-  return <>
-    <p className="text-sm text-muted-foreground">{[game.developer, game.releaseDate, game.isEarlyAccess && 'Early Access'].filter(Boolean).join(' · ')}</p>
-    {game.isEarlyAccess && game.metadataLastUpdated && <p className="text-xs text-muted-foreground">
-      In Early Access — last refreshed {new Date(game.metadataLastUpdated).toLocaleDateString('en-US', { timeZone: 'UTC' })}
-    </p>}
+/** The one quiet line of the header. Early Access stays here because it changes what you are buying. */
+export function PurchaseReviews({ game }: { game: EnrichedGame }) {
+  return <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
+    {game.isEarlyAccess && <span className="text-sm font-semibold text-foreground">Early Access</span>}
     <SteamMark game={game} detail />
-  </>;
+  </div>;
+}
+
+type Fact = [name: string, value: string];
+
+/** Who made it and when: true of the game, but not needed to decide, so it closes the About card. */
+export function purchaseFacts(game: EnrichedGame): Fact[] {
+  const refreshed = game.isEarlyAccess && game.metadataLastUpdated
+    ? new Date(game.metadataLastUpdated).toLocaleDateString('en-US', { timeZone: 'UTC' }) : null;
+  return [['Developer', game.developer], ['Released', game.releaseDate], ['Early Access details refreshed', refreshed]]
+    .filter((fact): fact is Fact => Boolean(fact[1]));
+}
+
+export function PurchaseFacts({ facts }: { facts: Fact[] }) {
+  if (!facts.length) return null;
+  return <dl className="flex [p+&]:mt-4 flex-wrap gap-x-8 gap-y-2 text-sm">
+    {facts.map(([name, value]) => <div key={name}>
+      <dt className="text-xs text-muted-foreground">{name}</dt><dd>{value}</dd>
+    </div>)}
+  </dl>;
+}
+
+/** A name with the mark of an outside link held to its last word, so a long name never leaves it alone on a line. */
+function MarkedName({ name }: { name: string }) {
+  const end = name.lastIndexOf(' ') + 1;
+  return <span>{name.slice(0, end)}<span className="inline-flex items-center gap-1.5">{name.slice(end)}<ExternalLink aria-hidden size={14} className="shrink-0" /></span></span>;
 }
 
 export function Pricing({ offer }: { offer: Offer }) {
-  if (offer.amount == null) return <PurchaseOffer offer={offer} detail />;
-  const store = offer.store && (offer.url
-    ? <ExternalAppLink href={offer.url} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">{offer.store}</ExternalAppLink>
-    : <span>{offer.store}</span>);
-  return <section className={`flex flex-wrap gap-3 ${offer.paid ? 'items-center' : 'items-baseline'}`}>
-    <h2 className="font-headline font-bold">Pricing</h2>
-    {offer.paid ? <><PriceTag amount={offer.amount} detail />{store}</>
-      : <PurchaseOffer offer={offer} detail store={store} />}
+  if (offer.amount == null) return <p className="text-lg text-muted-foreground">No price data</p>;
+  return <section className="flex flex-wrap items-baseline gap-x-3 gap-y-2">
+    <h2 className="sr-only">Price</h2>
+    <PriceTag amount={offer.amount} detail />
+    {offer.store && (offer.url
+      ? <ExternalAppLink href={offer.url} target="_blank" rel="noopener noreferrer"
+          className="inline-flex min-h-11 items-center font-medium text-primary hover:underline">
+          <MarkedName name={offer.store} />
+        </ExternalAppLink>
+      : <span className="font-medium">{offer.store}</span>)}
+    {offer.dateLabel && <p className="text-sm text-muted-foreground">{offer.dateLabel}</p>}
   </section>;
 }
 
@@ -74,19 +100,20 @@ interface AlertProps {
 }
 
 export function PurchaseAlerts({ watched, threshold, input, saving, saved, save, edit, watch, automatic, switches }: AlertProps) {
-  return <section className="space-y-2 rounded-xl bg-card p-3">
-    <h2 className="text-sm font-semibold">Price alert</h2>
-    {watched ? <>
-      <div className="flex items-center gap-2">
-        $<input ref={input} aria-label="Price alert" type="number" step="0.01" min="0" placeholder="No price target"
-          defaultValue={threshold?.toFixed(2) ?? ''} onChange={edit} disabled={saving}
-          className="min-w-0 flex-1 rounded bg-background px-2 py-2 text-sm focus-visible:ring-2 ring-ring" />
-        <button type="button" disabled={saving} onClick={save} className="min-h-11 rounded bg-primary px-3 font-semibold text-primary-foreground">Save</button>
-        {saved && <Check role="img" aria-label="Saved" className="text-price-low" />}
-      </div>
-      <details><summary className="cursor-pointer py-3 text-sm">Alert settings</summary>{watch}{switches}</details>
-    </> : watch}
+  return <section className="space-y-3">
+    <h2 className="font-headline font-bold">Price alert</h2>
+    {watched ? <div className="flex items-center gap-2">
+      <span className="text-muted-foreground">$</span>
+      <input ref={input} aria-label="Price alert" type="number" step="0.01" min="0" placeholder="No price target"
+        defaultValue={threshold?.toFixed(2) ?? ''} onChange={edit} disabled={saving}
+        className="min-h-11 min-w-0 flex-1 rounded-md border border-border bg-background px-3 text-sm focus-visible:ring-2 ring-ring" />
+      <button type="button" disabled={saving} onClick={save}
+        className="min-h-11 rounded-md bg-accent px-4 text-sm font-semibold hover:bg-primary hover:text-primary-foreground focus-visible:ring-2 ring-ring">Save</button>
+      {saved && <Check role="img" aria-label="Saved" className="text-price-low" />}
+    </div> : watch}
     {automatic}
+    {watched && <details><summary className="cursor-pointer py-2 text-sm text-muted-foreground hover:text-foreground">Alert settings</summary>
+      <div className="space-y-2 pt-1">{switches}{watch}</div></details>}
   </section>;
 }
 
@@ -95,33 +122,54 @@ interface DetailProps extends PurchaseSlots {
   alerts: ReactNode;
   sidebar: ReactNode;
   threshold?: number;
+  /** One column. Only the browser knows: until it has said so, CSS alone puts things in place. */
+  stacked: boolean;
 }
 
-export function PurchaseDetail({ art, title, metadata, pricing, offer, interest, alerts, threshold, history, hours, sources, support, sidebar, links }: DetailProps) {
-  return <div className="grid grid-cols-1 gap-6 lg:grid-cols-3 tabular-nums [overflow-wrap:anywhere]">
-    <div className="min-w-0 space-y-5 lg:col-span-2">
-      <div className="grid gap-4 lg:grid-cols-[2fr_3fr]">
-        <div className="relative aspect-[460/215] overflow-hidden rounded-xl">{art}</div>
-        <div className="min-w-0 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h1 className="font-headline text-3xl font-extrabold">{title}</h1>{interest}
-          </div>
-          {metadata}{pricing}{alerts}
-        </div>
+/**
+ * The header is the art, the title, the price and one line of reviews. Everything the owner sets
+ * sits beside the price history on a wide screen and straight after it in one column.
+ *
+ * The aside comes second in the document, so keyboard and screen reader meet those settings where
+ * they are seen. In one column its tail is seen last, so there the tail also closes the document;
+ * `order-last` already shows it there before the browser has said that there is one column.
+ */
+export function PurchaseDetail({ art, title, metadata, pricing, offer, interest, alerts, threshold, history, hours, sources, support, sidebar, links, stacked }: DetailProps) {
+  const tail = <div className="order-last space-y-4">{sidebar}{links}</div>;
+  return <div className="space-y-8 tabular-nums [overflow-wrap:anywhere]">
+    <header className="space-y-5 lg:space-y-7">
+      {art}
+      <div className="space-y-2">
+        <h1 className="text-balance font-headline text-3xl font-extrabold leading-tight tracking-tight lg:text-[2.5rem] lg:leading-[1.1]">{title}</h1>
+        <div className="flex flex-col gap-2 lg:flex-row lg:flex-wrap lg:items-baseline lg:gap-x-8">{pricing}{metadata}</div>
       </div>
-      {offer.amount == null ? history : <section className="space-y-3 rounded-xl bg-card p-4">
-        <h2 className="font-headline font-bold">Price History</h2>
-        <SaleBadge offer={offer} detail />
-        {offer.paid && <PurchaseOffer offer={offer} detail threshold={threshold} />}
-        {history}
-      </section>}
-      {hours}
-      <details className="rounded-xl bg-card px-4">
-        <summary className="min-h-11 cursor-pointer py-3 font-semibold">Sources and math</summary>
-        <div className="space-y-4 pb-4">{sources}</div>
-      </details>
-      {support}
+    </header>
+    {/* The second row takes up what a tall aside adds, so no hole opens under the price history. */}
+    <div className="flex flex-col gap-5 lg:grid lg:grid-cols-3 lg:grid-rows-[auto_1fr] lg:items-start lg:gap-x-6">
+      <div className="min-w-0 lg:col-span-2">
+        {offer.amount == null ? history : <section className="space-y-3 rounded-xl bg-card p-4">
+          <h2 className="font-headline font-bold">Price History</h2>
+          <SaleBadge offer={offer} detail />
+          <PurchaseOffer offer={offer} detail threshold={threshold} />
+          {history}
+        </section>}
+      </div>
+      <aside className="contents lg:row-span-2 lg:block lg:min-w-0 lg:space-y-4">
+        <div className="divide-y divide-border rounded-xl bg-card px-4">
+          <div className="py-3">{interest}</div>
+          <div className="py-4">{alerts}</div>
+        </div>
+        {!stacked && tail}
+      </aside>
+      <div className="min-w-0 space-y-5 lg:col-span-2">
+        {hours}
+        <details className="rounded-xl bg-card px-4">
+          <summary className="min-h-11 cursor-pointer py-3 font-semibold">Sources and math</summary>
+          <div className="space-y-4 pb-4">{sources}</div>
+        </details>
+        {support}
+      </div>
+      {stacked && tail}
     </div>
-    <aside className="min-w-0 space-y-4">{sidebar}{links}</aside>
   </div>;
 }

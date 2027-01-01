@@ -726,6 +726,21 @@ describe('prices of an earlier IsThereAnyDeal entry', () => {
     }
   });
 
+  it.each([
+    ['below the chart and quiet on the purchase page', 20, true],
+    ['above the chart and prominent everywhere else', undefined, false],
+  ])('put the refresh %s', async (_where, purchaseLow, below) => {
+    reads = [() => Response.json({ data: [now('2026-12-08', 22), now('2026-12-07', 24)] })];
+    render(<PriceHistoryProvider gameId={1}><PriceHistoryChart gameId={1} purchaseLow={purchaseLow} /></PriceHistoryProvider>);
+    await settle();
+    const chart = screen.getByTestId('chart');
+    const refreshButton = screen.getByRole('button', { name: 'Refresh from ITAD' });
+    for (const node of [refreshButton, screen.getByText('Historical data from Dec 2026')]) {
+      expect(Boolean(chart.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(below);
+    }
+    expect(refreshButton.className.split(' ').includes('bg-primary')).toBe(!below);
+  });
+
   it('give no all-time low, neither as a number nor as a line', async () => {
     await draw(before('2026-11-01', 2, { historicalLowPrice: 2 }), now('2026-12-10', 12), now('2026-12-11', 10));
     expect(screen.queryByText(LOW_LABEL)).toBeNull();

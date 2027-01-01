@@ -15,9 +15,13 @@ export function InterestMark({ rating }: { rating?: number }) {
 }
 
 export function InterestButtons({ rating, onChange, saving }: { rating?: number; onChange: (value: number) => void; saving: boolean }) {
-  return <div>
-    <span className="text-sm">Interest</span> {!rating && <span className="text-xs text-muted-foreground">Not rated</span>}
-    <div className="flex flex-wrap">
+  return <div className="flex flex-wrap items-center justify-between gap-x-3">
+    <div>
+      <h2 className="font-headline font-bold">Interest</h2>
+      {!rating && <p className="text-xs text-muted-foreground">Not rated</p>}
+    </div>
+    {/* Pulled out by the button's padding, so that on a row of its own the first heart meets the heading. */}
+    <div className="-ml-[11px] -mr-2 flex">
       {levels.map(n => <button key={n} type="button" className="grid size-11 place-items-center rounded focus-visible:ring-2 ring-ring"
         aria-label={`Set interest to ${n} of 5`} aria-pressed={n === rating} disabled={saving} onClick={() => onChange(n)}>
         <InterestHeart filled={rating != null && n <= rating} large />
