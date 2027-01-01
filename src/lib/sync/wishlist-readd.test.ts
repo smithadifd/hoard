@@ -49,12 +49,20 @@ function watchedState() {
   };
 }
 
+// The clock is held still and moved by hand, so that a sync always asks Steam
+// strictly later than the rows a test wrote before it.
+function later() {
+  vi.setSystemTime(Date.now() + 120_000);
+}
+
 function sync(signal?: AbortSignal) {
+  later();
   return syncWishlist(undefined, signal, USER);
 }
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.useFakeTimers({ toFake: ['Date'] });
   db = createTestDb();
   seedUser(db, { id: USER, email: 'fixture@example.invalid' });
   seedUser(db, { id: OTHER, email: 'other@example.invalid' });
@@ -66,6 +74,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   db.$client.close();
   vi.restoreAllMocks();
 });
@@ -129,6 +138,7 @@ describe('wishlist answer completeness before removal', () => {
     answer([ANCHOR], 1);
     const controller = new AbortController();
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    later();
     await syncWishlist(() => controller.abort(), controller.signal, USER);
     expect(watchedState()).toEqual({
       isWishlisted: true, isWatchlisted: true, wishlistRemovedAt: null, isActive: true,
