@@ -97,7 +97,9 @@ describe.each([false, true])('purchase offer, detail=%s', detail => {
   it('keeps a stale conflicting marker off the scale even with an invalid day', () => {
     const { container } = draw(detail, { priceIsStale: true, priceLastUpdated: '2026-02-30', priceRecurrence: rec('new') });
     expect(screen.getByLabelText(/Price date unknown · New low/)).toBeTruthy();
-    expect(screen.getByLabelText(/Old price: \$24.00, date unknown/)).toBeTruthy();
+    // The game page has nothing to draw here, so it says the name as text.
+    const name = 'Price date unknown $24.00. Old price: $24.00, date unknown';
+    expect(detail ? screen.getByText(name) : screen.getByLabelText(name)).toBeTruthy();
     expect(container.querySelector('line')).toBeNull();
   });
 
@@ -117,7 +119,9 @@ describe('the sentence under the game page line', () => {
   function line(overrides: Parameters<typeof draw>[1], threshold?: number) {
     const offer = purchaseDisplay({ currentPrice: 24, historicalLow: 20, regularPrice: 30, priceRecurrence: rec('none'), ...overrides } as EnrichedGame);
     const { container } = render(<PurchaseOffer offer={offer} detail threshold={threshold} />);
-    return { name: screen.getByRole('img').getAttribute('aria-label'), text: container.querySelector('p')?.textContent };
+    const picture = screen.queryByRole('img');
+    const name = picture ? picture.getAttribute('aria-label') : container.querySelector('.sr-only')?.textContent;
+    return { name, text: container.querySelector('p')?.textContent, drawn: picture != null };
   }
   it.each([
     ['nothing beyond the tag and the endpoints', {}, undefined, 'Today $24.00, lowest $20.00, usual $30.00', undefined],
@@ -132,7 +136,58 @@ describe('the sentence under the game page line', () => {
       'Today $24.00, Too little history for a low, usual $30.00. Price alert at $20.00 or less', 'Too little history for a low. Price alert at $20.00 or less'],
     ['no rail at all', { priceRecurrence: rec('unknown'), isAtHistoricalLow: true }, 20, 'Today $24.00', undefined],
   ] as const)('shows only %s and keeps the full name', (_case, overrides, threshold, name, text) => {
-    expect(line(overrides, threshold)).toEqual({ name, text });
+    expect(line(overrides, threshold)).toEqual({ name, text, drawn: _case !== 'no rail at all' });
+  });
+});
+
+// The game page draws the tag above the line, so a line with no position has no
+// tag for a hollow dot to belong to.
+describe('a price line with no position', () => {
+  const old = { priceIsStale: true, priceLastUpdated: '2026-12-12' };
+  const dated = 'Price from Dec 12, 2026 $24.00';
+  const mark = 'Old price: $24.00 from Dec 12, 2026';
+  const bare = { historicalLow: undefined, regularPrice: undefined };
+  function line(overrides: Parameters<typeof draw>[1], detail: boolean) {
+    const offer = purchaseDisplay({ currentPrice: 24, historicalLow: 20, regularPrice: 30, priceRecurrence: rec('none'), ...overrides } as EnrichedGame);
+    expect(offer.position).toBeNull();
+    return render(<PurchaseOffer offer={offer} detail={detail} threshold={20} />).container;
+  }
+
+  it.each([
+    ['a fresh conflicting offer', { priceRecurrence: rec('new') }, 'Today $24.00', undefined],
+    ['an old conflicting offer', { priceRecurrence: rec('new'), ...old }, `${dated}. ${mark}`, mark],
+    ['a fresh offer with no reference price', bare, 'Today $24.00', undefined],
+    ['an old offer with no reference price', { ...bare, ...old }, `${dated}. ${mark}`, mark],
+  ] as const)('draws no picture on the game page and keeps the name as text for %s', (_case, overrides, name, sentence) => {
+    const container = line(overrides, true);
+    expect(screen.queryByRole('img')).toBeNull();
+    expect(container.querySelector('svg')).toBeNull();
+    const spoken = screen.getByText(name);
+    expect(spoken.className).toBe('sr-only');
+    expect(spoken.closest('[aria-hidden]')).toBeNull();
+    expect(container.querySelector('p')?.textContent).toBe(sentence);
+  });
+
+  it.each([
+    ['reference prices', { regularPrice: undefined, ...old }, `${dated}, lowest $20.00. ${mark}`, 0],
+    ['a dashed rail', { regularPrice: undefined, priceRecurrence: rec('first-recorded'), ...old },
+      `${dated}, Too little history for a low. ${mark}`, 1],
+  ] as const)('keeps the picture but no lone dot on the game page with %s', (_case, overrides, name, lines) => {
+    const container = line(overrides, true);
+    expect(screen.getByRole('img', { name })).toBeTruthy();
+    expect(container.querySelector('circle')).toBeNull();
+    expect(container.querySelectorAll('line')).toHaveLength(lines);
+  });
+
+  it.each([
+    ['a fresh conflicting offer', { priceRecurrence: rec('new') }, 'Today $24.00', 0],
+    ['an old conflicting offer', { priceRecurrence: rec('new'), ...old }, `${dated}. ${mark}`, 1],
+    ['an old offer with no reference price', { ...bare, ...old }, `${dated}. ${mark}`, 1],
+  ] as const)('leaves the card as it was for %s', (_case, overrides, name, dots) => {
+    const container = line(overrides, false);
+    expect(screen.getByRole('img', { name })).toBeTruthy();
+    expect(container.querySelectorAll('circle')).toHaveLength(dots);
+    expect(container.querySelector('.sr-only')).toBeNull();
   });
 });
 

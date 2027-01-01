@@ -64,10 +64,14 @@ function PriceLine({ offer, threshold, detail }: { offer: Offer; threshold?: num
   const label = [`${dateLabel ?? 'Today'} ${exact}`, thin && !conflict && 'Too little history for a low',
     showLow && `lowest ${usd(low / 100, true)}`, showUsual && `usual ${usd(usual / 100, true)}`].filter(Boolean).join(', ');
   const tag = <PriceTag amount={amount} />;
+  const name = marks ? `${label}. ${marks}` : label;
+  // The game page draws the tag above this line. With no position, no rail and no endpoint
+  // there is nothing to picture here, so the name is said as text instead.
+  const blank = detail && !point && !(thin && !conflict) && !showLow && !showUsual;
   // Only what nothing else on the page shows; the name above keeps every figure.
   const note = [thin && !conflict && 'Too little history for a low', marks].filter(Boolean).join('. ');
   return <>
-    <div role="img" aria-label={marks ? `${label}. ${marks}` : label} className="relative text-xs">
+    {blank ? <span className="sr-only">{name}</span> : <div role="img" aria-label={name} className="relative text-xs">
       {!detail && (point ? (
         <div className="mr-24 h-9">
           <svg aria-hidden width="100%" height="36" className="overflow-visible">
@@ -77,7 +81,7 @@ function PriceLine({ offer, threshold, detail }: { offer: Offer; threshold?: num
           </svg>
         </div>
       ) : tag)}
-      {!point && stale && <svg aria-hidden width="16" height="16" className="inline-block text-muted-foreground">
+      {!detail && !point && stale && <svg aria-hidden width="16" height="16" className="inline-block text-muted-foreground">
         <circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" strokeWidth="2" />
       </svg>}
       {(point || (thin && !conflict)) && <div className="mx-2">
@@ -102,7 +106,7 @@ function PriceLine({ offer, threshold, detail }: { offer: Offer; threshold?: num
         {showLow && <span>{usd(low / 100)} low</span>}
         {showUsual && <span className="ml-auto">{usd(usual / 100)} usual</span>}
       </div>
-    </div>
+    </div>}
     {detail && note && <p className="text-xs text-muted-foreground" aria-hidden>{note}</p>}
   </>;
 }

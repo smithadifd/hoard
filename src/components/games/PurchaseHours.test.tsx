@@ -47,6 +47,16 @@ it('lets a missing estimate take the whole row so later cells stay in their colu
   expect(screen.getByText('Main story · Not available').parentElement!.className).toContain('col-span-full');
 });
 
+it.each([
+  ['Main story', { hltbMain: undefined }],
+  ['Steam reviewers’ median', { steamPlaytimeMedian: undefined }],
+] as const)('tells a screen reader that %s is not available, under the same button name', (missing, overrides) => {
+  draw('auto', overrides);
+  const button = screen.getByRole('button', { name: missing, description: 'Not available' });
+  expect(button.textContent).toBe(`${missing} · Not available`);
+  expect(screen.getAllByRole('button', { description: 'Not available' })).toEqual([button]);
+});
+
 it.each(['auto', 'hltb', 'steam_reviews'] as const)('draws every choice as a control and sets the pressed one apart: %s', preference => {
   draw(preference);
   const buttons = screen.getAllByRole('button');
